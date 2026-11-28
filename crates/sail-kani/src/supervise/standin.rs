@@ -632,3 +632,80 @@ impl Observer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed_in_chunks(text: &[u8], size: usize) -> Output {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+        let parser = std::thread::spawn(move || {
+            super::super::output::parse(Chunks {
+                receiver,
+                current: Vec::new(),
+                at: 0,
+            })
+        });
+        for chunk in text.chunks(size) {
+            if sender.send(chunk.to_vec()).is_err() {
+                break;
+            }
+        }
+        drop(sender);
+        let mut output = Output {
+            forwarded: true,
+            ended: true,
+            ..Output::default()
+        };
+        match parser.join() {
+            Ok(parsed) => output.apply(parsed),
+            Err(_) => output.problems.push("parser panicked".into()),
+        }
+        output
+    }
+
+    const COMPLETE: &[u8] = br#"[{"program": "CBMC"}, {"result": [
+        {"property": "f.assertion.1", "status": "SUCCESS", "trace": [{"x": 1}]}]},
+        {"cProverStatus": "success"}]"#;
+
+    #[test]
+    fn the_stream_is_parsed_as_it_is_forwarded_whatever_the_chunking() {
+        for size in [1, 3, 17, COMPLETE.len()] {
+            let output = parsed_in_chunks(COMPLETE, size);
+            assert!(output.complete, "{size}: {output:?}");
+            assert_eq!(output.shown, Some(1));
+        }
+        // Malformed output stops the parser early; the sender sees it, and
+        // the evidence is incomplete.
+        let mut bad = COMPLETE.to_vec();
+        bad.extend_from_slice(b"[]");
+        assert!(!parsed_in_chunks(&bad, 5).complete);
+        assert!(!parsed_in_chunks(&COMPLETE[..40], 5).complete);
+        assert!(!parsed_in_chunks(b"", 5).complete);
+    }
+
+    #[test]
+    fn the_observer_wakes_when_the_child_exits() -> Result<(), Box<dyn std::error::Error>> {
+        let child = Command::new("sleep").arg("0.05").spawn()?;
+        let observer = Observer {
+            deadline: Instant::now() + Duration::from_secs(30),
+            #[cfg(target_os = "linux")]
+            leaf: None,
+        };
+        let started = Instant::now();
+        let watched = observer.watch(child);
+        assert!(watched.status.is_some_and(|status| status.success()));
+        assert!(!watched.deadline_fired);
+        // Not held for a whole sampling interval after the exit.
+        assert!(started.elapsed() < SAMPLE + Duration::from_millis(150));
+        let child = Command::new("sleep").arg("30").spawn()?;
+        let observer = Observer {
+            deadline: Instant::now() + Duration::from_millis(100),
+            #[cfg(target_os = "linux")]
+            leaf: None,
+        };
+        let watched = observer.watch(child);
+        assert!(watched.deadline_fired);
+        Ok(())
+    }
+}
