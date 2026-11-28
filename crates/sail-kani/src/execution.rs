@@ -486,7 +486,10 @@ fn attempt(
     let scope_leftovers = crate::supervise::launch::clean(&supervised.directory);
     let supervision = Supervision::load(&supervised.directory);
     let mut priors = read_priors(target);
-    priors.extend(supervision.priors(supervised.harness_memory_max));
+    crate::supervise::merge_priors(
+        &mut priors,
+        supervision.priors(supervised.harness_memory_max),
+    );
     write_priors(target, &priors);
     let exit = exit?;
     confirm(stage, check, false)?;

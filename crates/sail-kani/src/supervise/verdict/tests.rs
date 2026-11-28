@@ -226,19 +226,41 @@ fn priors_record_peaks_and_the_limit_after_running_out() -> Result<(), Box<dyn s
     let root = directory("priors")?;
     let mut oom = clean("cbmc", 3);
     oom.goto_file = "/other.out".into();
+    oom.oom_events = Some(1);
     oom.oom_kill_events = Some(1);
     oom.admission_wait_ms = 500;
-    for record in [clean("cbmc", 2), oom, clean("goto-instrument", 1)] {
+    let mut pressed = clean("cbmc", 4);
+    pressed.goto_file = "/pressed.out".into();
+    pressed.oom_kill_events = Some(1);
+    for record in [clean("cbmc", 2), oom, pressed, clean("goto-instrument", 1)] {
         std::fs::write(
             records(&root).join(format!("{}-{}.json", record.tool, record.pid)),
             serde_json::to_vec(&record)?,
         )?;
     }
     let priors = Supervision::load(&root).priors(24 << 30);
-    assert_eq!(priors.len(), 2);
+    assert_eq!(priors.len(), 3);
     assert_eq!(priors[GOTO].peak_bytes, 1 << 30);
+    assert!(!priors[GOTO].killed);
+    // Its own limit: it needs more than the limit.
     assert_eq!(priors["/other.out"].peak_bytes, 24 << 30);
     assert_eq!(priors["/other.out"].cbmc_ms, 3_500);
+    // Killed under the run's budget: twice what it had reached.
+    assert_eq!(priors["/pressed.out"].peak_bytes, 2 << 30);
+    // A killed run's lower bound raises a kept peak and never lowers it.
+    let mut kept = BTreeMap::from([(
+        "/pressed.out".to_owned(),
+        crate::supervise::Prior {
+            peak_bytes: 5 << 30,
+            cbmc_ms: 9_000,
+            killed: false,
+        },
+    )]);
+    crate::supervise::merge_priors(&mut kept, priors.clone());
+    assert_eq!(kept["/pressed.out"].peak_bytes, 5 << 30);
+    assert_eq!(kept["/pressed.out"].cbmc_ms, 9_000);
+    crate::supervise::merge_priors(&mut kept, BTreeMap::from([(GOTO.to_owned(), priors[GOTO])]));
+    assert_eq!(kept[GOTO].peak_bytes, 1 << 30);
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

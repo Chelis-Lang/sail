@@ -84,6 +84,25 @@ pub struct Prior {
     pub peak_bytes: u64,
     /// CBMC wall time in milliseconds.
     pub cbmc_ms: u64,
+    /// The process was killed for memory, so both are lower bounds.
+    #[serde(default)]
+    pub killed: bool,
+}
+
+/// Merge a run's priors into the kept ones. A clean run's peak replaces the
+/// old one; a killed run's lower bound only raises it.
+pub fn merge_priors(kept: &mut BTreeMap<String, Prior>, new: BTreeMap<String, Prior>) {
+    for (goto, prior) in new {
+        let merged = match kept.get(&goto) {
+            Some(old) if prior.killed => Prior {
+                peak_bytes: old.peak_bytes.max(prior.peak_bytes),
+                cbmc_ms: old.cbmc_ms.max(prior.cbmc_ms),
+                killed: old.killed,
+            },
+            _ => prior,
+        };
+        kept.insert(goto, merged);
+    }
 }
 
 /// Whether the run has a delegated cgroup v2 subtree.

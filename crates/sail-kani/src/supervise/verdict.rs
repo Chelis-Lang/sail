@@ -325,12 +325,17 @@ impl Supervision {
             if record.tool != "cbmc" || !record.finished {
                 continue;
             }
-            let ran_out =
-                record.oom_kill_events.unwrap_or(0) > 0 || record.oom_events.unwrap_or(0) > 0;
-            let peak = if ran_out {
+            // Its own limit (`oom` in its leaf) means it needs more than the
+            // limit; a kill under the run's budget only bounds it below.
+            let own_limit = record.oom_events.unwrap_or(0) > 0;
+            let killed = own_limit || record.oom_kill_events.unwrap_or(0) > 0;
+            let observed = record.memory_peak_bytes.unwrap_or(0);
+            let peak = if own_limit {
                 harness_memory_max
+            } else if killed {
+                observed.saturating_mul(2).min(harness_memory_max)
             } else {
-                record.memory_peak_bytes.unwrap_or(0)
+                observed
             };
             let Some(end) = record.ended_unix_ms else {
                 continue;
@@ -342,6 +347,7 @@ impl Supervision {
                     cbmc_ms: end
                         .saturating_sub(record.started_unix_ms)
                         .saturating_sub(record.admission_wait_ms),
+                    killed,
                 },
             );
         }
