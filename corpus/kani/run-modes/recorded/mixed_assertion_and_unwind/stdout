@@ -1,0 +1,104 @@
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+warning: function `fixed_clock` is never used
+  --> src/lib.rs:43:8
+   |
+43 |     fn fixed_clock() -> u64 {
+   |        ^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: use of an unstable feature
+  --> src/lib.rs:10:27
+   |
+10 | #![cfg_attr(kani, feature(stmt_expr_attributes))]
+   |                           ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `--force-warn unstable-features`
+
+warning: use of an unstable feature
+  --> src/lib.rs:11:27
+   |
+11 | #![cfg_attr(kani, feature(proc_macro_hygiene))]
+   |                           ^^^^^^^^^^^^^^^^^^
+
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+
+Checking harness harnesses::mixed_assertion_and_unwind...
+CBMC 6.11.0 (cbmc-6.11.0)
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit x86_64 linux
+Reading GOTO program from file /fixture/target/kani/x86_64-unknown-linux-gnu/debug/build/kani-run-modes/6c6debbbc9c9f3c3/out/kani_run_modes-6c6debbbc9c9f3c3__RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses26mixed_assertion_and_unwind.out
+Generating GOTO Program
+Adding CPROVER library (x86_64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Running with 16 object bits, 48 offset bits (user-specified)
+Starting Bounded Model Checking
+Unwinding loop _RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses26mixed_assertion_and_unwind.0 iteration 1 file src/lib.rs line 205 column 9 function harnesses::mixed_assertion_and_unwind thread 0
+Unwinding loop _RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses26mixed_assertion_and_unwind.0 iteration 2 file src/lib.rs line 205 column 9 function harnesses::mixed_assertion_and_unwind thread 0
+Not unwinding loop _RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses26mixed_assertion_and_unwind.0 iteration 3 file src/lib.rs line 205 column 9 function harnesses::mixed_assertion_and_unwind thread 0
+Runtime Symex: 0.00234496s
+size of program expression: 145 steps
+slicing removed 83 assignments
+Generated 9 VCC(s), 6 remaining after simplification
+Runtime Postprocess Equation: 2.778e-05s
+Passing problem to propositional reduction
+converting SSA
+Runtime Convert SSA: 0.000201745s
+Running propositional reduction
+Post-processing
+Runtime Post-process: 5.979e-06s
+Solving with CaDiCaL 3.0.0
+63 variables, 130 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 4.9627e-05s
+Runtime decision procedure: 0.000293744s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+64 variables, 131 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 2.8992e-05s
+Runtime decision procedure: 4.1959e-05s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+65 variables, 132 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 1.4843e-05s
+Runtime decision procedure: 3.0625e-05s
+
+RESULTS:
+Check 1: harnesses::mixed_assertion_and_unwind.assertion.1
+	 - Status: UNDETERMINED
+	 - Description: "attempt to add with overflow"
+	 - Location: src/lib.rs:206:13 in function harnesses::mixed_assertion_and_unwind
+
+Check 2: harnesses::mixed_assertion_and_unwind.assertion.2
+	 - Status: FAILURE
+	 - Description: ""n is not one""
+	 - Location: src/lib.rs:208:9 in function harnesses::mixed_assertion_and_unwind
+
+Check 3: harnesses::mixed_assertion_and_unwind.unwind.0
+	 - Status: FAILURE
+	 - Description: "unwinding assertion loop 0"
+	 - Location: src/lib.rs:205:9 in function harnesses::mixed_assertion_and_unwind
+
+
+SUMMARY:
+ ** 2 of 3 failed (1 undetermined)
+Failed Checks: "n is not one"
+ File: "src/lib.rs", line 208, in harnesses::mixed_assertion_and_unwind
+Failed Checks: unwinding assertion loop 0
+ File: "src/lib.rs", line 205, in harnesses::mixed_assertion_and_unwind
+
+VERIFICATION:- FAILED
+[Kani] info: Verification output shows one or more unwinding failures.
+[Kani] tip: Consider increasing the unwinding value or disabling `--unwinding-assertions`.
+Verification Time: 0.019121291s
+
+Manual Harness Summary:
+Verification failed for - harnesses::mixed_assertion_and_unwind
+Complete - 0 successfully verified harnesses, 1 failures, 1 total.

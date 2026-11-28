@@ -1,0 +1,16 @@
+# Fixture for Kani run modes (ADR 0184); its own workspace.
+[package]
+name = "kani-run-modes"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[package.metadata.kani.unstable]
+stubbing = true
+function-contracts = true
+loop-contracts = true
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(kani)'] }

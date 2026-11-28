@@ -12,20 +12,41 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
+pub use crate::{Attributes, Stub};
 use crate::{Error, refuse};
 
 const MAX_METADATA_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES: usize = 200_000;
 
-/// Codegen attributes of one discovered harness.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct Attributes {
-    /// `#[kani::unwind(N)]`, when the harness declares one.
-    pub unwind: Option<u64>,
-    /// `kani::solver(...)`, as the compiler recorded it.
-    pub solver: Option<Value>,
-    /// Number of `#[kani::stub]` attributes.
-    pub stubs: usize,
+fn text_list(value: &Value) -> Option<Vec<String>> {
+    value
+        .as_array()?
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+fn stubs(value: &Value) -> Option<Vec<Stub>> {
+    value
+        .as_array()?
+        .iter()
+        .map(|stub| {
+            Some(Stub {
+                original: stub["original"]
+                    .as_str()
+                    .filter(|t| !t.is_empty())?
+                    .to_owned(),
+                replacement: stub["replacement"]
+                    .as_str()
+                    .filter(|t| !t.is_empty())?
+                    .to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// Every proof harness the codegen of this run recorded, by exact name.
@@ -131,10 +152,22 @@ pub fn discover(
                     .as_str()
                     .ok_or_else(|| discovery("codegen harness lacks its name"))?;
                 let attributes = &harness["attributes"];
+                let unwind = &attributes["unwind_value"];
                 let record = Attributes {
-                    unwind: attributes["unwind_value"].as_u64(),
+                    unwind: if unwind.is_null() {
+                        None
+                    } else {
+                        Some(
+                            unwind
+                                .as_u64()
+                                .ok_or_else(|| discovery("codegen unwind value is not a count"))?,
+                        )
+                    },
                     solver: Some(attributes["solver"].clone()).filter(|value| !value.is_null()),
-                    stubs: attributes["stubs"].as_array().map_or(0, Vec::len),
+                    stubs: stubs(&attributes["stubs"])
+                        .ok_or_else(|| discovery("codegen stubs are malformed"))?,
+                    verified_stubs: text_list(&attributes["verified_stubs"])
+                        .ok_or_else(|| discovery("codegen verified stubs are malformed"))?,
                 };
                 if found.harnesses.insert(name.to_owned(), record).is_some() {
                     return Err(discovery("a harness has two codegen records"));
@@ -183,7 +216,7 @@ mod tests {
         let goto = |hash: &str, name: &str| format!("{}/pilot-{hash}__{name}.out", deps.display());
         let record = |hash: &str, name: &str, unwind: Option<u64>| {
             json!({"pretty_name": name, "goto_file": goto(hash, name),
-                "attributes": {"unwind_value": unwind, "solver": null, "stubs": []}})
+                "attributes": {"unwind_value": unwind, "solver": null, "stubs": [], "verified_stubs": []}})
         };
         std::fs::write(
             deps.join("pilot-a.kani-metadata.json"),

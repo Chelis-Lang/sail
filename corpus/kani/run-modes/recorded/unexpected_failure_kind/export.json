@@ -1,0 +1,139 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "timestamp": "2026-11-28T15:05:23.724901749Z",
+    "kani_version": "0.68.0",
+    "target": "x86_64-unknown-linux-gnu",
+    "build_mode": "release"
+  },
+  "project": {
+    "crate_name": [
+      "kani_run_modes"
+    ],
+    "workspace_root": "/fixture/run-modes",
+    "output_dir": "/fixture/target/kani/x86_64-unknown-linux-gnu/debug/build/kani-run-modes/e7dd8a45488fbd0e/out"
+  },
+  "tools": {
+    "kani": "0.68.0",
+    "rustc": "rustc 1.100.0-nightly (8925ea358 2026-08-20)",
+    "cbmc": "6.11.0 (cbmc-6.11.0)",
+    "goto_cc": "gcc (goto-cc 6.11.0 (cbmc-6.11.0)) 13.3.0",
+    "goto_instrument": "6.11.0 (cbmc-6.11.0)",
+    "solvers": [
+      {
+        "name": "cadical",
+        "version": null
+      }
+    ]
+  },
+  "harness_metadata": [
+    {
+      "pretty_name": "harnesses::unexpected_failure_kind",
+      "mangled_name": "_RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses23unexpected_failure_kind",
+      "crate_name": "kani_run_modes",
+      "source": {
+        "file": "src/lib.rs",
+        "start_line": 161,
+        "end_line": 166
+      },
+      "goto_file": "/fixture/target/kani/x86_64-unknown-linux-gnu/debug/build/kani-run-modes/e7dd8a45488fbd0e/out/kani_run_modes-e7dd8a45488fbd0e__RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses23unexpected_failure_kind.symtab.out",
+      "attributes": {
+        "kind": "Proof",
+        "should_panic": true
+      },
+      "contract": {
+        "contracted_function_name": null,
+        "recursion_tracker": null
+      },
+      "has_loop_contracts": false,
+      "is_automatically_generated": false,
+      "is_bounded": false,
+      "is_ctor_based": false
+    }
+  ],
+  "error_details": [
+    {
+      "harness_id": "harnesses::unexpected_failure_kind",
+      "has_errors": true,
+      "error_type": "verification_failure",
+      "failed_properties_type": "Other",
+      "exit_status": "properties_failed"
+    }
+  ],
+  "property_details": [
+    {
+      "harness_id": "harnesses::unexpected_failure_kind",
+      "property_details": {
+        "total_properties": 1,
+        "passed": 0,
+        "failed": 1,
+        "unreachable": 0,
+        "undetermined": 0,
+        "solver_error": 0,
+        "satisfied": 0,
+        "unsatisfiable": 0,
+        "covered": 0,
+        "uncovered": 0
+      }
+    }
+  ],
+  "cbmc": [
+    {
+      "harness_id": "harnesses::unexpected_failure_kind",
+      "cbmc_metadata": {
+        "version": "6.11.0",
+        "os_info": "x86_64 linux unix"
+      },
+      "configuration": {
+        "object_bits": 16,
+        "solver": "cadical"
+      },
+      "cbmc_stats": {
+        "runtime_symex_s": 0.00157457,
+        "size_program_expression": 104,
+        "slicing_removed_assignments": 54,
+        "vccs_generated": 2,
+        "vccs_remaining": 2,
+        "runtime_postprocess_equation_s": 0.000025351,
+        "runtime_convert_ssa_s": 0.000158493,
+        "runtime_post_process_s": 5.64e-6,
+        "runtime_solver_s": 0.000015805,
+        "runtime_decision_procedure_s": 0.00002867
+      }
+    }
+  ],
+  "verification_results": {
+    "summary": {
+      "total_harnesses": 1,
+      "executed": 1,
+      "status": "completed",
+      "successful": 0,
+      "failed": 1,
+      "duration_ms": 17
+    },
+    "results": [
+      {
+        "harness_id": "harnesses::unexpected_failure_kind",
+        "status": "Failure",
+        "duration_ms": 17,
+        "checks": [
+          {
+            "id": 1,
+            "function": "harnesses::unexpected_failure_kind",
+            "status": "Failure",
+            "description": "null pointer dereference occurred",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "165",
+              "column": "26"
+            },
+            "category": "safety_check"
+          }
+        ]
+      }
+    ]
+  },
+  "coverage": {
+    "enabled": false
+  }
+}

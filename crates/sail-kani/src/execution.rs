@@ -25,6 +25,7 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
+pub use crate::arguments::{Argument, SOLVERS, UNSTABLE_FEATURES};
 use crate::discovery::{Attributes, Discovered};
 use crate::{MAX_CAPTURE_BYTES, Observation, tools::Stage};
 
@@ -84,6 +85,9 @@ pub struct Request<'a> {
     pub unwind: Option<u32>,
     /// `None` runs Kani's sequential default; `Some` passes `-j` with terse output.
     pub jobs: Option<Jobs>,
+    /// Kani and Cargo options passed through, in order, after the harness
+    /// selection and unwind bound.
+    pub arguments: &'a [Argument],
     /// Child-process budget; filesystem inspection is not interruptible.
     pub process_limit: Duration,
 }
@@ -95,6 +99,8 @@ pub struct Captured {
     pub directory: PathBuf,
     /// Strict native observation; never an ordinary verified verdict.
     pub observation: Observation,
+    /// Codegen attributes of the harness from the run's `kani-metadata.json`.
+    pub attributes: Attributes,
 }
 
 /// One harness of a multi-harness run.
@@ -122,6 +128,7 @@ struct Invocation<'a> {
     harnesses: &'a [String],
     unwind: Option<u32>,
     jobs: Option<String>,
+    arguments: &'a [Argument],
     process_limit_ms: u128,
     target: String,
     target_kept: bool,
@@ -337,12 +344,23 @@ pub fn run(
     )?;
     let observation =
         crate::decode(harness, attempt.exit, &attempt.stdout, &attempt.export).map_err(refuse)?;
+    let goto = observation
+        .goto_file()
+        .ok_or_else(|| refuse("SAIL6313: harness discovery: the harness has no GOTO path"))?;
+    let goto_files = BTreeMap::from([(harness.clone(), goto.to_owned())]);
+    let mut discovered =
+        crate::discovery::discover(target.directory(), &goto_files, false).map_err(refuse)?;
+    let attributes = discovered
+        .harnesses
+        .remove(harness)
+        .ok_or_else(|| refuse("SAIL6313: harness discovery: no codegen metadata"))?;
     if cancel.load(Ordering::SeqCst) {
         return Err(refuse("execution cancelled before observation admission"));
     }
     Ok(Captured {
         directory: attempt.directory,
         observation,
+        attributes,
     })
 }
 
@@ -422,6 +440,11 @@ fn validate(request: &Request<'_>, cancel: &AtomicBool) -> Result<(), Error> {
                 || !unique.insert(harness)
         })
         || request.unwind == Some(0)
+        || request.arguments.len() > 64
+        || request
+            .arguments
+            .iter()
+            .any(|argument| argument.check().is_err())
         || request.process_limit < Duration::from_millis(1)
         || request.process_limit > MAX_PROCESS_LIMIT
         || !request.project.is_absolute()
@@ -524,6 +547,9 @@ fn invocation<'a>(
     if let Some(unwind) = request.unwind {
         argv.extend(["--unwind".into(), unwind.to_string()]);
     }
+    for argument in request.arguments {
+        argv.extend(argument.render());
+    }
     argv.extend([
         "--manifest-path".into(),
         text(&project.join("Cargo.toml"))?,
@@ -535,6 +561,7 @@ fn invocation<'a>(
         harnesses: request.harnesses,
         unwind: request.unwind,
         jobs,
+        arguments: request.arguments,
         process_limit_ms: request.process_limit.as_millis(),
         target: text(target.directory())?,
         target_kept: true,

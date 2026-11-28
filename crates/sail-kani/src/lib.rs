@@ -5,6 +5,7 @@
 //! verdict. The eventual executor must bind original bytes and tool identity.
 #![forbid(unsafe_code)]
 
+pub mod arguments;
 mod decode;
 #[cfg(unix)]
 pub mod discovery;
@@ -41,6 +42,58 @@ pub enum Outcome {
     Counterexample,
     /// Only unwinding checks fail; no property refutation or proof follows.
     BoundInsufficient,
+    /// A `should_panic` harness never panics within its bounds: Kani reports
+    /// failure with no failed check (ADR 0184).
+    ExpectedPanicMissing,
+}
+
+/// The run mode one harness was checked under, read from its own records
+/// (ADR 0184). Stubs, assumed contracts and unwind attributes come from the
+/// codegen metadata, not the export, and are added by the executor.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one independent native harness attribute Kani reports"
+)]
+pub struct Mode {
+    /// Kani's own verdict was success.
+    pub native_success: bool,
+    /// `#[kani::should_panic]`: success means every failure is a panic.
+    pub should_panic: bool,
+    /// `#[kani::proof_for_contract(f)]`: the function whose contract is checked.
+    pub contract_target: Option<String>,
+    /// The checked contract is assumed at recursive calls (`kani::recursion`).
+    pub recursive_contract: bool,
+    /// The harness reaches loop contracts: loops are abstracted by invariants.
+    /// Kani 0.68.0 does not check termination, even with `loop_decreases`
+    /// (the run-modes fixture's `loop_wrong_decreases` reproduces it).
+    pub loop_contracts: bool,
+    /// The SAT solver CBMC ran, as the export reports it.
+    pub solver: String,
+    /// The version an external solver reported; built-in solvers have none.
+    pub solver_version: Option<String>,
+}
+
+/// One `#[kani::stub(original, replacement)]`, as the compiler recorded it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Stub {
+    /// The replaced function path.
+    pub original: String,
+    /// The function used in its place.
+    pub replacement: String,
+}
+
+/// Codegen attributes of one discovered harness.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Attributes {
+    /// `#[kani::unwind(N)]`, when the harness declares one.
+    pub unwind: Option<u64>,
+    /// `kani::solver(...)`, as the compiler recorded it.
+    pub solver: Option<serde_json::Value>,
+    /// Every `#[kani::stub]`, in declaration order.
+    pub stubs: Vec<Stub>,
+    /// Functions replaced by their contract (`#[kani::stub_verified]`).
+    pub verified_stubs: Vec<String>,
 }
 
 /// Immutable decoded native observation, without reusable proof authority.
@@ -51,6 +104,8 @@ pub struct Observation {
     evidence_tier: Option<EvidenceTier>,
     check_counts: BTreeMap<String, usize>,
     failed_checks: Vec<serde_json::Value>,
+    cover_checks: Vec<serde_json::Value>,
+    mode: Mode,
     harness_metadata: serde_json::Value,
     backend_configuration: serde_json::Value,
     property_details: serde_json::Value,
@@ -87,6 +142,26 @@ impl Observation {
     pub fn failed_checks(&self) -> &[serde_json::Value] {
         &self.failed_checks
     }
+
+    /// Original cover checks with their `Satisfied`, `Unsatisfiable`,
+    /// `Unreachable` or `Undetermined` statuses; results, not failures.
+    #[must_use]
+    pub fn cover_checks(&self) -> &[serde_json::Value] {
+        &self.cover_checks
+    }
+
+    /// The GOTO file Kani reports for the harness, which locates its codegen
+    /// metadata.
+    #[must_use]
+    pub fn goto_file(&self) -> Option<&str> {
+        self.harness_metadata["goto_file"].as_str()
+    }
+
+    /// The run mode the harness was checked under.
+    #[must_use]
+    pub fn mode(&self) -> &Mode {
+        &self.mode
+    }
 }
 
 /// A strict export-admission refusal, never a backend proof or counterexample.
@@ -105,14 +180,17 @@ fn refuse(message: impl Into<String>) -> Error {
     Error(message.into())
 }
 
-/// Decode one original Kani 0.68.0 / CBMC 6.11.0 hand-written proof harness.
+/// Decode one original Kani 0.68.0 / CBMC 6.11.0 hand-written harness: a
+/// proof or `proof_for_contract`, plain or `should_panic`, with or without
+/// stubs, loop contracts and cover checks, on the bundle's `CaDiCaL`, Kissat or
+/// `MiniSat` (ADR 0184).
 /// Requires the exact named result, one matching textual verdict, original
 /// process exit and a nonempty consistent check inventory. No cache is read or
 /// written and no source/currentness or process provenance is manufactured.
 ///
 /// # Errors
-/// `SAIL6301` for unsupported producers, contracts/generated/should-panic
-/// harnesses, tool errors, incomplete exports or contradictory native outcomes.
+/// `SAIL6301` for unsupported producers, generated harnesses, other solvers,
+/// tool errors, incomplete exports or contradictory native outcomes.
 pub fn decode(
     harness: &str,
     exit: i32,

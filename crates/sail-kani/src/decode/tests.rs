@@ -8,9 +8,9 @@ const HARNESS: &str = "pilot::handwritten";
 fn export() -> Value {
     json!({
         "metadata":{"version":"1.0","kani_version":"0.68.0"},
-        "tools":{"kani":"0.68.0","cbmc":"6.11.0 (cbmc-6.11.0)"},
+        "tools":{"kani":"0.68.0","cbmc":"6.11.0 (cbmc-6.11.0)","solvers":[{"name":"cadical","version":null}]},
         "harness_metadata":[{"pretty_name":HARNESS,"attributes":{"kind":"Proof","should_panic":false},
-            "is_automatically_generated":false,"has_loop_contracts":false,
+            "is_automatically_generated":false,"is_bounded":false,"is_ctor_based":false,"has_loop_contracts":false,
             "contract":{"contracted_function_name":null,"recursion_tracker":null}}],
         "cbmc":[{"harness_id":HARNESS,"cbmc_metadata":{"version":"6.11.0"},
             "configuration":{"solver":"cadical","object_bits":16}}],
@@ -50,10 +50,12 @@ fn bounded_success_is_distinct_from_verified_and_preserves_counts() -> Result<()
         [
             "backend_configuration",
             "check_counts",
+            "cover_checks",
             "evidence_tier",
             "failed_checks",
             "harness",
             "harness_metadata",
+            "mode",
             "outcome",
             "property_details"
         ]
@@ -176,7 +178,10 @@ fn missing_duplicate_and_contradictory_native_authority_refuse() -> Result<(), c
             "/harness_metadata/0/is_automatically_generated",
             json!(true),
         ),
-        ("/harness_metadata/0/has_loop_contracts", json!(true)),
+        ("/harness_metadata/0/has_loop_contracts", json!("yes")),
+        ("/harness_metadata/0/is_bounded", json!(true)),
+        ("/tools/solvers", json!([])),
+        ("/tools/solvers/0/name", json!("kissat")),
         (
             "/harness_metadata/0/contract/contracted_function_name",
             json!("foreign"),
@@ -277,7 +282,7 @@ fn independent_review_inventory_error_and_duplicate_key_failures_refuse() -> Res
     Ok(())
 }
 
-const OTHER: &str = "pilot::kissat";
+const OTHER: &str = "pilot::smt";
 
 fn push(list: &mut Value, item: Value) {
     if let Some(list) = list.as_array_mut() {
@@ -286,7 +291,7 @@ fn push(list: &mut Value, item: Value) {
 }
 
 /// Two harnesses in one export: HARNESS succeeds, OTHER uses an unadmitted
-/// solver (or fails, per `failure`).
+/// solver (or fails, per `other_status`).
 fn batch_export(other_status: &str, other_exit_status: &str) -> Value {
     let mut value = export();
     let mut metadata = value["harness_metadata"][0].clone();
@@ -294,7 +299,7 @@ fn batch_export(other_status: &str, other_exit_status: &str) -> Value {
     push(&mut value["harness_metadata"], metadata);
     let mut cbmc = value["cbmc"][0].clone();
     cbmc["harness_id"] = json!(OTHER);
-    cbmc["configuration"]["solver"] = json!("kissat");
+    cbmc["configuration"]["solver"] = json!("z3");
     push(&mut value["cbmc"], cbmc);
     let errors = if other_status == "Success" {
         json!({"harness_id":OTHER,"has_errors":false})
@@ -333,7 +338,7 @@ fn batch_admits_each_harness_on_its_own() -> Result<(), crate::Error> {
     let text = b"Thread 0: \nVERIFICATION:- SUCCESSFUL\nThread 1: \nVERIFICATION:- SUCCESSFUL\n";
     let harnesses = batch(&batch_export("Success", ""), None, 0, text)?;
     assert_eq!(harnesses.len(), 2);
-    let [handwritten, kissat] = harnesses.as_slice() else {
+    let [handwritten, smt] = harnesses.as_slice() else {
         return Err(crate::refuse("expected two harnesses"));
     };
     assert_eq!(handwritten.name, HARNESS);
@@ -345,13 +350,13 @@ fn batch_admits_each_harness_on_its_own() -> Result<(), crate::Error> {
         Ok(Outcome::BoundedSuccess)
     );
     // Native success with an unadmitted solver is a refusal, never a success.
-    assert_eq!(kissat.native_status, "Success");
-    assert!(kissat.observation.is_err());
-    let record = kissat.bounded_evidence(None)?;
+    assert_eq!(smt.native_status, "Success");
+    assert!(smt.observation.is_err());
+    let record = smt.bounded_evidence(None, None)?;
     assert_eq!(record.outcome, sail_api::bounded::Outcome::Unsupported);
     assert_eq!(record.tier, None);
     assert_eq!(record.cost.wall_ms, Some(1234));
-    let admitted = handwritten.bounded_evidence(Some(6))?;
+    let admitted = handwritten.bounded_evidence(None, Some(6))?;
     assert_eq!(
         admitted.bounds[0].kind,
         sail_api::bounded::BoundKind::Unwind
@@ -377,7 +382,7 @@ fn batch_timeout_and_out_of_memory_are_never_success() -> Result<(), crate::Erro
             .find(|harness| harness.name == OTHER)
             .ok_or_else(|| crate::refuse("missing harness"))?;
         assert!(other.observation.is_err());
-        let record = other.bounded_evidence(None)?;
+        let record = other.bounded_evidence(None, None)?;
         assert_eq!(record.outcome, outcome);
         assert!(!record.outcome.completed() || record.tier.is_none());
     }
@@ -425,5 +430,282 @@ fn batch_run_level_contradictions_refuse_every_harness() -> Result<(), crate::Er
         list.pop();
     }
     assert!(batch(&dropped, None, 0, ok).is_err());
+    Ok(())
+}
+
+/// Kani 0.68.0's own records for the run-modes fixture (`corpus/kani/run-modes`,
+/// recorded with Sail's fork bundle; local paths replaced by `/fixture`).
+fn recorded(harness: &str) -> Result<(i32, Vec<u8>, Vec<u8>), crate::Error> {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus/kani/run-modes/recorded")
+        .join(harness);
+    let read = |name: &str| {
+        std::fs::read(directory.join(name)).map_err(|error| crate::refuse(error.to_string()))
+    };
+    let exit = String::from_utf8_lossy(&read("exit")?)
+        .trim()
+        .parse()
+        .map_err(|_| crate::refuse("recorded exit"))?;
+    Ok((exit, read("stdout")?, read("export.json")?))
+}
+
+const RUN_MODES: [(&str, Outcome); 18] = [
+    ("solver_kissat", Outcome::BoundedSuccess),
+    ("solver_minisat", Outcome::BoundedSuccess),
+    ("solver_cadical", Outcome::BoundedSuccess),
+    ("cover_statuses", Outcome::BoundedSuccess),
+    ("cover_with_failure", Outcome::Counterexample),
+    ("stubbed_clock", Outcome::BoundedSuccess),
+    ("gcd_contract", Outcome::BoundedSuccess),
+    ("gcd_assumed", Outcome::BoundedSuccess),
+    ("loop_invariant_only", Outcome::BoundedSuccess),
+    ("loop_with_decreases", Outcome::BoundedSuccess),
+    ("loop_wrong_decreases", Outcome::BoundedSuccess),
+    ("panics_as_expected", Outcome::BoundedSuccess),
+    ("panic_expected_but_absent", Outcome::ExpectedPanicMissing),
+    ("unexpected_failure_kind", Outcome::Counterexample),
+    ("overflow_is_a_panic", Outcome::BoundedSuccess),
+    ("mixed_assertion_and_dereference", Outcome::Counterexample),
+    ("mixed_assertion_and_unwind", Outcome::Counterexample),
+    ("unwind_attribute_too_small", Outcome::BoundInsufficient),
+];
+
+fn observe(harness: &str) -> Result<crate::Observation, crate::Error> {
+    let (exit, stdout, export) = recorded(harness)?;
+    decode(&format!("harnesses::{harness}"), exit, &stdout, &export)
+}
+
+#[test]
+fn every_recorded_run_mode_decodes_exactly_as_kani_reports() -> Result<(), crate::Error> {
+    for (harness, outcome) in RUN_MODES {
+        let observation = observe(harness)?;
+        assert_eq!(observation.outcome(), outcome, "{harness}");
+        // Kani's own verdict: success exactly when the outcome is.
+        assert_eq!(
+            observation.mode().native_success,
+            outcome == Outcome::BoundedSuccess,
+            "{harness}"
+        );
+        shared(&observation)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn solvers_covers_and_failure_categories_are_kept() -> Result<(), crate::Error> {
+    let kissat = observe("solver_kissat")?;
+    assert_eq!(kissat.mode().solver, "kissat");
+    assert_eq!(kissat.mode().solver_version.as_deref(), Some("4.0.1"));
+    let record = shared(&kissat)?;
+    assert_eq!(
+        record["tools"][2],
+        json!({"name": "kissat", "version": "4.0.1", "sha256": null})
+    );
+    assert_eq!(observe("solver_minisat")?.mode().solver, "minisat");
+    assert_eq!(observe("solver_cadical")?.mode().solver, "cadical");
+
+    let covers = observe("cover_statuses")?;
+    let statuses: Vec<_> = covers
+        .cover_checks()
+        .iter()
+        .map(|check| check["status"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        statuses,
+        ["Satisfied", "Satisfied", "Unsatisfiable", "Unreachable"]
+    );
+    assert_eq!(covers.failed_checks(), &[] as &[Value]);
+    assert_eq!(shared(&covers)?["modes"], json!([{"mode": "cover"}]));
+
+    let categories = |harness: &str| -> Result<Vec<String>, crate::Error> {
+        let mut found: Vec<String> = observe(harness)?
+            .failed_checks()
+            .iter()
+            .map(|check| check["category"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        found.sort();
+        found.dedup();
+        Ok(found)
+    };
+    assert_eq!(
+        categories("mixed_assertion_and_dereference")?,
+        ["assertion", "safety_check"]
+    );
+    assert_eq!(
+        categories("mixed_assertion_and_unwind")?,
+        ["assertion", "unwind"]
+    );
+    assert_eq!(categories("unwind_attribute_too_small")?, ["unwind"]);
+    Ok(())
+}
+
+#[test]
+fn should_panic_contracts_and_loop_contracts_carry_their_qualifiers() -> Result<(), crate::Error> {
+    let expected = observe("panics_as_expected")?;
+    assert!(expected.mode().should_panic);
+    assert_ne!(expected.failed_checks(), &[] as &[Value]);
+    assert_eq!(
+        shared(&expected)?["modes"],
+        json!([{"mode": "expected_panic"}])
+    );
+    let missing = shared(&observe("panic_expected_but_absent")?)?;
+    assert_eq!(missing["outcome"], "counterexample");
+    assert_eq!(missing["witness"], Value::Null);
+
+    let contract = observe("gcd_contract")?;
+    assert_eq!(contract.mode().contract_target.as_deref(), Some("gcd"));
+    assert_eq!(
+        shared(&contract)?["modes"],
+        json!([{"mode": "proof_for_contract", "target": "gcd"}])
+    );
+
+    for harness in [
+        "loop_invariant_only",
+        "loop_with_decreases",
+        "loop_wrong_decreases",
+    ] {
+        let record = shared(&observe(harness)?)?;
+        let name = format!("harnesses::{harness}");
+        assert_eq!(
+            record["modes"],
+            json!([{"mode": "loop_contracts"}]),
+            "{harness}"
+        );
+        // Kani 0.68.0 never checks loop termination, even with a decreases
+        // clause: `loop_wrong_decreases` succeeds with a measure that grows.
+        assert_eq!(
+            record["assumptions"],
+            json!([
+                {"kind": "loop_invariant", "name": name},
+                {"kind": "termination_unchecked", "name": name}
+            ]),
+            "{harness}"
+        );
+    }
+
+    // Stubs and assumed contracts come from the codegen metadata.
+    let attributes = crate::Attributes {
+        unwind: Some(3),
+        solver: None,
+        stubs: vec![crate::Stub {
+            original: "now".into(),
+            replacement: "fixed_clock".into(),
+        }],
+        verified_stubs: vec!["gcd".into()],
+    };
+    let stubbed = observe("stubbed_clock")?
+        .qualified_evidence(Some(&attributes), None)
+        .map_err(|error| crate::refuse(error.to_string()))?;
+    let record = serde_json::to_value(&stubbed).map_err(|e| crate::refuse(e.to_string()))?;
+    assert_eq!(record["modes"], json!([{"mode": "stubbing"}]));
+    assert_eq!(
+        record["assumptions"],
+        json!([
+            {"kind": "stub", "name": "now => fixed_clock"},
+            {"kind": "assumed_contract", "name": "gcd"}
+        ])
+    );
+    assert_eq!(
+        record["bounds"][0],
+        json!({"kind": "unwind", "scope": "subject", "value": 3, "source": "annotation"})
+    );
+    let argued = observe("stubbed_clock")?
+        .qualified_evidence(Some(&attributes), Some(9))
+        .map_err(|error| crate::refuse(error.to_string()))?;
+    assert_eq!(argued.bounds[0].value, 9);
+    assert_eq!(
+        argued.bounds[0].source,
+        sail_api::bounded::BoundSource::Argument
+    );
+    Ok(())
+}
+
+#[test]
+fn a_recorded_batch_decodes_every_run_mode_at_once() -> Result<(), crate::Error> {
+    let (exit, stdout, export) = recorded("batch")?;
+    let harnesses = crate::decode_batch(None, exit, &stdout, &export, crate::MAX_CAPTURE_BYTES)?;
+    assert_eq!(harnesses.len(), RUN_MODES.len());
+    for (harness, outcome) in RUN_MODES {
+        let name = format!("harnesses::{harness}");
+        let decoded = harnesses
+            .iter()
+            .find(|decoded| decoded.name == name)
+            .ok_or_else(|| crate::refuse(format!("missing {name}")))?;
+        assert_eq!(
+            decoded
+                .observation
+                .as_ref()
+                .map(crate::Observation::outcome),
+            Ok(outcome),
+            "{harness}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn run_mode_contradictions_refuse() -> Result<(), crate::Error> {
+    let (exit, stdout, export) = recorded("panics_as_expected")?;
+    let original: Value =
+        serde_json::from_slice(&export).map_err(|error| crate::refuse(error.to_string()))?;
+    let harness = "harnesses::panics_as_expected";
+    let text = String::from_utf8_lossy(&stdout).into_owned();
+    // The should_panic reason must be the one Kani prints for this result.
+    let wrong = text.replace(
+        "(encountered one or more panics as expected)",
+        "(encountered no panics, but at least one was expected)",
+    );
+    assert_ne!(wrong, text);
+    assert!(decode(harness, exit, wrong.as_bytes(), &export).is_err());
+    let bare = text.replace(" (encountered one or more panics as expected)", "");
+    assert!(decode(harness, exit, bare.as_bytes(), &export).is_err());
+    for (path, changed) in [
+        // Without should_panic, a failed panic check is not a success.
+        ("/harness_metadata/0/attributes/should_panic", json!(false)),
+        ("/cbmc/0/configuration/solver", json!("cvc5")),
+        ("/harness_metadata/0/attributes/kind", json!("Test")),
+        (
+            "/harness_metadata/0/attributes/kind",
+            json!("ProofForContract { target_fn: \"\" }"),
+        ),
+        (
+            "/verification_results/results/0/checks/0/category",
+            json!("cover"),
+        ),
+    ] {
+        let mut value = original.clone();
+        *value
+            .pointer_mut(path)
+            .ok_or_else(|| crate::refuse(format!("invalid pointer {path}")))? = changed;
+        let bytes = serde_json::to_vec(&value).map_err(|e| crate::refuse(e.to_string()))?;
+        assert!(
+            decode(harness, exit, &stdout, &bytes).is_err(),
+            "accepted {path}"
+        );
+    }
+    // A cover status on a non-cover check, or a plain status on a cover.
+    let (exit, stdout, export) = recorded("cover_statuses")?;
+    let original: Value =
+        serde_json::from_slice(&export).map_err(|error| crate::refuse(error.to_string()))?;
+    let checks = original["verification_results"]["results"][0]["checks"]
+        .as_array()
+        .ok_or_else(|| crate::refuse("checks"))?;
+    let cover = checks
+        .iter()
+        .position(|check| check["status"] == "Satisfied")
+        .ok_or_else(|| crate::refuse("cover"))?;
+    let plain = checks
+        .iter()
+        .position(|check| check["category"] != "cover")
+        .ok_or_else(|| crate::refuse("plain"))?;
+    for (index, status) in [(cover, "Failure"), (plain, "Satisfied")] {
+        let mut value = original.clone();
+        value["verification_results"]["results"][0]["checks"][index]["status"] = json!(status);
+        let bytes = serde_json::to_vec(&value).map_err(|e| crate::refuse(e.to_string()))?;
+        assert!(
+            decode("harnesses::cover_statuses", exit, &stdout, &bytes).is_err(),
+            "accepted {status}"
+        );
+    }
     Ok(())
 }

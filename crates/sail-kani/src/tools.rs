@@ -28,6 +28,16 @@ pub fn identity() -> String {
     format!("bundle:{} rust:{RUST_TREE}", bundle_pin_sha256())
 }
 
+/// The pinned sha256 of one file of the fork bundle, such as `bin/kissat`.
+/// Every staged file is checked against this pin before and after a run.
+#[must_use]
+pub fn bundle_file_sha256(name: &str) -> Option<String> {
+    stage::expected()
+        .ok()?
+        .remove(name)
+        .map(|payload| payload.sha256)
+}
+
 const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 20_000;
 const RUST_FILES: usize = 7_017;
@@ -326,6 +336,11 @@ mod tests {
             "../resources/engine/kani/fork-bundle-linux.json"
         ))?;
         assert_eq!(pin["release_tag"], RUNTIME_RELEASE);
+        assert_eq!(
+            bundle_file_sha256("bin/kissat").as_deref(),
+            pin["files"]["bin/kissat"]["sha256"].as_str()
+        );
+        assert_eq!(bundle_file_sha256("bin/none"), None);
         assert_eq!(pin["fork_repo"], "Chelis-Lang/kani");
         Ok(())
     }

@@ -20,6 +20,7 @@ fn parts(subject: Subject, claim: Claim) -> Parts {
         bounds: Vec::new(),
         sufficiency: claim.sufficiency,
         assumptions: Vec::new(),
+        modes: Vec::new(),
         checks: BTreeMap::new(),
         witness: None,
         tools: vec![Tool {
@@ -78,6 +79,12 @@ fn kani_outcomes_map_and_round_trip() -> Result<(), String> {
             Outcome::BoundInsufficient,
             None,
             Sufficiency::Insufficient,
+        ),
+        (
+            KaniOutcome::ExpectedPanicMissing,
+            Outcome::Counterexample,
+            Some(Strength::Bounded),
+            Sufficiency::NotEstablished,
         ),
     ];
     for (native, outcome, strength, sufficiency) in table {
@@ -330,6 +337,28 @@ fn nothing_upgrades_across_tiers() -> Result<(), String> {
     let mut unnamed = good;
     unnamed.subject.id.clear();
     assert!(Evidence::new(unnamed).is_err());
+    Ok(())
+}
+
+#[test]
+fn run_modes_round_trip_and_stay_out_of_plain_records() -> Result<(), String> {
+    let plain = round_trip(parts(harness(), kani_claim(KaniOutcome::BoundedSuccess)))?;
+    assert!(!plain.contains("modes"), "{plain}");
+    let mut moded = parts(harness(), kani_claim(KaniOutcome::BoundedSuccess));
+    moded.modes = vec![
+        RunMode::ExpectedPanic,
+        RunMode::Cover,
+        RunMode::ProofForContract("gcd".into()),
+        RunMode::Stubbing,
+        RunMode::LoopContracts,
+    ];
+    let text = round_trip(moded)?;
+    assert!(
+        text.contains(r#""modes":[{"mode":"expected_panic"},{"mode":"cover"},{"mode":"proof_for_contract","target":"gcd"},{"mode":"stubbing"},{"mode":"loop_contracts"}]"#),
+        "{text}"
+    );
+    let unknown = text.replace(r#"{"mode":"cover"}"#, r#"{"mode":"verified"}"#);
+    assert!(serde_json::from_str::<Evidence>(&unknown).is_err());
     Ok(())
 }
 
