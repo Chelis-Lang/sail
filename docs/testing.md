@@ -336,15 +336,22 @@ the [containment record](validation/dependency-store-fail-closed.md).
 ## Kani conformance
 
 `ci/local.sh conformance kani fast` (local-only, native Linux x86-64) compares
-the experimental Kani backend with the original Kani driver run twice per
-harness without Sail, on the pinned projects in `corpus/kani-corpus.toml`,
+the experimental Kani backend, which runs Sail's Kani fork, with stock Kani run
+twice per harness without Sail (installed on first use with
+`ci/kani-fetch.py --bundle-pin engine/kani/bundle-linux.json`; `--stock-runtime
+DIR` names another copy), on the pinned projects in `corpus/kani-corpus.toml`,
+each with its own CI arguments,
 for `SAIL_KANI_ROUNDS` rounds (default 3) with `SAIL_KANI_JOBS` slots
 (default 8), then runs the fault arm. `sail-conformance kani run` and
 `sail-conformance kani fault` run the two parts alone; `--help` lists their
 options. Parity and the named variance set are in
 [ADR 0181](decisions/0181-kani-parity-and-outcomes.md), the harness, fault arm
 and tiers in [ADR 0183](decisions/0183-kani-conformance-harness.md), and the
-results in the [validation record](validation/kani-conformance.md).
+results in the [validation record](validation/kani-conformance.md). Stock
+against the fork, the stage path, Cargo's build-directory hash, check order and
+the vtable-size description are mapped, and Sail's warm kept target may omit
+build output; see [ADR 0184](decisions/0184-kani-run-modes.md) and the
+[run-modes record](validation/kani-run-modes.md).
 `sail-bench kani ARM --project NAME` runs the Kani benchmark arms.
 
 ## Mutation suite

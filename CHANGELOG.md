@@ -9,6 +9,7 @@ semantic versioning once the API is published.
 
 - Prepare explicit experimental Kani setup and fresh bounded CLI checks on native Linux x86-64 ([guide](docs/kani.md)). Unadvertised and uncached; Mac and release qualification remain pending.
 - Run experimental Kani checks over every harness or a selection in one original driver with `-j`, on a kept per-project target and a metadata-checked tool manifest (ADR 0186). Unadvertised; the forced `--unwind` is gone.
+- Experimental Kani checks admit pinned SAT solvers, cover checks, stubbing, function and loop contracts, `should_panic`, unwind attributes and mixed failures with Kani's own results and their qualifiers recorded, add the `expected_panic_missing` outcome, and pass Cargo selection, `-Z` features, `--solver` and `--harness-timeout` through to the driver ([ADR 0184](docs/decisions/0184-kani-run-modes.md)). Unadvertised.
 
 - Prepare an uncached bounded original-Kani-driver runner for native Linux development; source closure and reusable backend receipts remain pending.
 

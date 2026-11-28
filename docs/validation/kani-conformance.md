@@ -75,15 +75,15 @@ arms run. They are not a performance claim.
 
 ## Limits
 
-- x86_64 is blocked until the CLI can pass Cargo features.
-- Both arms pass `--unwind`, because the CLI requires it. Harnesses with
-  their own `#[kani::unwind]` keep it.
-- The standard tier and secondary Kani pins have not been run.
+- Superseded for the run modes, x86_64, unwind and the standard tier by the
+  [run-modes record](kani-run-modes.md): both arms now pass each project's CI
+  arguments, `--unwind` only where the corpus sets one, and the oracle is
+  stock Kani against Sail's fork bundle.
+- Secondary Kani pins have not been run.
 - The `ci/local.sh` container path was not run. There, the memory-cap case
   is skipped and says so.
-- The direct oracle uses Sail's staged copy of the original driver, so the
-  check locations' paths match. The bundle's bytes are authenticated against
-  the pinned release.
+- At the time of this record the direct oracle used Sail's staged copy of the
+  original driver, which was then stock Kani.
 
 Evidence: `2026-11-28-kani-conformance.tar.gz`, sha256
 `82f68042848b8f1ae47a51139dc9229a4ea9d45853e33852566791696a4c9134`,
