@@ -147,10 +147,11 @@ fn outcome_name(outcome: sail_kani::Outcome) -> &'static str {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn stage(root: &std::path::Path) -> Result<(sail_kani::tools::Stage, PathBuf), String> {
     use sail_kani::tools::{Stage, Tools};
-    let runtime = root.join("original-0.68.0-linux-x86_64");
+    let release = sail_kani::tools::RUNTIME_RELEASE;
+    let runtime = root.join(format!("{release}-linux-x86_64"));
     let (bundle, rust) = (runtime.join("bundle"), runtime.join("rust"));
-    let stage_path = root.join("stage-0.68.0-linux-x86_64");
-    let manifest = root.join("stage-0.68.0-linux-x86_64.manifest.json");
+    let stage_path = root.join(format!("stage-{release}-linux-x86_64"));
+    let manifest = root.join(format!("stage-{release}-linux-x86_64.manifest.json"));
     if let Ok(stage) = Stage::open(&stage_path, &bundle, &rust, &manifest) {
         return Ok((stage, manifest));
     }

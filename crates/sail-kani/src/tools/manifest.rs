@@ -90,7 +90,7 @@ pub fn bundle_pin_sha256() -> String {
     format!(
         "{:x}",
         Sha256::digest(include_bytes!(
-            "../../resources/engine/kani/bundle-linux.json"
+            "../../resources/engine/kani/fork-bundle-linux.json"
         ))
     )
 }
