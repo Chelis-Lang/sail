@@ -418,3 +418,67 @@ fn cargo_build_times_from_one_minute_on_are_timing() {
     bad.stderr = bad.stderr.replace("1m 22s", "1m 22x");
     assert!(!compare(&a, &bad).clean());
 }
+
+/// Sail's record with its integrity supervisor's driver environment (ADR 0182).
+fn supervised(mut fork: KaniRunRecord) -> KaniRunRecord {
+    let path = fork.environment["PATH"].clone();
+    fork.environment
+        .insert("PATH".into(), format!("/r/s/supervision/bin:{path}"));
+    fork.environment
+        .insert("SAIL_KANI_SUPERVISE".into(), "/r/s/supervision".into());
+    fork.environment
+        .insert("SAIL_KANI_REAL_BIN".into(), "/fork/bin".into());
+    fork
+}
+
+#[test]
+fn only_the_exact_supervisor_entries_are_mapped() {
+    let (stock, fork) = fork_pair();
+    let c = compare(&stock, &supervised(fork.clone()));
+    assert!(c.clean(), "{:#?}", c.differences);
+    assert!(c.variances.contains_key("sail:integrity supervision"));
+    let mut results = [classify(
+        &[stock.clone(), stock.clone()],
+        &supervised(fork.clone()),
+    )];
+    assert_eq!(results[0].verdict, KaniVerdict::Same);
+    // Sail names never need a direct-run witness.
+    assert!(
+        witness(&mut results)
+            .iter()
+            .all(|name| !name.starts_with("sail:"))
+    );
+    // Without the supervisor nothing is mapped.
+    assert!(
+        !compare(&stock, &fork)
+            .variances
+            .contains_key("sail:integrity supervision")
+    );
+    // Each entry must be exactly the supervisor's, and only on Sail's side.
+    let edits: [fn(&mut KaniRunRecord); 4] = [
+        |r| {
+            r.environment
+                .insert("SAIL_KANI_REAL_BIN".into(), "/elsewhere/bin".into());
+        },
+        |r| {
+            r.environment
+                .insert("SAIL_KANI_SUPERVISE".into(), "/r/other/supervision".into());
+        },
+        |r| {
+            let path = r.environment["PATH"].replace("/r/s/supervision/bin:", "/x/bin:");
+            r.environment.insert("PATH".into(), path);
+        },
+        |r| {
+            r.environment.remove("SAIL_KANI_REAL_BIN");
+        },
+    ];
+    for edit in edits {
+        let mut changed = supervised(fork.clone());
+        edit(&mut changed);
+        assert!(!compare(&stock, &changed).clean());
+    }
+    let mut direct = supervised(fork.clone());
+    direct.arm = Arm::Direct;
+    direct.sail_exit = None;
+    assert!(!compare(&stock, &direct).clean());
+}

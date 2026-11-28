@@ -257,6 +257,11 @@ fn kept_target_records_durations_and_orders_parallel_runs() -> Result<(), Box<dy
         jobs: Some(Jobs::Default),
         arguments: &[],
         process_limit: Duration::from_secs(1),
+        supervisor: Supervisor {
+            binary: Path::new("/nonexistent/sail-kani-supervise"),
+            budget: None,
+            harness_memory_max: None,
+        },
     };
     // No prior times: Kani's own order, nothing passed.
     let mut argv = Vec::new();

@@ -4,7 +4,9 @@
 //! document. Several `--harness` options, none, or `--jobs` run one original
 //! driver over the whole selection with `-j` (ADR 0186). Cargo selection,
 //! admitted `-Z` features, `--solver` and `--harness-timeout` pass through to
-//! the driver in order, as `cargo kani` takes them (ADR 0184).
+//! the driver in order, as `cargo kani` takes them (ADR 0184). Every CBMC
+//! process runs under the integrity supervisor installed beside `sail`
+//! (ADR 0182).
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -21,6 +23,8 @@ struct Options {
     jobs: Option<u32>,
     arguments: Vec<sail_kani::arguments::Argument>,
     timeout_ms: u64,
+    memory_max: Option<u64>,
+    harness_memory_max: Option<u64>,
     json: bool,
 }
 
@@ -74,6 +78,22 @@ fn pass_through<'a>(
     Ok(true)
 }
 
+/// Add one exact `--harness` name to the selection.
+fn push_harness(harnesses: &mut Vec<String>, value: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.starts_with('-')
+        || value.chars().any(char::is_control)
+        || value.len() > 4096
+    {
+        return Err("use the exact hand-written harness name reported by Kani".into());
+    }
+    if harnesses.iter().any(|seen| seen == value) {
+        return Err(format!("duplicate harness `{value}`"));
+    }
+    harnesses.push(value.to_owned());
+    Ok(())
+}
+
 fn parse(args: &[String]) -> Result<Options, String> {
     use sail_kani::arguments::Argument;
     let mut values = std::collections::BTreeMap::new();
@@ -93,6 +113,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 | "--unwind"
                 | "--jobs"
                 | "--timeout-ms"
+                | "--memory-max"
+                | "--harness-memory-max"
                 | "--output"
         ) {
             return Err(format!("unsupported Kani option `{flag}`"));
@@ -102,17 +124,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             .filter(|value| !value.starts_with("--"))
             .ok_or_else(|| format!("missing value for `{flag}`"))?;
         if flag == "--harness" {
-            if value.is_empty()
-                || value.starts_with('-')
-                || value.chars().any(char::is_control)
-                || value.len() > 4096
-            {
-                return Err("use the exact hand-written harness name reported by Kani".into());
-            }
-            if harnesses.contains(value) {
-                return Err(format!("duplicate harness `{value}`"));
-            }
-            harnesses.push(value.clone());
+            push_harness(&mut harnesses, value)?;
             continue;
         }
         if values.insert(flag.as_str(), value.as_str()).is_some() {
@@ -144,6 +156,16 @@ fn parse(args: &[String]) -> Result<Options, String> {
     if !(1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
         return Err(format!("timeout-ms must be 1..={MAX_TIMEOUT_MS}"));
     }
+    let size = |name: &str| -> Result<Option<u64>, String> {
+        values
+            .get(name)
+            .map(|value| {
+                sail_kani_size(value).map_err(|error| format!("SAIL6343: {}: {error}", &name[2..]))
+            })
+            .transpose()
+    };
+    let memory_max = size("--memory-max")?;
+    let harness_memory_max = size("--harness-memory-max")?;
     let json = match values.get("--output") {
         None => false,
         Some(&"json") => true,
@@ -163,8 +185,20 @@ fn parse(args: &[String]) -> Result<Options, String> {
         jobs,
         arguments,
         timeout_ms,
+        memory_max,
+        harness_memory_max,
         json,
     })
+}
+
+#[cfg(unix)]
+fn sail_kani_size(text: &str) -> Result<u64, String> {
+    sail_kani::supervise::parse_size(text)
+}
+
+#[cfg(not(unix))]
+fn sail_kani_size(_text: &str) -> Result<u64, String> {
+    Err("memory limits need a Unix host".into())
 }
 
 pub(crate) fn requested(args: &[String]) -> bool {
@@ -264,16 +298,16 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
     )
     .map_err(|error| error.to_string())?;
     let attempt = crate::kani_setup::private_attempt(&root)?;
-    let jobs = if options.single() {
-        None
-    } else {
-        Some(
-            options
-                .jobs
-                .and_then(std::num::NonZeroU32::new)
-                .map_or(Jobs::Default, Jobs::Count),
-        )
-    };
+    let jobs = (!options.single()).then(|| {
+        options
+            .jobs
+            .and_then(std::num::NonZeroU32::new)
+            .map_or(Jobs::Default, Jobs::Count)
+    });
+    // Installed beside `sail`, as `sail-runtime-worker` is.
+    let supervisor = std::env::current_exe()
+        .map_err(|error| format!("cannot locate sail: {error}"))?
+        .with_file_name(sail_kani::supervise::BINARY);
     let request = Request {
         project: &project,
         cargo_home: &cargo_home,
@@ -282,6 +316,11 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
         jobs,
         arguments: &options.arguments,
         process_limit: limit,
+        supervisor: sail_kani::execution::Supervisor {
+            binary: &supervisor,
+            budget: options.memory_max,
+            harness_memory_max: options.harness_memory_max,
+        },
     };
     let check = Check::Opened(&manifest);
     if options.single() {
@@ -308,6 +347,18 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
     report(options, &batch, target.directory(), out)
 }
 
+/// A line saying memory was not supervised, when it was not.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn memory_note(cgroup: Option<&sail_kani::supervise::Cgroup>) -> String {
+    match cgroup {
+        Some(sail_kani::supervise::Cgroup::Delegated { .. }) => String::new(),
+        Some(sail_kani::supervise::Cgroup::Unavailable { reason }) => format!(
+            "warning[SAIL6342]: memory supervision unavailable ({reason}); exit, signal, output and deadline were supervised\n"
+        ),
+        None => "warning[SAIL6342]: memory supervision state not recorded\n".into(),
+    }
+}
+
 /// Print a batch and choose its exit: 0 when every harness is a bounded
 /// success, 2 when any harness has no admitted observation, otherwise 1.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -327,13 +378,11 @@ fn report(
     let mut harnesses = Vec::new();
     for checked in &batch.harnesses {
         let harness = &checked.decoded;
-        let evidence = harness
-            .bounded_evidence(checked.attributes.as_ref(), options.unwind)
+        let evidence = checked
+            .bounded_evidence(options.unwind)
             .map_err(|error| error.to_string())?;
-        let outcome = harness
-            .observation
-            .as_ref()
-            .ok()
+        let outcome = checked
+            .admitted()
             .map(|observation| outcome_name(observation.outcome()));
         *counts.entry(outcome.unwrap_or("refused")).or_insert(0) += 1;
         harnesses.push(serde_json::json!({
@@ -343,14 +392,15 @@ fn report(
             "native_exit_status": harness.native_exit_status,
             "duration_ms": harness.duration_ms,
             "attributes": checked.attributes,
-            "solver": harness.observation.as_ref().ok().and_then(|observation| {
+            "solver": checked.admitted().and_then(|observation| {
                 checked
                     .attributes
                     .as_ref()
                     .map(|attributes| solver(&options.arguments, attributes, observation.mode()))
             }),
-            "observation": harness.observation.as_ref().ok(),
-            "refusal": harness.observation.as_ref().err().map(ToString::to_string),
+            "observation": checked.admitted(),
+            "refusal": checked.refusal(),
+            "supervision": checked.supervision,
             "evidence": evidence,
         }));
     }
@@ -372,6 +422,7 @@ fn report(
             "jobs": options.jobs.map_or_else(|| serde_json::json!("default"), |jobs| serde_json::json!(jobs)),
             "counts": counts, "harnesses": harnesses,
             "capture": batch.directory, "target": target,
+            "memory_supervision": batch.cgroup, "scope_leftovers": batch.scope_leftovers,
             "discovered_from": batch.discovered.files,
             "input_closure_authenticated": false, "proof_authority": false,
             "currentness_authority": false, "cache_reused": false,
@@ -381,21 +432,24 @@ fn report(
     } else {
         for checked in &batch.harnesses {
             let harness = &checked.decoded;
-            match &harness.observation {
-                Ok(observation) => writeln!(
+            match (checked.admitted(), checked.refusal()) {
+                (Some(observation), _) => writeln!(
                     out,
                     "experimental kani: {} for {}",
                     outcome_name(observation.outcome()),
                     harness.name
                 ),
-                Err(error) => writeln!(
+                (None, refusal) => writeln!(
                     out,
-                    "experimental kani: no admitted result for {} (native {}): {error}",
-                    harness.name, harness.native_status
+                    "experimental kani: no admitted result for {} (native {}): {}",
+                    harness.name,
+                    harness.native_status,
+                    refusal.unwrap_or_default()
                 ),
             }
             .map_err(|error| error.to_string())?;
         }
+        write!(out, "{}", memory_note(batch.cgroup.as_ref())).map_err(|error| error.to_string())?;
         writeln!(
             out,
             "{} harnesses: {} bounded_success, {} counterexample, {} bound_insufficient, {} expected_panic_missing, {} without an admitted result\nOriginal captures: {}\nNo reusable proof or source-currentness authority.",
@@ -422,6 +476,9 @@ fn single(
     let evidence = capture
         .observation
         .qualified_evidence(Some(&capture.attributes), options.unwind)
+        .and_then(|evidence| {
+            sail_kani::supervise::verdict::supervised(evidence, &capture.supervision)
+        })
         .map_err(|error| error.to_string())?;
     if options.json {
         let result = serde_json::json!({
@@ -431,6 +488,7 @@ fn single(
             "observation": capture.observation, "attributes": capture.attributes,
             "solver": solver(&options.arguments, &capture.attributes, capture.observation.mode()),
             "evidence": evidence, "capture": capture.directory,
+            "supervision": capture.supervision, "memory_supervision": capture.cgroup,
             "input_closure_authenticated": false, "proof_authority": false,
             "currentness_authority": false, "cache_reused": false,
         });
@@ -441,7 +499,7 @@ fn single(
             || "bounds as declared".to_owned(),
             |unwind| format!("unwind {unwind}"),
         );
-        writeln!(out, "experimental kani: {} for {} ({unwind})\nOriginal captures: {}\nNo reusable proof or source-currentness authority.", outcome_name(capture.observation.outcome()), options.harnesses[0], capture.directory.display()).map_err(|error| error.to_string())?;
+        writeln!(out, "experimental kani: {} for {} ({unwind})\n{}Original captures: {}\nNo reusable proof or source-currentness authority.", outcome_name(capture.observation.outcome()), options.harnesses[0], memory_note(capture.cgroup.as_ref()), capture.directory.display()).map_err(|error| error.to_string())?;
     }
     Ok(u8::from(!success))
 }
@@ -500,6 +558,9 @@ mod tests {
             " --timeout-ms 86400001",
             " --jobs 0",
             " --jobs x",
+            " --memory-max 0",
+            " --memory-max 3X",
+            " --harness-memory-max -1",
         ] {
             assert!(
                 parse(&args(&format!("{valid}{suffix}"))).is_err(),
@@ -545,6 +606,13 @@ mod tests {
         let unbounded = parse(&args("--backend kani --harness a::p --cargo-home prepared"))?;
         assert!(unbounded.single() && unbounded.unwind.is_none());
         assert!(parse(&args("--backend kani --timeout-ms 86400000 --cargo-home p")).is_ok());
+        let capped = parse(&args(
+            "--backend kani --memory-max 32G --harness-memory-max 1536M --cargo-home p",
+        ))?;
+        assert_eq!(
+            (capped.memory_max, capped.harness_memory_max),
+            (Some(32 << 30), Some(1536 << 20))
+        );
         Ok(())
     }
 

@@ -9,7 +9,10 @@
 //! target (ADR 0186). A parallel batch starts its harnesses longest first by
 //! the times the previous batch on that target reported, through the fork
 //! driver's `--harness-order` (ADR 0187); the order changes when each harness
-//! starts, never which harnesses run or what is reported.
+//! starts, never which harnesses run or what is reported. Every `cbmc` and
+//! `goto-instrument` process runs under Sail's integrity supervisor, and a
+//! harness's result is reported only with clean evidence for each of them
+//! (ADR 0182).
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -30,6 +33,8 @@ use sha2::{Digest as _, Sha256};
 
 pub use crate::arguments::{Argument, SOLVERS, UNSTABLE_FEATURES};
 use crate::discovery::{Attributes, Discovered};
+use crate::supervise::verdict::{Supervision, Verdict};
+use crate::supervise::{Cgroup, Prior};
 use crate::{MAX_CAPTURE_BYTES, Observation, tools::Stage};
 
 /// Maximum admitted bytes in a multi-harness run's export or output stream.
@@ -78,6 +83,17 @@ pub enum Check<'a> {
     Opened(&'a Path),
 }
 
+/// Integrity supervision of every CBMC process of a run (ADR 0182).
+#[derive(Clone, Copy, Debug)]
+pub struct Supervisor<'a> {
+    /// The `sail-kani-supervise` binary, installed beside `sail`.
+    pub binary: &'a Path,
+    /// Memory the run may use; by default host memory less a reserve.
+    pub budget: Option<u64>,
+    /// `memory.max` of each CBMC process; by default the whole budget.
+    pub harness_memory_max: Option<u64>,
+}
+
 /// Explicit inputs to one uncached original-driver attempt.
 /// Source/dependency/configuration closure remains the caller's responsibility.
 pub struct Request<'a> {
@@ -97,6 +113,8 @@ pub struct Request<'a> {
     pub arguments: &'a [Argument],
     /// Child-process budget; filesystem inspection is not interruptible.
     pub process_limit: Duration,
+    /// The integrity supervisor and memory limits.
+    pub supervisor: Supervisor<'a>,
 }
 
 /// Original raw captures and their strictly decoded bounded observation.
@@ -108,6 +126,10 @@ pub struct Captured {
     pub observation: Observation,
     /// Codegen attributes of the harness from the run's `kani-metadata.json`.
     pub attributes: Attributes,
+    /// Clean supervision evidence for the harness's CBMC processes.
+    pub supervision: Verdict,
+    /// Whether memory was supervised in a delegated cgroup, or why not.
+    pub cgroup: Option<Cgroup>,
 }
 
 /// One harness of a multi-harness run.
@@ -117,6 +139,51 @@ pub struct Checked {
     pub decoded: crate::Harness,
     /// Codegen attributes from the run's `kani-metadata.json`.
     pub attributes: Option<Attributes>,
+    /// Integrity supervision of the harness's CBMC processes. An observation
+    /// is reported only when this is clean.
+    pub supervision: Verdict,
+}
+
+impl Checked {
+    /// The observation, when the decoder admitted it and supervision is clean.
+    #[must_use]
+    pub fn admitted(&self) -> Option<&Observation> {
+        if self.supervision.clean() {
+            self.decoded.observation.as_ref().ok()
+        } else {
+            None
+        }
+    }
+
+    /// Why the harness has no admitted result, when it has none.
+    #[must_use]
+    pub fn refusal(&self) -> Option<String> {
+        // A supervision fault explains a decoder refusal, so it comes first.
+        self.supervision.message().or_else(|| {
+            self.decoded
+                .observation
+                .as_ref()
+                .err()
+                .map(ToString::to_string)
+        })
+    }
+
+    /// The shared bounded-evidence record: the decoder's, marked supervised
+    /// with its peak memory, or a no-claim record with the supervision outcome.
+    ///
+    /// # Errors
+    /// `SAIL6301` if the record is inconsistent, which admission rules out.
+    pub fn bounded_evidence(
+        &self,
+        unwind_argument: Option<u32>,
+    ) -> Result<sail_api::bounded::Evidence, crate::Error> {
+        crate::supervise::verdict::evidence(
+            &self.decoded,
+            self.attributes.as_ref(),
+            &self.supervision,
+            unwind_argument,
+        )
+    }
 }
 
 /// Original raw captures of one multi-harness run and each harness's result.
@@ -127,6 +194,10 @@ pub struct Batch {
     pub harnesses: Vec<Checked>,
     /// The codegen metadata files the harnesses were discovered from.
     pub discovered: Discovered,
+    /// Whether memory was supervised in a delegated cgroup, or why not.
+    pub cgroup: Option<Cgroup>,
+    /// Processes still in the run's scope after the driver ended (killed).
+    pub scope_leftovers: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -142,6 +213,7 @@ struct Invocation<'a> {
     harness_order: Vec<String>,
     argv: Vec<String>,
     environment: BTreeMap<String, String>,
+    supervision: String,
     input_closure_authenticated: bool,
     proof_authority: bool,
 }
@@ -332,6 +404,131 @@ struct Attempt {
     exit: i32,
     stdout: Vec<u8>,
     export: Vec<u8>,
+    supervision: Supervision,
+    scope_leftovers: Option<u64>,
+}
+
+/// Prior CBMC peaks and times, kept beside the build in the kept target.
+const PRIORS: &str = "sail-kani-priors.json";
+
+fn read_priors(target: &Target) -> BTreeMap<String, Prior> {
+    let path = target.directory().join(PRIORS);
+    read_bounded(&path, MAX_CAPTURE_BYTES)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn write_priors(target: &Target, priors: &BTreeMap<String, Prior>) {
+    let path = target.directory().join(PRIORS);
+    let temporary = target.directory().join(format!(".{PRIORS}.tmp"));
+    let _ = std::fs::remove_file(&temporary);
+    if let (Ok(bytes), Ok(mut file)) = (serde_json::to_vec(priors), output(&temporary))
+        && file.write_all(&bytes).is_ok()
+    {
+        let _ = std::fs::rename(&temporary, &path);
+    }
+}
+
+/// The supervision configuration of one run.
+struct Supervised {
+    directory: PathBuf,
+    bin: PathBuf,
+    budget: u64,
+    harness_memory_max: u64,
+}
+
+fn supervise(
+    target: &Target,
+    request: &Request<'_>,
+    directory: &Path,
+) -> Result<Supervised, Error> {
+    let supervisor = request.supervisor;
+    if !std::fs::metadata(supervisor.binary).is_ok_and(|metadata| metadata.is_file()) {
+        return Err(refuse(format!(
+            "SAIL6341: the Kani integrity supervisor {} is not installed beside sail",
+            supervisor.binary.display()
+        )));
+    }
+    let budget = supervisor
+        .budget
+        .or_else(|| crate::supervise::host_memory().map(crate::supervise::default_budget))
+        .unwrap_or(16 << 30);
+    let harness_memory_max = supervisor.harness_memory_max.unwrap_or(budget);
+    let grace =
+        (request.process_limit / 20).clamp(Duration::from_millis(100), Duration::from_secs(30));
+    let deadline = std::time::SystemTime::now() + request.process_limit.saturating_sub(grace);
+    let deadline_unix_ms = deadline
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(refuse)?
+        .as_millis();
+    let config = crate::supervise::Config {
+        kind: crate::supervise::CONFIG_KIND.into(),
+        version: 1,
+        deadline_unix_ms: u64::try_from(deadline_unix_ms).map_err(refuse)?,
+        harness_memory_max,
+        budget,
+        headroom_percent: 115,
+        priors: read_priors(target),
+        fault_substitute: fault_substitute(),
+    };
+    let supervision = directory.join("supervision");
+    let bin =
+        crate::supervise::prepare(&supervision, supervisor.binary, &config).map_err(|error| {
+            refuse(format!(
+                "SAIL6341: Kani integrity supervision setup: {error}"
+            ))
+        })?;
+    Ok(Supervised {
+        directory: supervision,
+        bin,
+        budget,
+        harness_memory_max,
+    })
+}
+
+/// The faulty `cbmc` the fault arm asks for, honoured only by a build with
+/// the `fault-injection` feature, never by a released one.
+fn fault_substitute() -> Option<String> {
+    #[cfg(feature = "fault-injection")]
+    return std::env::var("SAIL_KANI_FAULT_CBMC").ok();
+    #[cfg(not(feature = "fault-injection"))]
+    None
+}
+
+/// The driver command: inside a delegated user scope when one can be made,
+/// otherwise directly, with the reason recorded.
+fn driver_command(
+    stage: &Stage,
+    request: &Request<'_>,
+    supervised: &Supervised,
+) -> Result<Command, Error> {
+    let setup = |error: std::io::Error| {
+        refuse(format!(
+            "SAIL6341: Kani integrity supervision setup: {error}"
+        ))
+    };
+    match crate::supervise::launch::available(request.supervisor.binary) {
+        Ok(()) => {
+            let mut command = crate::supervise::launch::command(
+                request.supervisor.binary,
+                &supervised.directory,
+                &stage.driver(),
+                supervised.budget,
+            )
+            .map_err(refuse)?;
+            command.env_clear();
+            crate::supervise::launch::session(&mut command);
+            Ok(command)
+        }
+        Err(reason) => {
+            crate::supervise::write_cgroup(&supervised.directory, &Cgroup::Unavailable { reason })
+                .map_err(setup)?;
+            let mut command = Command::new(stage.driver());
+            command.env_clear();
+            Ok(command)
+        }
+    }
 }
 
 fn attempt(
@@ -355,15 +552,23 @@ fn attempt(
     {
         return Err(refuse("missing regular manifest or prepared Cargo home"));
     }
-    let invocation = invocation(stage, target, request, &directory, &project, &cargo_home)?;
+    let supervised = supervise(target, request, &directory)?;
+    let invocation = invocation(
+        stage,
+        target,
+        request,
+        &directory,
+        &project,
+        &cargo_home,
+        &supervised,
+    )?;
     output(&directory.join("request.json"))?
         .write_all(&serde_json::to_vec_pretty(&invocation).map_err(refuse)?)
         .map_err(refuse)?;
-    let mut command = Command::new(stage.driver());
+    let mut command = driver_command(stage, request, &supervised)?;
     command
         .args(&invocation.argv)
         .current_dir(&project)
-        .env_clear()
         .envs(&invocation.environment);
     let exit = capture_bounded(
         &mut command,
@@ -371,7 +576,17 @@ fn attempt(
         request.process_limit,
         cancel,
         bound,
-    )?;
+    );
+    // Whatever the driver's fate, the scope is emptied and the evidence kept.
+    let scope_leftovers = crate::supervise::launch::clean(&supervised.directory);
+    let supervision = Supervision::load(&supervised.directory);
+    let mut priors = read_priors(target);
+    crate::supervise::merge_priors(
+        &mut priors,
+        supervision.priors(supervised.harness_memory_max),
+    );
+    write_priors(target, &priors);
+    let exit = exit?;
     confirm(stage, check, false)?;
     let stdout = read_bounded(&directory.join("stdout"), bound)?;
     let export_path = directory.join("export.json");
@@ -387,7 +602,23 @@ fn attempt(
         exit,
         stdout,
         export,
+        supervision,
+        scope_leftovers,
     })
+}
+
+/// The GOTO path of a single-harness export the decoder refused.
+fn export_goto(export: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(export).ok()?;
+    match value["harness_metadata"].as_array()?.as_slice() {
+        [only] => only["goto_file"].as_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// Total checks Kani reported for an admitted observation.
+fn checks(observation: &Observation) -> usize {
+    observation.check_counts.values().sum()
 }
 
 /// Execute one original staged Kani driver for exactly one harness and
@@ -424,25 +655,39 @@ pub fn run(
         cancel,
         MAX_CAPTURE_BYTES,
     )?;
-    let observation =
-        crate::decode(harness, attempt.exit, &attempt.stdout, &attempt.export).map_err(refuse)?;
-    let goto = observation
-        .goto_file()
-        .ok_or_else(|| refuse("SAIL6313: harness discovery: the harness has no GOTO path"))?;
-    let goto_files = BTreeMap::from([(harness.clone(), goto.to_owned())]);
+    let decoded = crate::decode(harness, attempt.exit, &attempt.stdout, &attempt.export);
+    if cancel.load(Ordering::SeqCst) {
+        return Err(refuse("execution cancelled before observation admission"));
+    }
+    // A supervision fault explains a missing or partial result better than
+    // the decoder's refusal of it, so it is reported first.
+    let goto = match &decoded {
+        Ok(observation) => observation.harness_metadata["goto_file"]
+            .as_str()
+            .map(str::to_owned),
+        Err(_) => export_goto(&attempt.export),
+    }
+    .ok_or_else(|| refuse("SAIL6340: integrity supervision: the harness has no GOTO path"))?;
+    let supervision = attempt
+        .supervision
+        .judge(Path::new(&goto), decoded.as_ref().ok().map(checks));
+    if let Some(message) = supervision.message() {
+        return Err(refuse(message));
+    }
+    let observation = decoded.map_err(refuse)?;
+    let goto_files = BTreeMap::from([(harness.clone(), goto)]);
     let mut discovered =
         crate::discovery::discover(target.directory(), &goto_files, false).map_err(refuse)?;
     let attributes = discovered
         .harnesses
         .remove(harness)
         .ok_or_else(|| refuse("SAIL6313: harness discovery: no codegen metadata"))?;
-    if cancel.load(Ordering::SeqCst) {
-        return Err(refuse("execution cancelled before observation admission"));
-    }
     Ok(Captured {
         directory: attempt.directory,
         observation,
         attributes,
+        supervision,
+        cgroup: attempt.supervision.cgroup().cloned(),
     })
 }
 
@@ -505,15 +750,24 @@ pub fn run_batch(
     );
     let harnesses = decoded
         .into_iter()
-        .map(|decoded| Checked {
-            attributes: discovered.harnesses.get(&decoded.name).cloned(),
-            decoded,
+        .map(|decoded| {
+            let supervision = attempt.supervision.judge(
+                Path::new(decoded.goto_file.as_deref().unwrap_or_default()),
+                decoded.observation.as_ref().ok().map(checks),
+            );
+            Checked {
+                attributes: discovered.harnesses.get(&decoded.name).cloned(),
+                decoded,
+                supervision,
+            }
         })
         .collect();
     Ok(Batch {
         directory: attempt.directory,
         harnesses,
         discovered,
+        cgroup: attempt.supervision.cgroup().cloned(),
+        scope_leftovers: attempt.scope_leftovers,
     })
 }
 
@@ -554,11 +808,14 @@ fn text(path: &Path) -> Result<String, Error> {
 /// owned by root and not writable by group or others.
 const SYSTEM_PATH: [&str; 2] = ["/usr/bin", "/bin"];
 
-/// `PATH` for the driver: the staged Rust toolchain and bundle, then the fixed
+/// `PATH` for the driver: the run's supervisor links for `cbmc` and
+/// `goto-instrument`, the staged Rust toolchain and bundle, then the fixed
 /// system list. The staged entries are authenticated by the stage check; each
-/// system entry must be a root-owned directory that only root can write.
-fn search_path(stage: &Stage) -> Result<String, Error> {
+/// system entry must be a root-owned directory that only root can write. The
+/// supervisor runs the real tools from the staged bundle (ADR 0182).
+fn search_path(stage: &Stage, supervised: &Path) -> Result<String, Error> {
     let mut entries = vec![
+        text(supervised)?,
         text(&stage.root().join("toolchain").join("bin"))?,
         text(&stage.root().join("bin"))?,
     ];
@@ -590,6 +847,7 @@ fn invocation<'a>(
     directory: &Path,
     project: &Path,
     cargo_home: &Path,
+    supervised: &Supervised,
 ) -> Result<Invocation<'a>, Error> {
     for name in ["home", "tmp"] {
         std::fs::DirBuilder::new()
@@ -603,7 +861,15 @@ fn invocation<'a>(
         ("TMPDIR".into(), text(&directory.join("tmp"))?),
         ("CARGO_HOME".into(), text(cargo_home)?),
         ("CARGO_NET_OFFLINE".into(), "true".into()),
-        ("PATH".into(), search_path(stage)?),
+        ("PATH".into(), search_path(stage, &supervised.bin)?),
+        (
+            crate::supervise::ENV_DIRECTORY.into(),
+            text(&supervised.directory)?,
+        ),
+        (
+            crate::supervise::ENV_REAL_BIN.into(),
+            text(&stage.root().join("bin"))?,
+        ),
     ]);
     let mut argv: Vec<String> = vec![
         "kani".into(),
@@ -658,6 +924,7 @@ fn invocation<'a>(
         harness_order,
         argv,
         environment,
+        supervision: text(&supervised.directory)?,
         input_closure_authenticated: false,
         proof_authority: false,
     })

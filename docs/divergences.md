@@ -71,6 +71,31 @@ only descriptions that start "Correct CBMC vtable size"; their status,
 location and every other check stay exact
 ([record](validation/kani-fork.md)).
 
+### Kani integrity supervision (downgrade only)
+
+Sail's experimental Kani backend reports a harness's result only with clean
+supervision evidence for each of its `cbmc` and `goto-instrument` processes
+([ADR 0182](decisions/0182-kani-integrity-supervision.md)). Where direct Kani
+reports a result, Sail can instead report no claim (`SAIL6340`); it never
+reports a result direct Kani would not, and never a different one. The
+direct-Kani false-success paths found by spike S6
+([record](validation/kani-spike-integrity.md)), all no claim in Sail:
+
+- the old output format's timeout path;
+- results followed by a failing exit (CBMC's out-of-memory error after a
+  partial result array, exit 6; Kani #4905);
+- complete results followed by `SIGKILL` or `SIGSEGV`.
+
+Results direct Kani loses, which Sail reports as no claim with a reason
+instead of losing them: an aborted `goto-instrument` (Kani #4966), a killed
+driver, a driver panic, and systemd's default `OOMPolicy=stop`, which stops
+every CBMC process when one runs out of memory (Sail's scope uses
+`OOMPolicy=continue`). Each no claim is labelled timeout, out of memory, crash
+or incomplete; nothing is cached or reported as verified. Kani conformance
+counts these as no-claim downgrades under
+[ADR 0181](decisions/0181-kani-parity-and-outcomes.md)
+([record](validation/kani-supervision.md)).
+
 ## Accepted default-mode progress ordering
 
 Owner decision, 2026-10-21: complete standalone `note: verifying module ...`

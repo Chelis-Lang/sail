@@ -58,7 +58,8 @@ The kernel log shows the cgroup OOM killer killing `cbmc` (about 1.5 GiB
 resident) in both memory-cap runs. Direct Kani prints success for both of
 S6's false-success faults. The decoder alone admits them too, so today only
 tool authentication keeps them out of Sail. Integrity supervision at the CBMC
-boundary (ADR 0182) has to close them.
+boundary (ADR 0182) now refuses them with the stage unchanged
+([record](kani-supervision.md)).
 
 ## Benchmark arms (structure smoke)
 

@@ -545,7 +545,12 @@ RS
       ./target/release/sail-conformance kani run --tier "$kani_tier" \
         --rounds "${SAIL_KANI_ROUNDS:-3}" --jobs "${SAIL_KANI_JOBS:-8}" \
         --sail ./target/release/sail --stock-runtime "$stock" --out "$out/run" "$@"
-      ./target/release/sail-conformance kani fault --sail ./target/release/sail --out "$out/fault"
+      # The fault arm's Sail has its integrity supervisor run a faulty cbmc
+      # (ADR 0182), a feature no released build carries; it builds apart.
+      cargo build --release --locked -p sail-solve --features kani-fault-injection \
+        --bin sail --bin sail-kani-supervise --target-dir target/fault-injection
+      ./target/release/sail-conformance kani fault \
+        --sail ./target/fault-injection/release/sail --out "$out/fault"
       exit 0
     fi
     [ "$tier" = fast ] && [ "${1:-}" = pr ] || local_only conformance "$tier" "$@"

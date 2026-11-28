@@ -1,0 +1,400 @@
+//! Integrity supervision at the CBMC boundary (ADR 0182).
+//!
+//! Kani 0.68.0 runs `cbmc` and `goto-instrument` by name from `PATH`. Sail
+//! puts a per-run directory first on the driver's `PATH` whose `cbmc` and
+//! `goto-instrument` are links to the small `sail-kani-supervise` binary. That
+//! stand-in runs the real authenticated binary from the staged bundle, forwards
+//! its bytes unchanged and writes one evidence [`Record`] per process: exit
+//! status or signal, output completeness, memory events, peak memory, deadline
+//! and leftover processes. The executor reports a harness's result only when
+//! every record of its CBMC processes is clean ([`verdict`]); anything else is
+//! no-claim with its reason. The stand-in has no network, cache or proof
+//! authority, and when its own setup fails it runs the real binary unsupervised
+//! and the harness becomes no-claim.
+//!
+//! On Linux each CBMC process runs in its own cgroup v2 leaf (memory limit,
+//! swap off, OOM group kill) below a delegated scope from `systemd-run --user
+//! --scope -p Delegate=yes` around the driver. When delegation is unavailable
+//! Sail says so; process supervision (exit, signal, output, deadline,
+//! descendants) continues and memory supervision is reported unavailable.
+
+use std::collections::BTreeMap;
+use std::io::{Read as _, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+mod admission;
+#[cfg(target_os = "linux")]
+mod cgroup;
+#[cfg(target_os = "linux")]
+pub mod launch;
+mod output;
+mod standin;
+pub mod verdict;
+
+pub use output::Output;
+
+/// Name of the supervising binary, installed beside `sail`.
+pub const BINARY: &str = "sail-kani-supervise";
+/// Driver environment naming the run's private supervision directory.
+pub const ENV_DIRECTORY: &str = "SAIL_KANI_SUPERVISE";
+/// Driver environment naming the staged bundle's `bin` directory.
+pub const ENV_REAL_BIN: &str = "SAIL_KANI_REAL_BIN";
+/// The tools the stand-in supervises; every other name is not linked.
+pub const TOOLS: [&str; 2] = ["cbmc", "goto-instrument"];
+
+const CONFIG: &str = "config.json";
+const CGROUP: &str = "cgroup.json";
+const RECORDS: &str = "records";
+const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// What the executor fixes for every supervised process of one run.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Document kind.
+    pub kind: String,
+    /// Schema version.
+    pub version: u32,
+    /// Sail's deadline for every supervised process, Unix milliseconds.
+    pub deadline_unix_ms: u64,
+    /// `memory.max` of each CBMC process's cgroup leaf.
+    pub harness_memory_max: u64,
+    /// Memory the admission gate may reserve across running CBMC processes.
+    pub budget: u64,
+    /// Admission headroom over a harness's prior peak, in percent.
+    pub headroom_percent: u64,
+    /// Prior peak memory and CBMC time by GOTO path, from earlier runs.
+    pub priors: BTreeMap<String, Prior>,
+    /// Fault injection only: run this program instead of the real `cbmc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault_substitute: Option<String>,
+}
+
+/// Config document kind.
+pub const CONFIG_KIND: &str = "sail-kani-supervision-config";
+
+/// One harness's prior cost.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Prior {
+    /// Peak memory of its CBMC process in bytes.
+    pub peak_bytes: u64,
+    /// CBMC wall time in milliseconds.
+    pub cbmc_ms: u64,
+    /// The process was killed for memory, so both are lower bounds.
+    #[serde(default)]
+    pub killed: bool,
+}
+
+/// Merge a run's priors into the kept ones. A clean run's peak replaces the
+/// old one; a killed run's lower bound only raises it.
+pub fn merge_priors(kept: &mut BTreeMap<String, Prior>, new: BTreeMap<String, Prior>) {
+    for (goto, prior) in new {
+        let merged = match kept.get(&goto) {
+            Some(old) if prior.killed => Prior {
+                peak_bytes: old.peak_bytes.max(prior.peak_bytes),
+                cbmc_ms: old.cbmc_ms.max(prior.cbmc_ms),
+                killed: old.killed,
+            },
+            _ => prior,
+        };
+        kept.insert(goto, merged);
+    }
+}
+
+/// Whether the run has a delegated cgroup v2 subtree.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, tag = "state", rename_all = "snake_case")]
+pub enum Cgroup {
+    /// The scope's absolute cgroup directory; the driver runs in its `driver` leaf.
+    Delegated {
+        /// Absolute `/sys/fs/cgroup/...` directory of the scope.
+        root: String,
+    },
+    /// No delegated subtree; memory supervision is unavailable.
+    Unavailable {
+        /// Why delegation was not available.
+        reason: String,
+    },
+}
+
+/// How a process's memory was supervised.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Memory {
+    /// Its own cgroup v2 leaf: limit, events and peak observed.
+    Cgroup,
+    /// No cgroup: peak sampled from the process, no limit or events.
+    Unavailable,
+}
+
+/// Evidence for one supervised CBMC or `goto-instrument` process.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "a flat evidence record: each flag is a separate observation"
+)]
+pub struct Record {
+    /// Document kind.
+    pub kind: String,
+    /// Schema version.
+    pub version: u32,
+    /// `cbmc` or `goto-instrument`.
+    pub tool: String,
+    /// The stand-in's process identifier.
+    pub pid: u32,
+    /// Arguments after the program name.
+    pub argv: Vec<String>,
+    /// SHA-256 of the arguments, each followed by a NUL byte.
+    pub argv_sha256: String,
+    /// Canonical GOTO input path.
+    pub goto_file: String,
+    /// SHA-256 of the GOTO input when the process started.
+    pub goto_sha256: Option<String>,
+    /// Whether the stand-in supervised the process.
+    pub supervised: bool,
+    /// Why supervision is incomplete, when it is.
+    pub unsupervised: Vec<String>,
+    /// How memory was supervised.
+    pub memory: Option<Memory>,
+    /// Admission wait for memory, milliseconds.
+    pub admission_wait_ms: u64,
+    /// Memory reserved at admission.
+    pub reservation_bytes: u64,
+    /// Start, Unix milliseconds.
+    pub started_unix_ms: u64,
+    /// End, Unix milliseconds.
+    pub ended_unix_ms: Option<u64>,
+    /// Exit status, when the process exited.
+    pub exit_code: Option<i32>,
+    /// Terminating signal, when a signal ended it.
+    pub signal: Option<i32>,
+    /// `oom` count of the leaf's `memory.events`.
+    pub oom_events: Option<u64>,
+    /// `oom_kill` count of the leaf's `memory.events`.
+    pub oom_kill_events: Option<u64>,
+    /// Peak memory: the leaf's `memory.peak`, or the sampled peak resident size.
+    pub memory_peak_bytes: Option<u64>,
+    /// Processes still present after the process exited (then killed).
+    pub leftover_processes: Option<u64>,
+    /// Sail's deadline fired and the process was killed.
+    pub deadline_fired: bool,
+    /// The forwarded standard output, for `cbmc`.
+    pub output: Option<Output>,
+    /// Fault injection only: the program run was a substitute.
+    pub fault_substituted: bool,
+    /// The record is final: the process ended and every field is observed.
+    pub finished: bool,
+}
+
+/// Record document kind.
+pub const RECORD_KIND: &str = "sail-kani-supervision-record";
+
+/// The binary's entry point: a stand-in when called as `cbmc` or
+/// `goto-instrument`, otherwise one of its subcommands.
+#[must_use]
+pub fn main() -> std::process::ExitCode {
+    let mut args = std::env::args_os();
+    let zero = args.next().unwrap_or_default();
+    let name = Path::new(&zero)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_owned();
+    let rest: Vec<std::ffi::OsString> = args.collect();
+    if let Some(tool) = TOOLS.into_iter().find(|tool| *tool == name) {
+        return standin::run(tool, &rest);
+    }
+    subcommand(&rest)
+}
+
+fn subcommand(args: &[std::ffi::OsString]) -> std::process::ExitCode {
+    let first = args.first().and_then(|arg| arg.to_str());
+    #[cfg(target_os = "linux")]
+    {
+        match first {
+            Some("launch") => return launch::launch(&args[1..]),
+            Some("probe") => return launch::probe(),
+            _ => {}
+        }
+    }
+    let _ = writeln!(
+        std::io::stderr(),
+        "error[SAIL6344]: {BINARY} is Sail's Kani tool supervisor; it runs as `cbmc` or `goto-instrument` inside a Sail Kani run{}",
+        first.map_or(String::new(), |first| format!(
+            " (unknown subcommand `{first}`)"
+        ))
+    );
+    std::process::ExitCode::from(2)
+}
+
+/// The run's records directory.
+#[must_use]
+pub fn records(directory: &Path) -> PathBuf {
+    directory.join(RECORDS)
+}
+
+/// Prepare a run's private supervision directory: the configuration, the
+/// records directory and the `PATH` directory whose `cbmc` and
+/// `goto-instrument` link to `supervisor`. Returns that `PATH` directory.
+///
+/// # Errors
+/// When a directory, link or file cannot be created.
+pub fn prepare(directory: &Path, supervisor: &Path, config: &Config) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let builder = || {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder
+    };
+    builder().create(directory)?;
+    builder().create(records(directory))?;
+    builder().create(directory.join(admission::DIRECTORY))?;
+    let bin = directory.join("bin");
+    builder().create(&bin)?;
+    for tool in TOOLS {
+        std::os::unix::fs::symlink(supervisor, bin.join(tool))?;
+    }
+    write_new(&directory.join(CONFIG), &serde_json::to_vec_pretty(config)?)?;
+    Ok(bin)
+}
+
+/// Record the run's cgroup state (the launcher writes it when it ran).
+///
+/// # Errors
+/// When the file cannot be written.
+pub fn write_cgroup(directory: &Path, state: &Cgroup) -> std::io::Result<()> {
+    replace(&directory.join(CGROUP), &serde_json::to_vec(state)?)
+}
+
+/// The run's cgroup state, when recorded.
+#[must_use]
+pub fn read_cgroup(directory: &Path) -> Option<Cgroup> {
+    read_json(&directory.join(CGROUP)).ok()
+}
+
+fn read_config(directory: &Path) -> Result<Config, String> {
+    let config: Config = read_json(&directory.join(CONFIG))?;
+    if config.kind != CONFIG_KIND || config.version != 1 {
+        return Err("unsupported supervision configuration".into());
+    }
+    Ok(config)
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let fd = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut bytes = Vec::new();
+    std::fs::File::from(fd)
+        .take(MAX_DOCUMENT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
+        return Err(format!("{}: exceeds its bound", path.display()));
+    }
+    serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)
+}
+
+/// Write a whole file by rename, so a reader never sees a partial document.
+fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("record");
+    let temporary = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&temporary);
+    write_new(&temporary, bytes)?;
+    std::fs::rename(&temporary, path)
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// Default memory budget for a run: host memory less a reserve of a tenth or
+/// 2 GiB, whichever is larger, and at least 1 GiB. Each CBMC process may use
+/// the whole budget by default, so the largest harnesses (25 GiB class) fit
+/// on hosts that can hold them.
+#[must_use]
+pub fn default_budget(total: u64) -> u64 {
+    let reserve = (total / 10).max(2 << 30);
+    total.saturating_sub(reserve).max(1 << 30)
+}
+
+/// Host memory in bytes, when known (Linux `/proc/meminfo`).
+#[must_use]
+pub fn host_memory() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kib: u64 = text
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))?
+        .trim()
+        .strip_suffix("kB")?
+        .trim()
+        .parse()
+        .ok()?;
+    kib.checked_mul(1024)
+}
+
+/// Parse a memory size: bytes, or a number with a `K`, `M`, `G` or `T`
+/// suffix (binary multiples).
+///
+/// # Errors
+/// When the text is not a positive size.
+pub fn parse_size(text: &str) -> Result<u64, String> {
+    let (number, shift) = match text.as_bytes().last() {
+        Some(b'K' | b'k') => (&text[..text.len() - 1], 10),
+        Some(b'M' | b'm') => (&text[..text.len() - 1], 20),
+        Some(b'G' | b'g') => (&text[..text.len() - 1], 30),
+        Some(b'T' | b't') => (&text[..text.len() - 1], 40),
+        _ => (text, 0),
+    };
+    number
+        .parse::<u64>()
+        .ok()
+        .filter(|value| *value > 0)
+        .and_then(|value| value.checked_mul(1 << shift))
+        .ok_or_else(|| format!("`{text}` is not a memory size such as 32G"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_and_default_budget() {
+        assert_eq!(parse_size("32G"), Ok(32 << 30));
+        assert_eq!(parse_size("1536M"), Ok(1536 << 20));
+        assert_eq!(parse_size("4096"), Ok(4096));
+        assert!(parse_size("0").is_err());
+        assert!(parse_size("G").is_err());
+        assert!(parse_size("-1G").is_err());
+        assert!(parse_size("99999999999T").is_err());
+        assert_eq!(default_budget(64 << 30), (64 << 30) - (64 << 30) / 10);
+        assert_eq!(default_budget(8 << 30), 6 << 30);
+        assert_eq!(default_budget(1 << 30), 1 << 30);
+        // A 25 GiB harness fits the default on a 32 GiB host.
+        assert!(default_budget(32 << 30) > 25 << 30);
+    }
+}

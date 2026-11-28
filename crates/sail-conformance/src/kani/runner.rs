@@ -220,6 +220,8 @@ pub struct Cli {
     pub environment: BTreeMap<String, String>,
     /// `--timeout-ms`.
     pub timeout_ms: u64,
+    /// Further `sail verify` arguments, for example a memory limit.
+    pub extra: Vec<String>,
 }
 
 /// Maps Sail's refusal text to the outcome taxonomy.
@@ -229,9 +231,14 @@ pub fn refusal_reason(stderr: &str, driver_stderr: &str) -> NoClaim {
         NoClaim::Timeout
     } else if stderr.contains("cancelled") {
         NoClaim::Cancelled
+    } else if stderr.contains("SAIL6340") && stderr.contains("out of memory") {
+        NoClaim::OutOfMemory
     } else if stderr.contains("terminated by a signal") {
         NoClaim::Crash
-    } else if stderr.contains("SAIL6303") || stderr.contains("changed") {
+    } else if stderr.contains("SAIL6303")
+        || stderr.contains("changed")
+        || stderr.contains("SAIL6340")
+    {
         NoClaim::Integrity
     } else if driver_stderr.contains("could not compile") {
         NoClaim::BuildFailure
@@ -271,6 +278,7 @@ impl Cli {
             "--output".into(),
             "json".into(),
         ]);
+        arguments.extend(self.extra.iter().cloned());
         arguments
     }
 }

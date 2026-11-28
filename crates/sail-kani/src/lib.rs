@@ -11,6 +11,8 @@ mod decode;
 pub mod discovery;
 mod evidence;
 mod strict_json;
+#[cfg(unix)]
+pub mod supervise;
 
 #[cfg(target_os = "linux")]
 pub mod execution;

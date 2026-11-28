@@ -1,0 +1,266 @@
+use super::*;
+use crate::supervise::{Output, RECORD_KIND, write_cgroup};
+
+fn directory(name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let root =
+        std::env::temp_dir().join(format!("sail-kani-verdict-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(records(&root))?;
+    write_cgroup(
+        &root,
+        &Cgroup::Delegated {
+            root: "/sys/fs/cgroup/test.scope".into(),
+        },
+    )?;
+    Ok(root)
+}
+
+const GOTO: &str = "/nonexistent/harness.out";
+
+fn clean(tool: &str, pid: u32) -> Record {
+    let output = (tool == "cbmc").then(|| Output {
+        bytes: 100,
+        sha256: "0".repeat(64),
+        forwarded: true,
+        ended: true,
+        parsed: true,
+        complete: true,
+        cprover_status: Some("failure".into()),
+        results: Some(10),
+        statuses: BTreeMap::from([("SUCCESS".into(), 9), ("FAILURE".into(), 1)]),
+        shown: Some(7),
+        errors: Vec::new(),
+        problems: Vec::new(),
+    });
+    Record {
+        kind: RECORD_KIND.into(),
+        version: 1,
+        tool: tool.into(),
+        pid,
+        goto_file: GOTO.into(),
+        supervised: true,
+        memory: Some(Memory::Cgroup),
+        started_unix_ms: 1_000,
+        ended_unix_ms: Some(5_000),
+        exit_code: Some(if tool == "cbmc" { 10 } else { 0 }),
+        oom_events: Some(0),
+        oom_kill_events: Some(0),
+        memory_peak_bytes: Some(1 << 30),
+        leftover_processes: Some(0),
+        output,
+        finished: true,
+        ..Record::default()
+    }
+}
+
+fn judged(name: &str, records: &[Record]) -> Result<Verdict, Box<dyn std::error::Error>> {
+    let root = directory(name)?;
+    for record in records {
+        std::fs::write(
+            super::records(&root).join(format!("{}-{}.json", record.tool, record.pid)),
+            serde_json::to_vec(record)?,
+        )?;
+    }
+    let verdict = Supervision::load(&root).judge(Path::new(GOTO), Some(7));
+    std::fs::remove_dir_all(root)?;
+    Ok(verdict)
+}
+
+fn outcome(verdict: &Verdict) -> Option<Outcome> {
+    match verdict {
+        Verdict::Clean { .. } => None,
+        Verdict::NoClaim { outcome, .. } => Some(*outcome),
+    }
+}
+
+#[test]
+fn clean_evidence_for_every_process_is_required() -> Result<(), Box<dyn std::error::Error>> {
+    let verdict = judged("clean", &[clean("goto-instrument", 1), clean("cbmc", 2)])?;
+    assert_eq!(
+        verdict,
+        Verdict::Clean {
+            peak_memory_bytes: Some(1 << 30),
+            cbmc_ms: Some(4_000),
+            memory: Memory::Cgroup,
+        }
+    );
+    assert!(verdict.message().is_none());
+    // Kani's metadata names the symbol table; `cbmc` gets the linked binary.
+    let root = directory("symtab")?;
+    for record in [clean("goto-instrument", 1), clean("cbmc", 2)] {
+        std::fs::write(
+            records(&root).join(format!("{}-{}.json", record.tool, record.pid)),
+            serde_json::to_vec(&record)?,
+        )?;
+    }
+    let symtab = Path::new("/nonexistent/harness.symtab.out");
+    assert!(Supervision::load(&root).judge(symtab, Some(7)).clean());
+    std::fs::remove_dir_all(root)?;
+    // No cbmc process, two, or none at all: never clean.
+    assert_eq!(
+        outcome(&judged("none", &[clean("goto-instrument", 1)])?),
+        Some(Outcome::Stopped)
+    );
+    assert!(!judged("two", &[clean("cbmc", 1), clean("cbmc", 2)])?.clean());
+    assert!(!judged("empty", &[])?.clean());
+    Ok(())
+}
+
+#[test]
+fn s6_false_success_paths_are_no_claim() -> Result<(), Box<dyn std::error::Error>> {
+    // Way 2: results cut, CBMC's error appended, exit 6.
+    let mut cut = clean("cbmc", 2);
+    cut.exit_code = Some(6);
+    if let Some(output) = cut.output.as_mut() {
+        output.complete = false;
+        output.cprover_status = None;
+        output.problems = vec!["CBMC error: Out of memory".into()];
+    }
+    let verdict = judged("cut", &[cut])?;
+    assert_eq!(outcome(&verdict), Some(Outcome::Crash));
+    assert!(verdict.message().is_some_and(|m| m.contains("SAIL6340")));
+    // Way 3: complete results, then SIGKILL.
+    let mut killed = clean("cbmc", 2);
+    killed.exit_code = None;
+    killed.signal = Some(9);
+    assert_eq!(outcome(&judged("killed", &[killed])?), Some(Outcome::Crash));
+    // Memory: the leaf's OOM killer.
+    let mut oom = clean("cbmc", 2);
+    oom.exit_code = None;
+    oom.signal = Some(9);
+    oom.oom_kill_events = Some(1);
+    assert_eq!(outcome(&judged("oom", &[oom])?), Some(Outcome::OutOfMemory));
+    // Sail's deadline.
+    let mut late = clean("cbmc", 2);
+    late.deadline_fired = true;
+    late.exit_code = None;
+    late.signal = Some(9);
+    assert_eq!(outcome(&judged("late", &[late])?), Some(Outcome::Timeout));
+    // A goto-instrument abort, before any cbmc run (Kani #4966).
+    let mut abort = clean("goto-instrument", 1);
+    abort.exit_code = None;
+    abort.signal = Some(9);
+    assert_eq!(outcome(&judged("abort", &[abort])?), Some(Outcome::Crash));
+    Ok(())
+}
+
+#[test]
+fn incomplete_or_contradictory_evidence_is_no_claim() -> Result<(), Box<dyn std::error::Error>> {
+    let mutate = |change: &dyn Fn(&mut Record)| {
+        let mut record = clean("cbmc", 2);
+        change(&mut record);
+        judged("mutated", &[record])
+    };
+    for change in [
+        &(|r: &mut Record| r.finished = false) as &dyn Fn(&mut Record),
+        &|r| {
+            r.supervised = false;
+            r.unsupervised = vec!["setup".into()];
+        },
+        &|r| r.leftover_processes = Some(1),
+        &|r| r.oom_events = None,
+        &|r| r.exit_code = Some(0),
+        &|r| r.output = None,
+        &|r| {
+            if let Some(output) = r.output.as_mut() {
+                output.shown = Some(6);
+            }
+        },
+        &|r| {
+            if let Some(output) = r.output.as_mut() {
+                output.forwarded = false;
+                output.complete = false;
+            }
+        },
+    ] {
+        assert!(!mutate(change)?.clean());
+    }
+    // Without a delegated cgroup, process evidence alone is clean, and the
+    // record says memory supervision was unavailable.
+    let mut plain = clean("cbmc", 2);
+    plain.memory = Some(Memory::Unavailable);
+    plain.oom_events = None;
+    plain.oom_kill_events = None;
+    assert!(matches!(
+        judged("plain", &[plain])?,
+        Verdict::Clean {
+            memory: Memory::Unavailable,
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn missing_run_state_or_unreadable_records_refuse_every_harness()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = directory("state")?;
+    std::fs::write(
+        records(&root).join("cbmc-2.json"),
+        serde_json::to_vec(&clean("cbmc", 2))?,
+    )?;
+    std::fs::write(records(&root).join("cbmc-3.json"), b"{")?;
+    assert!(
+        !Supervision::load(&root)
+            .judge(Path::new(GOTO), Some(7))
+            .clean()
+    );
+    std::fs::remove_file(records(&root).join("cbmc-3.json"))?;
+    assert!(
+        Supervision::load(&root)
+            .judge(Path::new(GOTO), Some(7))
+            .clean()
+    );
+    std::fs::remove_file(root.join(super::super::CGROUP))?;
+    assert!(
+        !Supervision::load(&root)
+            .judge(Path::new(GOTO), Some(7))
+            .clean()
+    );
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn priors_record_peaks_and_the_limit_after_running_out() -> Result<(), Box<dyn std::error::Error>> {
+    let root = directory("priors")?;
+    let mut oom = clean("cbmc", 3);
+    oom.goto_file = "/other.out".into();
+    oom.oom_events = Some(1);
+    oom.oom_kill_events = Some(1);
+    oom.admission_wait_ms = 500;
+    let mut pressed = clean("cbmc", 4);
+    pressed.goto_file = "/pressed.out".into();
+    pressed.oom_kill_events = Some(1);
+    for record in [clean("cbmc", 2), oom, pressed, clean("goto-instrument", 1)] {
+        std::fs::write(
+            records(&root).join(format!("{}-{}.json", record.tool, record.pid)),
+            serde_json::to_vec(&record)?,
+        )?;
+    }
+    let priors = Supervision::load(&root).priors(24 << 30);
+    assert_eq!(priors.len(), 3);
+    assert_eq!(priors[GOTO].peak_bytes, 1 << 30);
+    assert!(!priors[GOTO].killed);
+    // Its own limit: it needs more than the limit.
+    assert_eq!(priors["/other.out"].peak_bytes, 24 << 30);
+    assert_eq!(priors["/other.out"].cbmc_ms, 3_500);
+    // Killed under the run's budget: twice what it had reached.
+    assert_eq!(priors["/pressed.out"].peak_bytes, 2 << 30);
+    // A killed run's lower bound raises a kept peak and never lowers it.
+    let mut kept = BTreeMap::from([(
+        "/pressed.out".to_owned(),
+        crate::supervise::Prior {
+            peak_bytes: 5 << 30,
+            cbmc_ms: 9_000,
+            killed: false,
+        },
+    )]);
+    crate::supervise::merge_priors(&mut kept, priors.clone());
+    assert_eq!(kept["/pressed.out"].peak_bytes, 5 << 30);
+    assert_eq!(kept["/pressed.out"].cbmc_ms, 9_000);
+    crate::supervise::merge_priors(&mut kept, BTreeMap::from([(GOTO.to_owned(), priors[GOTO])]));
+    assert_eq!(kept[GOTO].peak_bytes, 1 << 30);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}

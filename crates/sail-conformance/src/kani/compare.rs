@@ -99,6 +99,10 @@ pub const VARIANCE: &[(&str, &str)] = &[
         "the number and sizes of CBMC's solver rounds, which follow the order in which it decides properties; the checks they decide stay compared",
     ),
     (
+        "sail:integrity supervision",
+        "Sail's supervisor links first on the driver's `PATH` (`<capture>/supervision/bin`) and its two variables, the run's supervision directory and the stage's `bin` (ADR 0182); only those exact entries are removed from Sail's environment",
+    ),
+    (
         "fork:vtable-size description",
         "the one admitted stock-versus-fork text difference (ADR 0187): stock prints the vtable-size check's MIR type with `Debug`, the fork with `Display`; status, location and property stay compared",
     ),
@@ -458,6 +462,9 @@ pub struct HarnessResult {
 /// Compares run `b` with run `a` of the same harness.
 #[must_use]
 pub fn compare(a: &KaniRunRecord, b: &KaniRunRecord) -> KaniComparison {
+    let (a, a_supervised) = unsupervised(a);
+    let (b, b_supervised) = unsupervised(b);
+    let (a, b) = (&a, &b);
     let fork = across_stages(a, b);
     let (mut x, mut y) = if fork {
         (staged(a), staged(b))
@@ -476,6 +483,9 @@ pub fn compare(a: &KaniRunRecord, b: &KaniRunRecord) -> KaniComparison {
     for name in mapped {
         c.vary(name);
     }
+    if a_supervised || b_supervised {
+        c.vary("sail:integrity supervision");
+    }
     if fork {
         c.vary("fork:stage path");
         if [a, b].iter().any(|r| !build_hashes(r).is_empty()) {
@@ -483,6 +493,46 @@ pub fn compare(a: &KaniRunRecord, b: &KaniRunRecord) -> KaniComparison {
         }
     }
     c
+}
+
+/// Sail's record without the entries its integrity supervisor adds to the
+/// driver's environment (ADR 0182), and whether it had all of them: the first
+/// `PATH` entry `<capture>/supervision/bin`, `SAIL_KANI_SUPERVISE` naming
+/// `<capture>/supervision` and `SAIL_KANI_REAL_BIN` naming the stage's `bin`.
+/// Anything else, and every direct record, is returned unchanged.
+fn unsupervised(record: &KaniRunRecord) -> (KaniRunRecord, bool) {
+    let mut out = record.clone();
+    if record.arm != Arm::Sail {
+        return (out, false);
+    }
+    let supervision = record.capture.join("supervision");
+    let (Some(directory), Some(links), Some(real)) = (
+        supervision.to_str(),
+        supervision.join("bin").to_str().map(str::to_owned),
+        record.stage.join("bin").to_str().map(str::to_owned),
+    ) else {
+        return (out, false);
+    };
+    let env = &record.environment;
+    let path = env
+        .get("PATH")
+        .and_then(|path| path.strip_prefix(links.as_str())?.strip_prefix(':'));
+    let matches = record.capture.is_absolute()
+        && record.stage.is_absolute()
+        && env
+            .get(sail_kani::supervise::ENV_DIRECTORY)
+            .map(String::as_str)
+            == Some(directory)
+        && env.get(sail_kani::supervise::ENV_REAL_BIN) == Some(&real);
+    match path {
+        Some(path) if matches => {
+            out.environment.insert("PATH".into(), path.to_owned());
+            out.environment.remove(sail_kani::supervise::ENV_DIRECTORY);
+            out.environment.remove(sail_kani::supervise::ENV_REAL_BIN);
+            (out, true)
+        }
+        _ => (out, false),
+    }
 }
 
 /// Cargo's output before Kani's first `Checking harness` line, and the rest.

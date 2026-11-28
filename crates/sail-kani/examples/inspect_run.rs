@@ -14,6 +14,7 @@ fn inspect() -> Result<(), Box<dyn std::error::Error>> {
         bundle,
         rust,
         stage,
+        supervisor,
         project,
         cargo_home,
         harness,
@@ -23,7 +24,7 @@ fn inspect() -> Result<(), Box<dyn std::error::Error>> {
     ] = args.as_slice()
     else {
         return Err(
-            "usage: inspect_run BUNDLE RUST STAGE PROJECT CARGO_HOME HARNESS UNWIND SECONDS NEW_OUTPUT"
+            "usage: inspect_run BUNDLE RUST STAGE SUPERVISOR PROJECT CARGO_HOME HARNESS UNWIND SECONDS NEW_OUTPUT"
                 .into(),
         );
     };
@@ -38,6 +39,11 @@ fn inspect() -> Result<(), Box<dyn std::error::Error>> {
         jobs: None,
         arguments: &[],
         process_limit: Duration::from_secs(seconds.parse()?),
+        supervisor: sail_kani::execution::Supervisor {
+            binary: Path::new(supervisor),
+            budget: None,
+            harness_memory_max: None,
+        },
     };
     let cancel = AtomicBool::new(false);
     // The kept target lives beside the new output, under the same private parent.

@@ -426,7 +426,15 @@ fn tools(sail: Option<PathBuf>) -> Result<(Direct, Cli, PathBuf), String> {
         deadline: Duration::from_hours(4),
     };
     let mut environment = BTreeMap::new();
-    for key in ["HOME", "PATH", "SAIL_CACHE_DIR", "XDG_CACHE_HOME"] {
+    // The user manager's session lets Sail make its delegated scope (ADR 0182).
+    for key in [
+        "HOME",
+        "PATH",
+        "SAIL_CACHE_DIR",
+        "XDG_CACHE_HOME",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+    ] {
         if let Ok(v) = std::env::var(key) {
             environment.insert(key.to_owned(), v);
         }
@@ -441,6 +449,7 @@ fn tools(sail: Option<PathBuf>) -> Result<(Direct, Cli, PathBuf), String> {
         kani_root,
         environment,
         timeout_ms: 600_000,
+        extra: Vec::new(),
     };
     Ok((direct, cli, sail_cache))
 }
