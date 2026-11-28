@@ -32,6 +32,20 @@ pub mod runner;
 pub use compare::{KaniComparison, KaniVerdict, classify, compare};
 pub use record::{Arm, Claim, KaniRunRecord, NoClaim};
 
+/// The directory under Sail's `kani/` cache where its CLI installs the pinned
+/// fork runtime (ADR 0187).
+#[must_use]
+pub fn runtime_name() -> String {
+    format!("{}-linux-x86_64", sail_kani::tools::RUNTIME_RELEASE)
+}
+
+/// The directory under Sail's `kani/` cache where its CLI stages that runtime;
+/// its sealed manifest is this name plus `.manifest.json`.
+#[must_use]
+pub fn stage_name() -> String {
+    format!("stage-{}", runtime_name())
+}
+
 use sha2::{Digest as _, Sha256};
 
 /// A Kani conformance harness error. Never a conformance result.

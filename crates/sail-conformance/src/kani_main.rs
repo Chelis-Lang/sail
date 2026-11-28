@@ -117,7 +117,7 @@ mod imp {
                 .map_err(|e| e.to_string())?
                 .with_file_name("sail"),
         };
-        let stage_path = kani_root.join("stage-0.68.0-linux-x86_64");
+        let stage_path = kani_root.join(sail_conformance::kani::stage_name());
         if !stage_path.exists() {
             bootstrap_stage(&sail, &cache)?;
         }
