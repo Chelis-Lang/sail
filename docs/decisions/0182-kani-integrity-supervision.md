@@ -76,14 +76,18 @@ not a fixed per-harness cap, is what bounds a run.
 
 **Admission.** Before starting `cbmc` the supervisor reserves the harness's
 prior peak (from earlier runs on the kept target, times 1.15) against the
-budget, counting each running process at the larger of its reservation and
-its current use. A process that does not fit waits; among waiters that fit,
-the one with the longest prior CBMC time goes first. Kani's fork orders
+budget, holding each running process at the larger of its reservation and its
+current use. A running process with a prior time is held until a quarter past
+that time, and the newcomer is taken to grow linearly to its peak by half its
+own prior time, so a long harness can start while short ones finish. A
+process that does not fit waits; among waiters that fit, the one with the
+longest prior CBMC time goes first. A wrong estimate can only end in an
+out-of-memory no claim, never in a wrong result. Kani's fork orders
 harnesses by location, so longest-first is admission order, not driver order,
 until B0's order hook lands. A CBMC process killed at its own limit gets the
 limit as its prior; one killed under the run's budget gets twice the peak it
-had reached, capped at the limit. A killed run's prior only ever raises the
-kept one.
+had reached, capped at the limit. Any process that ended early (killed,
+signalled, deadline) only ever raises the kept prior.
 
 **Deadline.** Sail's own deadline (its `--timeout-ms` less a grace of 5%,
 between 100 ms and 30 s) reaches every supervised process. When it fires the

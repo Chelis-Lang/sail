@@ -328,11 +328,17 @@ impl Supervision {
             // Its own limit (`oom` in its leaf) means it needs more than the
             // limit; a kill under the run's budget only bounds it below.
             let own_limit = record.oom_events.unwrap_or(0) > 0;
-            let killed = own_limit || record.oom_kill_events.unwrap_or(0) > 0;
+            let pressed = record.oom_kill_events.unwrap_or(0) > 0;
+            // Any other early end (a signal, the deadline) bounds it below too.
+            let killed = own_limit
+                || pressed
+                || record.signal.is_some()
+                || record.deadline_fired
+                || record.exit_code.is_none();
             let observed = record.memory_peak_bytes.unwrap_or(0);
             let peak = if own_limit {
                 harness_memory_max
-            } else if killed {
+            } else if pressed {
                 observed.saturating_mul(2).min(harness_memory_max)
             } else {
                 observed
