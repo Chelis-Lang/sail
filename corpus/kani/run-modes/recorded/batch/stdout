@@ -1,0 +1,212 @@
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+warning: function `fixed_clock` is never used
+  --> src/lib.rs:43:8
+   |
+43 |     fn fixed_clock() -> u64 {
+   |        ^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: use of an unstable feature
+  --> src/lib.rs:10:27
+   |
+10 | #![cfg_attr(kani, feature(stmt_expr_attributes))]
+   |                           ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `--force-warn unstable-features`
+
+warning: use of an unstable feature
+  --> src/lib.rs:11:27
+   |
+11 | #![cfg_attr(kani, feature(proc_macro_hygiene))]
+   |                           ^^^^^^^^^^^^^^^^^^
+
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+
+Thread 1: Checking harness harnesses::overflow_is_a_panic...
+Thread 15: Checking harness harnesses::solver_minisat...
+Thread 12: Checking harness harnesses::stubbed_clock...
+Thread 12:   - Stub: now -> fixed_clock
+Thread 10: Checking harness harnesses::unexpected_failure_kind...
+Thread 9: Checking harness harnesses::solver_cadical...
+Thread 30: Checking harness harnesses::unwind_attribute_too_small...
+Thread 8: Checking harness harnesses::panic_expected_but_absent...
+Thread 3: Checking harness harnesses::mixed_assertion_and_unwind...
+Thread 19: Checking harness harnesses::panics_as_expected...
+Thread 2: Checking harness harnesses::cover_with_failure...
+Thread 6: Checking harness harnesses::mixed_assertion_and_dereference...
+Thread 7: Checking harness harnesses::cover_statuses...
+Thread 25: Checking harness harnesses::solver_kissat...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 1 of 1 failed
+Failed Checks: attempt to add with overflow
+ File: "src/lib.rs", line 173, in harnesses::overflow_is_a_panic
+
+VERIFICATION:- SUCCESSFUL (encountered one or more panics as expected)
+Verification Time: 0.020515006s
+
+Thread 8: 
+VERIFICATION RESULT:
+ ** 0 of 1 failed
+
+VERIFICATION:- FAILED (encountered no panics, but at least one was expected)
+Verification Time: 0.017189687s
+
+Thread 30: 
+VERIFICATION RESULT:
+ ** 1 of 3 failed (2 undetermined)
+Failed Checks: unwinding assertion loop 0
+ File: "src/lib.rs", line 216, in harnesses::unwind_attribute_too_small
+
+VERIFICATION:- FAILED
+[Kani] info: Verification output shows one or more unwinding failures.
+[Kani] tip: Consider increasing the unwinding value or disabling `--unwinding-assertions`.
+Verification Time: 0.01915352s
+
+Thread 15: 
+VERIFICATION RESULT:
+ ** 0 of 1 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.021578584s
+
+Thread 12: 
+VERIFICATION RESULT:
+ ** 0 of 1 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.021528982s
+
+Thread 10: 
+VERIFICATION RESULT:
+ ** 1 of 1 failed
+Failed Checks: null pointer dereference occurred
+ File: "src/lib.rs", line 165, in harnesses::unexpected_failure_kind
+
+VERIFICATION:- FAILED (encountered failures other than panics, which were unexpected)
+Verification Time: 0.022299334s
+
+Thread 9: 
+VERIFICATION RESULT:
+ ** 0 of 3 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.022334464s
+
+Thread 2: 
+VERIFICATION RESULT:
+ ** 1 of 1 failed
+
+ ** 1 of 1 cover properties satisfied
+
+Failed Checks: "x is never nine"
+ File: "src/lib.rs", line 91, in harnesses::cover_with_failure
+
+VERIFICATION:- FAILED
+Verification Time: 0.021144168s
+
+Thread 19: 
+VERIFICATION RESULT:
+ ** 1 of 1 failed
+Failed Checks: "x is above ten"
+ File: "src/lib.rs", line 147, in harnesses::panics_as_expected
+
+VERIFICATION:- SUCCESSFUL (encountered one or more panics as expected)
+Verification Time: 0.023288144s
+
+Thread 6: 
+VERIFICATION RESULT:
+ ** 2 of 2 failed
+Failed Checks: "x is not 255"
+ File: "src/lib.rs", line 180, in harnesses::mixed_assertion_and_dereference
+Failed Checks: null pointer dereference occurred
+ File: "src/lib.rs", line 183, in harnesses::mixed_assertion_and_dereference
+
+VERIFICATION:- FAILED
+Verification Time: 0.023292383s
+
+Thread 7: 
+VERIFICATION RESULT:
+ ** 0 of 1 failed
+
+ ** 2 of 4 cover properties satisfied (1 unreachable)
+
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.0234509s
+
+Thread 5: Checking harness harnesses::gcd_assumed...
+Thread 5:   - Verified stub: kani_run_modes::gcd
+Thread 3: 
+VERIFICATION RESULT:
+ ** 2 of 3 failed (1 undetermined)
+Failed Checks: "n is not one"
+ File: "src/lib.rs", line 208, in harnesses::mixed_assertion_and_unwind
+Failed Checks: unwinding assertion loop 0
+ File: "src/lib.rs", line 205, in harnesses::mixed_assertion_and_unwind
+
+VERIFICATION:- FAILED
+[Kani] info: Verification output shows one or more unwinding failures.
+[Kani] tip: Consider increasing the unwinding value or disabling `--unwinding-assertions`.
+Verification Time: 0.026354624s
+
+Thread 25: 
+VERIFICATION RESULT:
+ ** 0 of 2 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.04672304s
+
+Thread 5: 
+VERIFICATION RESULT:
+ ** 0 of 74 failed (1 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.033908065s
+
+Thread 0: Checking harness harnesses::loop_invariant_only...
+Thread 24: Checking harness harnesses::loop_with_decreases...
+Thread 31: Checking harness harnesses::loop_wrong_decreases...
+Thread 0: 
+VERIFICATION RESULT:
+ ** 0 of 50 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.04031302s
+
+Thread 4: Checking harness harnesses::gcd_contract...
+Thread 24: 
+VERIFICATION RESULT:
+ ** 0 of 56 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.04922479s
+
+Thread 31: 
+VERIFICATION RESULT:
+ ** 0 of 55 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.055885013s
+
+Thread 4: 
+VERIFICATION RESULT:
+ ** 0 of 103 failed (1 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.1890424s
+
+Manual Harness Summary:
+Verification failed for - harnesses::unwind_attribute_too_small
+Verification failed for - harnesses::mixed_assertion_and_unwind
+Verification failed for - harnesses::mixed_assertion_and_dereference
+Verification failed for - harnesses::unexpected_failure_kind
+Verification failed for - harnesses::panic_expected_but_absent
+Verification failed for - harnesses::cover_with_failure
+Complete - 12 successfully verified harnesses, 6 failures, 18 total.

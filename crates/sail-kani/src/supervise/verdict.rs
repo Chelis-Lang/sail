@@ -380,10 +380,24 @@ fn instrumented(goto_file: &Path) -> PathBuf {
 /// `SAIL6301` if the record is inconsistent, which admission rules out.
 pub fn evidence(
     harness: &crate::Harness,
+    attributes: Option<&crate::discovery::Attributes>,
     verdict: &Verdict,
     unwind_argument: Option<u32>,
 ) -> Result<Evidence, crate::Error> {
-    let mut parts = Parts::from(harness.bounded_evidence(unwind_argument)?);
+    supervised(
+        harness.bounded_evidence(attributes, unwind_argument)?,
+        verdict,
+    )
+}
+
+/// `evidence` under `verdict`: a completed result with clean supervision is
+/// marked supervised, with its peak memory; a no-claim verdict replaces any
+/// result with its own outcome.
+///
+/// # Errors
+/// `SAIL6301` if the record is inconsistent, which admission rules out.
+pub fn supervised(evidence: Evidence, verdict: &Verdict) -> Result<Evidence, crate::Error> {
+    let mut parts = Parts::from(evidence);
     match verdict {
         Verdict::Clean {
             peak_memory_bytes, ..

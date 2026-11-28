@@ -221,3 +221,90 @@ fn kept_target_is_private_keyed_and_held_by_one_run() -> Result<(), Box<dyn std:
     std::fs::remove_dir_all(project)?;
     Ok(())
 }
+
+#[test]
+fn longest_first_orders_known_times_within_the_selection() {
+    let durations = BTreeMap::from([
+        ("m::a".to_owned(), 10),
+        ("m::b".to_owned(), 300),
+        ("m::c".to_owned(), 300),
+        ("m::d".to_owned(), 7),
+    ]);
+    assert_eq!(
+        longest_first(&durations, &[]),
+        ["m::b", "m::c", "m::a", "m::d"]
+    );
+    let selected = ["m::d".to_owned(), "m::a".to_owned(), "m::new".to_owned()];
+    assert_eq!(longest_first(&durations, &selected), ["m::a", "m::d"]);
+    assert_eq!(longest_first(&BTreeMap::new(), &[]), Vec::<String>::new());
+}
+
+#[test]
+fn kept_target_records_durations_and_orders_parallel_runs() -> Result<(), Box<dyn std::error::Error>>
+{
+    let parent = directory()?;
+    let project = directory()?;
+    let capture = directory()?;
+    let cancel = AtomicBool::new(false);
+    let target = Target::acquire(&parent, &project, "tools", Duration::from_secs(1), &cancel)?;
+    assert_eq!(target.durations(), BTreeMap::new());
+    let harnesses = Vec::new();
+    let mut request = Request {
+        project: &project,
+        cargo_home: &project,
+        harnesses: &harnesses,
+        unwind: None,
+        jobs: Some(Jobs::Default),
+        arguments: &[],
+        process_limit: Duration::from_secs(1),
+        supervisor: Supervisor {
+            binary: Path::new("/nonexistent/sail-kani-supervise"),
+            budget: None,
+            harness_memory_max: None,
+        },
+    };
+    // No prior times: Kani's own order, nothing passed.
+    let mut argv = Vec::new();
+    assert_eq!(
+        order_file(&target, &request, &capture.join("a"), &mut argv)?,
+        Vec::<String>::new()
+    );
+    assert_eq!(argv, Vec::<String>::new());
+
+    target.record_durations([("m::short", 5), ("m::long", 900), ("bad\nname", 1)])?;
+    target.record_durations([("m::short", 7), ("m::mid", 40)])?;
+    assert_eq!(
+        target.durations(),
+        BTreeMap::from([
+            ("m::long".to_owned(), 900),
+            ("m::mid".to_owned(), 40),
+            ("m::short".to_owned(), 7),
+        ])
+    );
+    let order = order_file(&target, &request, &capture, &mut argv)?;
+    assert_eq!(order, ["m::long", "m::mid", "m::short"]);
+    let file = capture.join("harness-order");
+    assert_eq!(argv, ["--harness-order", file.to_str().ok_or("path")?]);
+    assert_eq!(
+        std::fs::read_to_string(&file)?,
+        "m::long\nm::mid\nm::short\n"
+    );
+
+    // A sequential run keeps Kani's order.
+    request.jobs = None;
+    let mut sequential = Vec::new();
+    assert_eq!(
+        order_file(&target, &request, &capture, &mut sequential)?,
+        Vec::<String>::new()
+    );
+    assert_eq!(sequential, Vec::<String>::new());
+
+    // An unreadable record only loses the order.
+    std::fs::write(target.directory().join(DURATIONS), b"{not json")?;
+    assert_eq!(target.durations(), BTreeMap::new());
+    drop(target);
+    for path in [parent, project, capture] {
+        std::fs::remove_dir_all(path)?;
+    }
+    Ok(())
+}

@@ -12,7 +12,7 @@ sail engine status --backend kani
 ```
 
 Setup downloads the pinned Kani 0.68.0 bundle from Sail's fork,
-`Chelis-Lang/kani` release `sail-kani-0.68.0-1`, and six original Rust
+`Chelis-Lang/kani` release `sail-kani-0.68.0-2`, and six original Rust
 component archives. The fork writes the same checks as stock Kani 0.68.0 with
 byte-identical CBMC input across rebuilds; the one text difference is the
 description of Kani's internal "Correct CBMC vtable size" sanity check
@@ -48,6 +48,26 @@ from the build's `kani-metadata.json` files; a run over every harness refuses
 if any built harness has no result. One `--harness` without `--jobs` runs that
 harness alone with Kani's sequential default.
 
+Cargo selection and a few Kani options pass through to the driver in the
+order given, exactly as `cargo kani` takes them (ADR 0184): `-p`/`--package`,
+`--features`/`-F`, `--all-features`, `--no-default-features`, `--workspace`,
+`-Z unstable-options|stubbing|function-contracts|loop-contracts|restrict-vtable`,
+`--solver cadical|kissat|minisat` and `--harness-timeout`. Unstable features a
+project enables under `[package.metadata.kani]` or `[workspace.metadata.kani]`
+need no option: the driver reads them itself. Any other Kani option, feature or
+solver refuses with `SAIL6330` before a run starts.
+
+```sh
+sail verify --backend kani --workspace -Z stubbing -Z function-contracts \
+  --harness-timeout 40m --jobs 4 --output json
+```
+
+Each batch records every harness's wall time beside the project's kept target.
+The next parallel batch starts the harnesses with a recorded time longest
+first, so a long harness is not left to start last. Harnesses without a
+recorded time follow in Kani's own order. The order changes only when each
+harness starts: the harnesses that run and the results are the same.
+
 Use `--project DIR` for another project and `--cargo-home DIR` for its prepared
 Cargo home. Checks run offline. Each project keeps one build target under
 Sail's cache (`kani/targets/`), never in the project's own `target/`, so
@@ -81,19 +101,41 @@ check, which refuses changed tool bytes.
 
 A single-harness JSON document has kind `sail-kani-bounded-result`, the
 explicit backend, harness and unwind bound (`null` when not given), the
-original decoded observation and a capture path. A batch document has kind
-`sail-kani-bounded-batch`, the selection, `counts`, and one entry per harness:
-`outcome`, Kani's `native_status`, its `duration_ms`, codegen `attributes`
-(declared unwind, solver, stub count), the `observation` or a `refusal`, its
+pass-through `arguments`, the original decoded observation, codegen
+`attributes`, the `solver`, a bounded-evidence record and a capture path. A
+batch document has kind `sail-kani-bounded-batch`, the selection, `arguments`,
+`counts`, and one entry per harness: `outcome`, Kani's `native_status`, its
+`duration_ms`, codegen `attributes` (declared unwind, solver, stubs and
+verified stubs), the `solver`, the `observation` or a `refusal`, its
 `supervision` verdict, and a bounded-evidence record. Both documents carry
 `memory_supervision`: delegated, or unavailable with the reason. Read `outcome`:
 
 | Outcome | Meaning |
 |---|---|
-| `bounded_success` | All checks of the harness succeed within its bounds |
-| `counterexample` | An original non-unwinding property fails within those bounds |
-| `bound_insufficient` | Unwinding checks fail; no property proof or refutation follows |
-| `null` with a `refusal` | No admitted result: the harness uses a mode the decoder does not admit yet (pinned SAT solvers other than CaDiCaL, stubbing, contracts, should-panic), or Kani reported a timeout, out of memory or tool error. Never a success |
+| `bounded_success` | Kani reports the harness successful within its bounds; for a `should_panic` harness, it panicked as expected |
+| `counterexample` | An original non-unwinding property fails within those bounds, alone or with other failures (an assertion and an unwinding check together is a counterexample), or a `should_panic` harness failed in a way other than a panic |
+| `bound_insufficient` | Only unwinding checks fail; no property proof or refutation follows |
+| `expected_panic_missing` | A `should_panic` harness never panicked; Kani reports it failed |
+| `null` with a `refusal` | No admitted result: Kani reported a timeout, out of memory or tool error, or its records contradict each other. Never a success |
+
+`solver` names the SAT solver CBMC ran, its version where Kani reports one,
+and what chose it: `argument` (`--solver`), `annotation`
+(`#[kani::solver]`) or `tool_default` (CaDiCaL). Kissat is the bundle's
+external `bin/kissat`, recorded with its pinned sha256; CaDiCaL and MiniSat
+are built into CBMC.
+
+Every harness kind Kani runs is admitted with its native semantics, and the
+bounded-evidence record carries its qualifiers:
+
+| Mode | `modes` entry | Qualifiers recorded |
+|---|---|---|
+| Cover checks (`kani::cover!`) | `cover` | Satisfied, unsatisfiable and unreachable covers are results kept in the observation's `cover_checks`, not failures |
+| Stubbing (`#[kani::stub]`) | `stubbing` | One `stub` assumption per `original => replacement` |
+| `#[kani::stub_verified]` | `stubbing` | One `assumed_contract` per function whose contract replaces its body |
+| `#[kani::proof_for_contract(f)]` | `proof_for_contract` with `target` | For a recursive contract, its target as `assumed_contract` and `termination_unchecked` |
+| Loop contracts | `loop_contracts` | `loop_invariant` and `termination_unchecked`: Kani 0.68.0 does not check `#[kani::loop_decreases]` |
+| `#[kani::should_panic]` | `expected_panic` | Success exactly when Kani's summary says the harness panicked as expected |
+| `#[kani::unwind(N)]` | none | The unwind bound with source `annotation`; `--unwind` overrides it with source `argument` |
 
 A single harness exits 0 for `bounded_success`, 1 for the other two outcomes
 and 2 for refusal. A batch exits 0 when every harness is a bounded success, 2
@@ -110,11 +152,11 @@ checks can leave diagnostic partial captures, which are not successful results.
 
 Kani mode requires its own explicit options and refuses Verus engine, portfolio,
 background and forwarded options. `sail verify` without `--backend kani` keeps the
-Verus workflow. There is no Kani MCP endpoint in this candidate. Function-contract
-and generated-harness modes are unsupported. Native Linux CLI/direct-pilot,
+Verus workflow. There is no Kani MCP endpoint in this candidate. Generated
+harnesses (`autoharness`) and concrete playback are unsupported. Native Linux CLI/direct-pilot,
 package and extension gates pass; Mac build validation and
 release adoption remain pending.
-See [the batch record](validation/kani-batch.md), [the fork record](validation/kani-fork.md),
+See [the run-modes record](validation/kani-run-modes.md), [the batch record](validation/kani-batch.md), [the fork record](validation/kani-fork.md),
 [the original-driver record](validation/kani-original-driver.md) and
 [payload preparation](validation/kani-payload-installation.md) for component
 results and their limits.

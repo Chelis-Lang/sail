@@ -1,0 +1,796 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "timestamp": "2026-11-28T15:05:22.781924012Z",
+    "kani_version": "0.68.0",
+    "target": "x86_64-unknown-linux-gnu",
+    "build_mode": "release"
+  },
+  "project": {
+    "crate_name": [
+      "kani_run_modes"
+    ],
+    "workspace_root": "/fixture/run-modes",
+    "output_dir": "/fixture/target/kani/x86_64-unknown-linux-gnu/debug/build/kani-run-modes/f591337e71dbfccc/out"
+  },
+  "tools": {
+    "kani": "0.68.0",
+    "rustc": "rustc 1.100.0-nightly (8925ea358 2026-08-20)",
+    "cbmc": "6.11.0 (cbmc-6.11.0)",
+    "goto_cc": "gcc (goto-cc 6.11.0 (cbmc-6.11.0)) 13.3.0",
+    "goto_instrument": "6.11.0 (cbmc-6.11.0)",
+    "solvers": [
+      {
+        "name": "cadical",
+        "version": null
+      }
+    ]
+  },
+  "harness_metadata": [
+    {
+      "pretty_name": "harnesses::loop_with_decreases",
+      "mangled_name": "_RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses19loop_with_decreases",
+      "crate_name": "kani_run_modes",
+      "source": {
+        "file": "src/lib.rs",
+        "start_line": 131,
+        "end_line": 139
+      },
+      "goto_file": "/fixture/target/kani/x86_64-unknown-linux-gnu/debug/build/kani-run-modes/f591337e71dbfccc/out/kani_run_modes-f591337e71dbfccc__RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses19loop_with_decreases.symtab.out",
+      "attributes": {
+        "kind": "Proof",
+        "should_panic": false
+      },
+      "contract": {
+        "contracted_function_name": null,
+        "recursion_tracker": null
+      },
+      "has_loop_contracts": true,
+      "is_automatically_generated": false,
+      "is_bounded": false,
+      "is_ctor_based": false
+    }
+  ],
+  "error_details": [
+    {
+      "harness_id": "harnesses::loop_with_decreases",
+      "has_errors": false
+    }
+  ],
+  "property_details": [
+    {
+      "harness_id": "harnesses::loop_with_decreases",
+      "property_details": {
+        "total_properties": 56,
+        "passed": 56,
+        "failed": 0,
+        "unreachable": 0,
+        "undetermined": 0,
+        "solver_error": 0,
+        "satisfied": 0,
+        "unsatisfiable": 0,
+        "covered": 0,
+        "uncovered": 0
+      }
+    }
+  ],
+  "cbmc": [
+    {
+      "harness_id": "harnesses::loop_with_decreases",
+      "cbmc_metadata": {
+        "version": "6.11.0",
+        "os_info": "x86_64 linux unix"
+      },
+      "configuration": {
+        "object_bits": 16,
+        "solver": "cadical"
+      },
+      "cbmc_stats": {
+        "runtime_symex_s": 0.0160089,
+        "size_program_expression": 677,
+        "slicing_removed_assignments": 364,
+        "vccs_generated": 83,
+        "vccs_remaining": 9,
+        "runtime_postprocess_equation_s": 0.000103482,
+        "runtime_convert_ssa_s": 0.000940669,
+        "runtime_post_process_s": 5.754e-6,
+        "runtime_solver_s": 0.000131414,
+        "runtime_decision_procedure_s": 0.000146604
+      }
+    }
+  ],
+  "verification_results": {
+    "summary": {
+      "total_harnesses": 1,
+      "executed": 1,
+      "status": "completed",
+      "successful": 1,
+      "failed": 0,
+      "duration_ms": 44
+    },
+    "results": [
+      {
+        "harness_id": "harnesses::loop_with_decreases",
+        "status": "Success",
+        "duration_ms": 44,
+        "checks": [
+          {
+            "id": 1,
+            "function": "__CPROVER_contracts_car_set_insert",
+            "status": "Success",
+            "description": "ptr NULL or writable up to size",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "174",
+              "column": "unknown"
+            },
+            "category": "assertion"
+          },
+          {
+            "id": 2,
+            "function": "__CPROVER_contracts_car_set_insert",
+            "status": "Success",
+            "description": "CAR size is less than __CPROVER_max_malloc_size",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "177",
+              "column": "unknown"
+            },
+            "category": "assertion"
+          },
+          {
+            "id": 3,
+            "function": "__CPROVER_contracts_car_set_insert",
+            "status": "Success",
+            "description": "no offset bits overflow on CAR upper bound computation",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "181",
+              "column": "unknown"
+            },
+            "category": "assertion"
+          },
+          {
+            "id": 4,
+            "function": "__CPROVER_contracts_write_set_check_assignment",
+            "status": "Success",
+            "description": "ptr NULL or writable up to size",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "805",
+              "column": "unknown"
+            },
+            "category": "assertion"
+          },
+          {
+            "id": 5,
+            "function": "__CPROVER_contracts_write_set_check_assignment",
+            "status": "Success",
+            "description": "CAR size is less than __CPROVER_max_malloc_size",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "822",
+              "column": "unknown"
+            },
+            "category": "assertion"
+          },
+          {
+            "id": 6,
+            "function": "__CPROVER_contracts_write_set_check_assignment",
+            "status": "Success",
+            "description": "no offset bits overflow on CAR upper bound computation",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "828",
+              "column": "unknown"
+            },
+            "category": "assertion"
+          },
+          {
+            "id": 7,
+            "function": "__CPROVER_contracts_write_set_check_assignment",
+            "status": "Success",
+            "description": "unwinding assertion loop 0",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "837",
+              "column": "unknown"
+            },
+            "category": "unwind"
+          },
+          {
+            "id": 8,
+            "function": "free",
+            "status": "Success",
+            "description": "Check that ptr is freeable",
+            "location": {
+              "file": "<builtin-library-free>",
+              "line": "43",
+              "column": "unknown"
+            },
+            "category": "frees"
+          },
+          {
+            "id": 9,
+            "function": "__CPROVER_contracts_write_set_record_deallocated",
+            "status": "Success",
+            "description": "unwinding assertion loop 0",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "740",
+              "column": "unknown"
+            },
+            "category": "unwind"
+          },
+          {
+            "id": 10,
+            "function": "harnesses::loop_with_decreases",
+            "status": "Success",
+            "description": "Check invariant before entry for loop harnesses::loop_with_decreases.0",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "9"
+            },
+            "category": "loop_invariant_base"
+          },
+          {
+            "id": 11,
+            "function": "harnesses::loop_with_decreases",
+            "status": "Success",
+            "description": "Check assigns clause inclusion for loop harnesses::loop_with_decreases.0",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "9"
+            },
+            "category": "loop_assigns"
+          },
+          {
+            "id": 12,
+            "function": "harnesses::loop_with_decreases",
+            "status": "Success",
+            "description": "attempt to subtract with overflow",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "136",
+              "column": "13"
+            },
+            "category": "assertion"
+          },
+          {
+            "id": 13,
+            "function": "harnesses::loop_with_decreases",
+            "status": "Success",
+            "description": "Check that x is assignable",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "136",
+              "column": "13"
+            },
+            "category": "assigns"
+          },
+          {
+            "id": 14,
+            "function": "harnesses::loop_with_decreases",
+            "status": "Success",
+            "description": "Check invariant after step for loop harnesses::loop_with_decreases.0",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "9"
+            },
+            "category": "loop_invariant_step"
+          },
+          {
+            "id": 15,
+            "function": "harnesses::loop_with_decreases",
+            "status": "Success",
+            "description": "Check step was unwound for loop harnesses::loop_with_decreases.0",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "9"
+            },
+            "category": "loop_step_unwinding"
+          },
+          {
+            "id": 16,
+            "function": "harnesses::loop_with_decreases",
+            "status": "Success",
+            "description": "Check step was unwound for loop harnesses::loop_with_decreases.0",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "9"
+            },
+            "category": "loop_step_unwinding"
+          },
+          {
+            "id": 17,
+            "function": "harnesses::loop_with_decreases",
+            "status": "Success",
+            "description": "assertion failed: x == 1",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "138",
+              "column": "9"
+            },
+            "category": "assertion"
+          },
+          {
+            "id": 18,
+            "function": "harnesses::loop_with_decreases::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "132",
+              "column": "49"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 19,
+            "function": "harnesses::loop_with_decreases::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "132",
+              "column": "49"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 20,
+            "function": "harnesses::loop_with_decreases::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "132",
+              "column": "49"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 21,
+            "function": "harnesses::loop_with_decreases::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "132",
+              "column": "49"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 22,
+            "function": "harnesses::loop_with_decreases::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "132",
+              "column": "49"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 23,
+            "function": "harnesses::loop_with_decreases::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "132",
+              "column": "49"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 24,
+            "function": "harnesses::loop_with_decreases::{closure#1}",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "32"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 25,
+            "function": "harnesses::loop_with_decreases::{closure#1}",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "32"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 26,
+            "function": "harnesses::loop_with_decreases::{closure#1}",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "32"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 27,
+            "function": "harnesses::loop_with_decreases::{closure#1}",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "32"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 28,
+            "function": "harnesses::loop_with_decreases::{closure#1}",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "32"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 29,
+            "function": "harnesses::loop_with_decreases::{closure#1}",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "32"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 30,
+            "function": "harnesses::loop_with_decreases::{closure#1}",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "32"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 31,
+            "function": "harnesses::loop_with_decreases::{closure#1}",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "32"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 32,
+            "function": "harnesses::loop_with_decreases::{closure#1}",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "32"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 33,
+            "function": "harnesses::loop_with_decreases::{closure#1}",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "32"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 34,
+            "function": "harnesses::loop_with_decreases::{closure#1}",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "32"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 35,
+            "function": "harnesses::loop_with_decreases::{closure#1}",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "32"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 36,
+            "function": "unknown",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "unknown",
+              "line": "unknown",
+              "column": "unknown"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 37,
+            "function": "unknown",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "unknown",
+              "line": "unknown",
+              "column": "unknown"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 38,
+            "function": "unknown",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "unknown",
+              "line": "unknown",
+              "column": "unknown"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 39,
+            "function": "unknown",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "unknown",
+              "line": "unknown",
+              "column": "unknown"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 40,
+            "function": "unknown",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "unknown",
+              "line": "unknown",
+              "column": "unknown"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 41,
+            "function": "unknown",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "unknown",
+              "line": "unknown",
+              "column": "unknown"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 42,
+            "function": "harnesses::loop_with_decreases",
+            "status": "Success",
+            "description": "free argument must be NULL or valid pointer",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "9"
+            },
+            "category": "precondition_instance"
+          },
+          {
+            "id": 43,
+            "function": "harnesses::loop_with_decreases",
+            "status": "Success",
+            "description": "free argument must be dynamic object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "9"
+            },
+            "category": "precondition_instance"
+          },
+          {
+            "id": 44,
+            "function": "harnesses::loop_with_decreases",
+            "status": "Success",
+            "description": "free argument has offset zero",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "9"
+            },
+            "category": "precondition_instance"
+          },
+          {
+            "id": 45,
+            "function": "harnesses::loop_with_decreases",
+            "status": "Success",
+            "description": "double free",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "9"
+            },
+            "category": "precondition_instance"
+          },
+          {
+            "id": 46,
+            "function": "harnesses::loop_with_decreases",
+            "status": "Success",
+            "description": "free called for new[] object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "9"
+            },
+            "category": "precondition_instance"
+          },
+          {
+            "id": 47,
+            "function": "harnesses::loop_with_decreases",
+            "status": "Success",
+            "description": "free called for stack-allocated object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "133",
+              "column": "9"
+            },
+            "category": "precondition_instance"
+          },
+          {
+            "id": 48,
+            "function": "__CPROVER_contracts_make_invalid_pointer",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "1186",
+              "column": "unknown"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 49,
+            "function": "__CPROVER_contracts_make_invalid_pointer",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "1186",
+              "column": "unknown"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 50,
+            "function": "__CPROVER_contracts_make_invalid_pointer",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "1186",
+              "column": "unknown"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 51,
+            "function": "__CPROVER_contracts_make_invalid_pointer",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "1186",
+              "column": "unknown"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 52,
+            "function": "__CPROVER_contracts_make_invalid_pointer",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "1186",
+              "column": "unknown"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 53,
+            "function": "__CPROVER_contracts_make_invalid_pointer",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "1186",
+              "column": "unknown"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 54,
+            "function": "__CPROVER_contracts_obj_set_create_indexed_by_object_id",
+            "status": "Success",
+            "description": "count leading zeros is undefined for value zero",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "264",
+              "column": "unknown"
+            },
+            "category": "bit_count"
+          },
+          {
+            "id": 55,
+            "function": "__CPROVER_contracts_obj_set_create_indexed_by_object_id",
+            "status": "Success",
+            "description": "count leading zeros is undefined for value zero",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "264",
+              "column": "unknown"
+            },
+            "category": "bit_count"
+          },
+          {
+            "id": 56,
+            "function": "__CPROVER_contracts_obj_set_create_indexed_by_object_id",
+            "status": "Success",
+            "description": "count leading zeros is undefined for value zero",
+            "location": {
+              "file": "<builtin-library-__CPROVER_contracts_library>",
+              "line": "264",
+              "column": "unknown"
+            },
+            "category": "bit_count"
+          }
+        ]
+      }
+    ]
+  },
+  "coverage": {
+    "enabled": false
+  }
+}

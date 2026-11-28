@@ -4,9 +4,10 @@
 //! Every slot has its own copy of the prepared Cargo home, so concurrent
 //! Cargo processes never print lock-wait lines into one another's output.
 //! Each run gets a fresh private directory holding its target, home, tmp and
-//! export. The direct arm runs the original driver from Sail's staged tool
-//! bundle (the pinned stock bytes), so tool and library paths in check
-//! locations are the same on both sides; only the run directory differs.
+//! export. The direct arm runs stock Kani, the oracle, from a stage laid out
+//! like Sail's own and sharing its Rust payload; Sail runs its fork bundle
+//! (ADR 0187). The two stage paths compare as one token. Both arms pass the
+//! project's own CI arguments (ADR 0184).
 //!
 //! The Sail side is a [`SailSide`] adapter. [`Cli`] runs one
 //! `sail verify --backend kani` per harness; a batch executor needs only a
@@ -36,8 +37,10 @@ pub struct Harness {
     pub package: PathBuf,
     /// Exact harness name.
     pub name: String,
-    /// Unwind bound both arms pass.
-    pub unwind: u32,
+    /// Unwind bound both arms pass, if any.
+    pub unwind: Option<u32>,
+    /// The project's own CI arguments after `cargo kani`, which both arms pass.
+    pub arguments: Vec<String>,
     /// Harness attributes from `kani-metadata.json`.
     pub attributes: Value,
 }
@@ -64,7 +67,7 @@ pub trait SailSide: Sync {
 /// The direct oracle: Sail's staged original tools, run without Sail.
 #[derive(Debug, Clone)]
 pub struct Direct {
-    /// Canonical stage root (`bin/kani-driver`, `toolchain/bin`).
+    /// Canonical stage root of stock Kani (`bin/kani-driver`, `toolchain/bin`).
     pub stage: PathBuf,
     /// Deadline after which the run is killed and the harness is an
     /// infrastructure error.
@@ -82,22 +85,34 @@ impl Direct {
             ("TMPDIR".into(), text(&capture.join("tmp"))),
             ("CARGO_HOME".into(), text(cargo_home)),
             ("CARGO_NET_OFFLINE".into(), "true".into()),
-            (
-                "PATH".into(),
-                format!(
-                    "{}:{}:/usr/bin:/bin",
-                    text(&self.stage.join("toolchain/bin")),
-                    text(&self.stage.join("bin"))
-                ),
-            ),
+            ("PATH".into(), self.search_path()),
         ])
+    }
+
+    /// The staged toolchain and bundle, then `/usr/bin` and `/bin` once each
+    /// by canonical directory, as Sail builds its driver's `PATH`.
+    fn search_path(&self) -> String {
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+        let mut entries = vec![
+            text(&self.stage.join("toolchain/bin")),
+            text(&self.stage.join("bin")),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for system in ["/usr/bin", "/bin"] {
+            if let Ok(canonical) = Path::new(system).canonicalize()
+                && seen.insert(canonical)
+            {
+                entries.push(system.to_owned());
+            }
+        }
+        entries.join(":")
     }
 
     /// Sail's per-harness argv, built here independently of Sail.
     #[must_use]
     pub fn argv(harness: &Harness, capture: &Path) -> Vec<String> {
         let text = |p: &Path| p.to_string_lossy().into_owned();
-        vec![
+        let mut argv: Vec<String> = vec![
             "kani".into(),
             "-Z".into(),
             "unstable-options".into(),
@@ -106,13 +121,18 @@ impl Direct {
             "--harness".into(),
             harness.name.clone(),
             "--exact".into(),
-            "--unwind".into(),
-            harness.unwind.to_string(),
+        ];
+        if let Some(unwind) = harness.unwind {
+            argv.extend(["--unwind".into(), unwind.to_string()]);
+        }
+        argv.extend(harness.arguments.iter().cloned());
+        argv.extend([
             "--manifest-path".into(),
             text(&harness.package.join("Cargo.toml")),
             "--target-dir".into(),
             text(&capture.join("target")),
-        ]
+        ]);
+        argv
     }
 
     /// Runs the driver with `argv` in a new private `capture` directory.
@@ -150,6 +170,7 @@ impl Direct {
             project: harness.project.clone(),
             harness: harness.name.clone(),
             unwind: harness.unwind,
+            stage: self.stage.clone(),
             argv,
             environment,
             capture: capture.to_path_buf(),
@@ -235,7 +256,7 @@ impl Cli {
     #[must_use]
     pub fn arguments(&self, harness: &Harness, slot: &Slot) -> Vec<String> {
         let text = |p: &Path| p.to_string_lossy().into_owned();
-        vec![
+        let mut arguments: Vec<String> = vec![
             "verify".into(),
             "--backend".into(),
             "kani".into(),
@@ -245,16 +266,20 @@ impl Cli {
             text(&slot.cargo_home),
             "--harness".into(),
             harness.name.clone(),
-            "--unwind".into(),
-            harness.unwind.to_string(),
+        ];
+        if let Some(unwind) = harness.unwind {
+            arguments.extend(["--unwind".into(), unwind.to_string()]);
+        }
+        // Sail passes these through to the driver in the same order.
+        arguments.extend(harness.arguments.iter().cloned());
+        arguments.extend([
             "--timeout-ms".into(),
             self.timeout_ms.to_string(),
             "--output".into(),
             "json".into(),
-        ]
-        .into_iter()
-        .chain(self.extra.iter().cloned())
-        .collect()
+        ]);
+        arguments.extend(self.extra.iter().cloned());
+        arguments
     }
 }
 
@@ -269,6 +294,7 @@ pub fn sail_claim(exit: Option<i32>, stdout: &str, stderr: &str, driver_stderr: 
         Some("bounded_success") => Claim::BoundedSuccess,
         Some("counterexample") => Claim::Counterexample,
         Some("bound_insufficient") => Claim::BoundInsufficient,
+        Some("expected_panic_missing") => Claim::ExpectedPanicMissing,
         _ => Claim::NoClaim(NoClaim::Refused),
     }
 }
@@ -317,6 +343,11 @@ impl SailSide for Cli {
             project: harness.project.clone(),
             harness: harness.name.clone(),
             unwind: harness.unwind,
+            stage: request["program"]
+                .as_str()
+                .and_then(|program| Path::new(program).parent()?.parent())
+                .map(Path::to_path_buf)
+                .unwrap_or_default(),
             argv: request["argv"]
                 .as_array()
                 .map(|a| {
@@ -478,8 +509,8 @@ pub struct Totals {
     pub checks: usize,
     /// Named fields seen to vary between direct runs, with counts.
     pub direct_variances: BTreeMap<String, usize>,
-    /// The project's CI arguments neither arm passed.
-    pub ci_args_not_passed: Vec<String>,
+    /// The project's CI arguments, which both arms passed.
+    pub ci_args: Vec<String>,
     /// Why no harness could be compared, when the shared argv cannot build
     /// the project (with the same argv both arms fail alike).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -566,19 +597,23 @@ pub fn discover(
         package: package.to_path_buf(),
         name: String::new(),
         unwind: project.default_unwind,
+        arguments: project.ci_args.clone(),
         attributes: Value::Null,
     };
     let text = |p: &Path| p.to_string_lossy().into_owned();
-    let argv = vec![
+    let mut argv: Vec<String> = vec![
         "kani".into(),
         "-Z".into(),
         "unstable-options".into(),
         "--only-codegen".into(),
+    ];
+    argv.extend(project.ci_args.iter().cloned());
+    argv.extend([
         "--manifest-path".into(),
         text(&package.join("Cargo.toml")),
         "--target-dir".into(),
         text(&capture.join("target")),
-    ];
+    ]);
     let record = direct.run_argv(
         &probe,
         slot,
@@ -613,15 +648,19 @@ pub fn discover(
             let Some(name) = h["pretty_name"].as_str() else {
                 continue;
             };
-            let unwind = h["attributes"]["unwind_value"]
-                .as_u64()
-                .and_then(|u| u32::try_from(u).ok())
-                .unwrap_or(project.default_unwind);
+            // A harness's own `#[kani::unwind]` applies natively; others get
+            // the corpus default when there is one.
+            let unwind = if h["attributes"]["unwind_value"].is_null() {
+                project.default_unwind
+            } else {
+                None
+            };
             let harness = Harness {
                 project: project.name.clone(),
                 package: package.to_path_buf(),
                 name: name.to_owned(),
                 unwind,
+                arguments: project.ci_args.clone(),
                 attributes: h["attributes"].clone(),
             };
             if harnesses.insert(name.to_owned(), harness).is_some() {
@@ -754,7 +793,7 @@ pub fn run(options: &Options, direct: &Direct, sail: &dyn SailSide) -> Result<Re
                                 .collect::<Vec<_>>()
                                 .join(" "),
                         ),
-                        ci_args_not_passed: project.ci_args.clone(),
+                        ci_args: project.ci_args.clone(),
                         ..Totals::default()
                     },
                 );
@@ -774,7 +813,7 @@ pub fn run(options: &Options, direct: &Direct, sail: &dyn SailSide) -> Result<Re
             project.name.clone(),
             Totals {
                 harnesses: found.len(),
-                ci_args_not_passed: project.ci_args.clone(),
+                ci_args: project.ci_args.clone(),
                 ..Totals::default()
             },
         );
@@ -793,6 +832,57 @@ pub fn run(options: &Options, direct: &Direct, sail: &dyn SailSide) -> Result<Re
     )
     .map_err(|e| Error::arm(e.to_string()))?;
     std::fs::write(out.join("summary.md"), summary(&report))
+        .map_err(|e| Error::arm(e.to_string()))?;
+    Ok(report)
+}
+
+/// Judges the records an earlier `run` kept under `options.out` again with
+/// this binary's comparison, without running anything, and rewrites
+/// `report.json` and `summary.md` beside them (as `rejudged-…`).
+///
+/// # Errors
+/// `SAIL6320`/`SAIL6322` for the corpus or unreadable records.
+pub fn rejudge(options: &Options) -> Result<Report, Error> {
+    let corpus = Corpus::load(&options.corpus)?;
+    let projects = corpus.select(options.tier, &options.projects)?;
+    let out = &options.out;
+    let mut totals = BTreeMap::new();
+    let mut results = Vec::new();
+    for round in 1..=options.rounds {
+        for project in &projects {
+            let dir = out.join(format!("runs/{round}/{}", project.name));
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut count = 0;
+            for entry in entries {
+                let path = entry.map_err(|e| Error::arm(e.to_string()))?.path();
+                let bytes = std::fs::read(path.join("records.json"))
+                    .map_err(|e| Error::arm(format!("{}: {e}", path.display())))?;
+                let records: Vec<KaniRunRecord> = serde_json::from_slice(&bytes)
+                    .map_err(|e| Error::arm(format!("{}: {e}", path.display())))?;
+                let Some((sail, directs)) = records.split_last() else {
+                    return Err(Error::arm(format!("{}: no records", path.display())));
+                };
+                results.push((round, classify(directs, sail)));
+                count += 1;
+            }
+            totals
+                .entry(project.name.clone())
+                .or_insert_with(|| Totals {
+                    harnesses: count,
+                    ci_args: project.ci_args.clone(),
+                    ..Totals::default()
+                });
+        }
+    }
+    let report = report(options, "sail-cli-per-harness (rejudged)", totals, results);
+    std::fs::write(
+        out.join("rejudged-report.json"),
+        serde_json::to_vec_pretty(&report).map_err(|e| Error::arm(e.to_string()))?,
+    )
+    .map_err(|e| Error::arm(e.to_string()))?;
+    std::fs::write(out.join("rejudged-summary.md"), summary(&report))
         .map_err(|e| Error::arm(e.to_string()))?;
     Ok(report)
 }
@@ -932,7 +1022,7 @@ fn one(
 pub fn summary(report: &Report) -> String {
     use std::fmt::Write as _;
     let mut s = format!(
-        "# Kani conformance ({:?} tier, {} rounds, {} direct runs per harness, Sail side `{}`)\n\n| Project | Harnesses | Verdicts (all rounds) | Sail claims | Checks compared | CI args not passed |\n|---|---|---|---|---|---|\n",
+        "# Kani conformance ({:?} tier, {} rounds, {} direct runs per harness, Sail side `{}`)\n\n| Project | Harnesses | Verdicts (all rounds) | Sail claims | Checks compared | CI args (both arms) |\n|---|---|---|---|---|---|\n",
         report.tier, report.rounds, report.direct_runs, report.sail_side
     );
     for (name, t) in &report.projects {
@@ -957,10 +1047,10 @@ pub fn summary(report: &Report) -> String {
             verdicts,
             claims.join(", "),
             t.checks,
-            if t.ci_args_not_passed.is_empty() {
+            if t.ci_args.is_empty() {
                 "none".into()
             } else {
-                format!("`{}`", t.ci_args_not_passed.join(" "))
+                format!("`{}`", t.ci_args.join(" "))
             }
         );
     }

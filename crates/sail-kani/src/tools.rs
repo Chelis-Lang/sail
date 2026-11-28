@@ -28,6 +28,16 @@ pub fn identity() -> String {
     format!("bundle:{} rust:{RUST_TREE}", bundle_pin_sha256())
 }
 
+/// The pinned sha256 of one file of the fork bundle, such as `bin/kissat`.
+/// Every staged file is checked against this pin before and after a run.
+#[must_use]
+pub fn bundle_file_sha256(name: &str) -> Option<String> {
+    stage::expected()
+        .ok()?
+        .remove(name)
+        .map(|payload| payload.sha256)
+}
+
 const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 20_000;
 const RUST_FILES: usize = 7_017;
@@ -36,7 +46,7 @@ const RUST_TREE: &str = "f2fdf9b82a0521dd8c88fc10cef8e217cf42d855252786492564d82
 
 /// Release of Sail's Kani fork whose bundle is the runtime (ADR 0187). Stock
 /// Kani 0.68.0 is the conformance oracle and is never staged by this crate.
-pub const RUNTIME_RELEASE: &str = "sail-kani-0.68.0-1";
+pub const RUNTIME_RELEASE: &str = "sail-kani-0.68.0-2";
 
 /// A tool-payload refusal; no backend outcome follows.
 #[derive(Debug)]
@@ -326,6 +336,11 @@ mod tests {
             "../resources/engine/kani/fork-bundle-linux.json"
         ))?;
         assert_eq!(pin["release_tag"], RUNTIME_RELEASE);
+        assert_eq!(
+            bundle_file_sha256("bin/kissat").as_deref(),
+            pin["files"]["bin/kissat"]["sha256"].as_str()
+        );
+        assert_eq!(bundle_file_sha256("bin/none"), None);
         assert_eq!(pin["fork_repo"], "Chelis-Lang/kani");
         Ok(())
     }

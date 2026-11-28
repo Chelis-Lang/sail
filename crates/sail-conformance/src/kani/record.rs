@@ -48,8 +48,19 @@ pub enum Claim {
     Counterexample,
     /// Only unwinding checks fail: complete, with no tier.
     BoundInsufficient,
+    /// A `should_panic` harness never panicked: Kani reports failure with no
+    /// failed check (tier Bounded).
+    ExpectedPanicMissing,
     /// No claim, with the reason.
     NoClaim(NoClaim),
+}
+
+/// A verdict line's head and the reason Kani appends for `should_panic`.
+fn reason(text: &str) -> Option<(&str, Option<&str>)> {
+    Some(match text.split_once(" (") {
+        Some((head, rest)) => (head, Some(rest.strip_suffix(')')?)),
+        None => (text, None),
+    })
 }
 
 impl Claim {
@@ -81,9 +92,28 @@ impl Claim {
             .as_array()
             .map(|c| c.iter().filter(|c| c["status"] == "Failure").collect())
             .unwrap_or_default();
-        match (record.exit, verdicts.as_slice(), result["status"].as_str()) {
-            (Some(0), ["SUCCESSFUL"], Some("Success")) if failed.is_empty() => Self::BoundedSuccess,
-            (Some(1), ["FAILED"], Some("Failure")) if !failed.is_empty() => {
+        // Kani appends a reason to the verdict of a `should_panic` harness only.
+        let verdict = verdicts.as_slice();
+        let parsed = match verdict {
+            [text] => reason(text),
+            _ => None,
+        };
+        let panics = !failed.is_empty() && failed.iter().all(|c| c["category"] == "assertion");
+        match (record.exit, parsed, result["status"].as_str()) {
+            (Some(0), Some(("SUCCESSFUL", None)), Some("Success")) if failed.is_empty() => {
+                Self::BoundedSuccess
+            }
+            (
+                Some(0),
+                Some(("SUCCESSFUL", Some("encountered one or more panics as expected"))),
+                Some("Success"),
+            ) if panics => Self::BoundedSuccess,
+            (
+                Some(1),
+                Some(("FAILED", Some("encountered no panics, but at least one was expected"))),
+                Some("Failure"),
+            ) if failed.is_empty() => Self::ExpectedPanicMissing,
+            (Some(1), Some(("FAILED", _)), Some("Failure")) if !failed.is_empty() => {
                 if failed.iter().all(|c| c["category"] == "unwind") {
                     Self::BoundInsufficient
                 } else {
@@ -117,8 +147,12 @@ pub struct KaniRunRecord {
     pub project: String,
     /// Exact harness name.
     pub harness: String,
-    /// Unwind bound passed.
-    pub unwind: u32,
+    /// Unwind bound passed, if any.
+    pub unwind: Option<u32>,
+    /// The Kani tool stage the driver ran from; its path is the same token
+    /// on both sides of a comparison (stock oracle and Sail's fork bundle).
+    #[serde(default)]
+    pub stage: PathBuf,
     /// The driver's argv (after the program).
     pub argv: Vec<String>,
     /// The driver's complete environment.
@@ -157,7 +191,8 @@ mod tests {
             arm: Arm::Direct,
             project: "p".into(),
             harness: "h".into(),
-            unwind: 1,
+            unwind: Some(1),
+            stage: PathBuf::new(),
             argv: Vec::new(),
             environment: BTreeMap::new(),
             capture: PathBuf::from("/c"),
@@ -196,6 +231,43 @@ mod tests {
         // check, is not a claim.
         assert!(!Claim::of_direct(&record(1, "SUCCESSFUL", "Success", &ok)).is_claim());
         assert!(!Claim::of_direct(&record(1, "FAILED", "Failure", &ok)).is_claim());
+        let panic = json!([{"id":1,"status":"Failure","category":"assertion"}]);
+        assert_eq!(
+            Claim::of_direct(&record(
+                0,
+                "SUCCESSFUL (encountered one or more panics as expected)",
+                "Success",
+                &panic
+            )),
+            Claim::BoundedSuccess
+        );
+        assert_eq!(
+            Claim::of_direct(&record(
+                1,
+                "FAILED (encountered no panics, but at least one was expected)",
+                "Failure",
+                &ok
+            )),
+            Claim::ExpectedPanicMissing
+        );
+        let mixed = json!([{"id":1,"status":"Failure","category":"assertion"},
+            {"id":2,"status":"Failure","category":"unwind"}]);
+        assert_eq!(
+            Claim::of_direct(&record(1, "FAILED", "Failure", &mixed)),
+            Claim::Counterexample
+        );
+        // A plain success verdict with failed checks, or a should_panic
+        // success whose failures are not panics, is not a claim.
+        assert!(!Claim::of_direct(&record(0, "SUCCESSFUL", "Success", &panic)).is_claim());
+        assert!(
+            !Claim::of_direct(&record(
+                0,
+                "SUCCESSFUL (encountered one or more panics as expected)",
+                "Success",
+                &unwind
+            ))
+            .is_claim()
+        );
         let mut killed = record(0, "SUCCESSFUL", "Success", &ok);
         killed.signal = Some(9);
         assert_eq!(Claim::of_direct(&killed), Claim::NoClaim(NoClaim::Crash));

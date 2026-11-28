@@ -1,0 +1,1012 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "timestamp": "2026-11-28T15:05:22.05541722Z",
+    "kani_version": "0.68.0",
+    "target": "x86_64-unknown-linux-gnu",
+    "build_mode": "release"
+  },
+  "project": {
+    "crate_name": [
+      "kani_run_modes"
+    ],
+    "workspace_root": "/fixture/run-modes",
+    "output_dir": "/fixture/target/kani/x86_64-unknown-linux-gnu/debug/build/kani-run-modes/807ac4e35f157648/out"
+  },
+  "tools": {
+    "kani": "0.68.0",
+    "rustc": "rustc 1.100.0-nightly (8925ea358 2026-08-20)",
+    "cbmc": "6.11.0 (cbmc-6.11.0)",
+    "goto_cc": "gcc (goto-cc 6.11.0 (cbmc-6.11.0)) 13.3.0",
+    "goto_instrument": "6.11.0 (cbmc-6.11.0)",
+    "solvers": [
+      {
+        "name": "cadical",
+        "version": null
+      }
+    ]
+  },
+  "harness_metadata": [
+    {
+      "pretty_name": "harnesses::gcd_assumed",
+      "mangled_name": "_RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses11gcd_assumed",
+      "crate_name": "kani_run_modes",
+      "source": {
+        "file": "src/lib.rs",
+        "start_line": 113,
+        "end_line": 116
+      },
+      "goto_file": "/fixture/target/kani/x86_64-unknown-linux-gnu/debug/build/kani-run-modes/807ac4e35f157648/out/kani_run_modes-807ac4e35f157648__RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses11gcd_assumed.symtab.out",
+      "attributes": {
+        "kind": "Proof",
+        "should_panic": false
+      },
+      "contract": {
+        "contracted_function_name": null,
+        "recursion_tracker": null
+      },
+      "has_loop_contracts": false,
+      "is_automatically_generated": false,
+      "is_bounded": false,
+      "is_ctor_based": false
+    }
+  ],
+  "error_details": [
+    {
+      "harness_id": "harnesses::gcd_assumed",
+      "has_errors": false
+    }
+  ],
+  "property_details": [
+    {
+      "harness_id": "harnesses::gcd_assumed",
+      "property_details": {
+        "total_properties": 74,
+        "passed": 73,
+        "failed": 0,
+        "unreachable": 1,
+        "undetermined": 0,
+        "solver_error": 0,
+        "satisfied": 0,
+        "unsatisfiable": 0,
+        "covered": 0,
+        "uncovered": 0
+      }
+    }
+  ],
+  "cbmc": [
+    {
+      "harness_id": "harnesses::gcd_assumed",
+      "cbmc_metadata": {
+        "version": "6.11.0",
+        "os_info": "x86_64 linux unix"
+      },
+      "configuration": {
+        "object_bits": 16,
+        "solver": "cadical"
+      },
+      "cbmc_stats": {
+        "runtime_symex_s": 0.0156151,
+        "size_program_expression": 482,
+        "slicing_removed_assignments": 283,
+        "vccs_generated": 94,
+        "vccs_remaining": 3,
+        "runtime_postprocess_equation_s": 0.000134177,
+        "runtime_convert_ssa_s": 0.00124246,
+        "runtime_post_process_s": 9.141e-6,
+        "runtime_solver_s": 0.000131805,
+        "runtime_decision_procedure_s": 0.000158597
+      }
+    }
+  ],
+  "verification_results": {
+    "summary": {
+      "total_harnesses": 1,
+      "executed": 1,
+      "status": "completed",
+      "successful": 1,
+      "failed": 0,
+      "duration_ms": 48
+    },
+    "results": [
+      {
+        "harness_id": "harnesses::gcd_assumed",
+        "status": "Success",
+        "duration_ms": 48,
+        "checks": [
+          {
+            "id": 1,
+            "function": "gcd::{closure#0}",
+            "status": "Success",
+            "description": "unreachable code",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "14",
+              "column": "18"
+            },
+            "category": "unreachable"
+          },
+          {
+            "id": 2,
+            "function": "gcd::{closure#1}",
+            "status": "Success",
+            "description": "a > 0 && b > 0",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "14",
+              "column": "18"
+            },
+            "category": "assertion"
+          },
+          {
+            "id": 3,
+            "function": "gcd::{closure#3}",
+            "status": "Success",
+            "description": "unreachable code",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "14",
+              "column": "18"
+            },
+            "category": "unreachable"
+          },
+          {
+            "id": 4,
+            "function": "gcd::{closure#2}",
+            "status": "Success",
+            "description": "unreachable code",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "14",
+              "column": "18"
+            },
+            "category": "unreachable"
+          },
+          {
+            "id": 5,
+            "function": "harnesses::gcd_assumed",
+            "status": "Success",
+            "description": "assertion failed: g > 0 && g <= 12",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "115",
+              "column": "9"
+            },
+            "category": "assertion"
+          },
+          {
+            "id": 6,
+            "function": "gcd",
+            "status": "Unreachable",
+            "description": "attempt to calculate the remainder with a divisor of zero",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "20",
+              "column": "13"
+            },
+            "category": "assertion"
+          },
+          {
+            "id": 7,
+            "function": "gcd",
+            "status": "Success",
+            "description": "attempt to calculate the remainder with a divisor of zero",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "20",
+              "column": "9"
+            },
+            "category": "arithmetic_overflow"
+          },
+          {
+            "id": 8,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "46"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 9,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "46"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 10,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "46"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 11,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "46"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 12,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "46"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 13,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "46"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 14,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "61"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 15,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "61"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 16,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "61"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 17,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "61"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 18,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "61"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 19,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "61"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 20,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "72"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 21,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "72"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 22,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "72"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 23,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "72"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 24,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "72"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 25,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "72"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 26,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "72"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 27,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "72"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 28,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "72"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 29,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "72"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 30,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "72"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 31,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "72"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 32,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "77"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 33,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "77"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 34,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "77"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 35,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "77"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 36,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "77"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 37,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "77"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 38,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "88"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 39,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "88"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 40,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "88"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 41,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "88"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 42,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "88"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 43,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "88"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 44,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "88"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 45,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "88"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 46,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "88"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 47,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "88"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 48,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "88"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 49,
+            "function": "gcd::{closure#1}::{closure#0}",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "15",
+              "column": "88"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 50,
+            "function": "gcd",
+            "status": "Success",
+            "description": "division by zero",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "20",
+              "column": "9"
+            },
+            "category": "division-by-zero"
+          },
+          {
+            "id": 51,
+            "function": "kani::internal::enter_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "710",
+              "column": "45"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 52,
+            "function": "kani::internal::enter_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "710",
+              "column": "45"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 53,
+            "function": "kani::internal::enter_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "710",
+              "column": "45"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 54,
+            "function": "kani::internal::enter_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "710",
+              "column": "45"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 55,
+            "function": "kani::internal::enter_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "710",
+              "column": "45"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 56,
+            "function": "kani::internal::enter_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "710",
+              "column": "45"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 57,
+            "function": "kani::internal::enter_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "710",
+              "column": "21"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 58,
+            "function": "kani::internal::enter_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "710",
+              "column": "21"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 59,
+            "function": "kani::internal::enter_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "710",
+              "column": "21"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 60,
+            "function": "kani::internal::enter_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "710",
+              "column": "21"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 61,
+            "function": "kani::internal::enter_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "710",
+              "column": "21"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 62,
+            "function": "kani::internal::enter_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "710",
+              "column": "21"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 63,
+            "function": "kani::internal::exit_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "723",
+              "column": "45"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 64,
+            "function": "kani::internal::exit_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "723",
+              "column": "45"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 65,
+            "function": "kani::internal::exit_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "723",
+              "column": "45"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 66,
+            "function": "kani::internal::exit_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "723",
+              "column": "45"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 67,
+            "function": "kani::internal::exit_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "723",
+              "column": "45"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 68,
+            "function": "kani::internal::exit_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "723",
+              "column": "45"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 69,
+            "function": "kani::internal::exit_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "723",
+              "column": "21"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 70,
+            "function": "kani::internal::exit_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "723",
+              "column": "21"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 71,
+            "function": "kani::internal::exit_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "723",
+              "column": "21"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 72,
+            "function": "kani::internal::exit_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "723",
+              "column": "21"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 73,
+            "function": "kani::internal::exit_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "723",
+              "column": "21"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 74,
+            "function": "kani::internal::exit_contract_clause",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "library/kani_core/src/lib.rs",
+              "line": "723",
+              "column": "21"
+            },
+            "category": "pointer_dereference"
+          }
+        ]
+      }
+    ]
+  },
+  "coverage": {
+    "enabled": false
+  }
+}

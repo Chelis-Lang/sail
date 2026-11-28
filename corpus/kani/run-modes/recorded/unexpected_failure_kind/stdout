@@ -1,0 +1,81 @@
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+warning: function `fixed_clock` is never used
+  --> src/lib.rs:43:8
+   |
+43 |     fn fixed_clock() -> u64 {
+   |        ^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: use of an unstable feature
+  --> src/lib.rs:10:27
+   |
+10 | #![cfg_attr(kani, feature(stmt_expr_attributes))]
+   |                           ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `--force-warn unstable-features`
+
+warning: use of an unstable feature
+  --> src/lib.rs:11:27
+   |
+11 | #![cfg_attr(kani, feature(proc_macro_hygiene))]
+   |                           ^^^^^^^^^^^^^^^^^^
+
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+
+Checking harness harnesses::unexpected_failure_kind...
+CBMC 6.11.0 (cbmc-6.11.0)
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit x86_64 linux
+Reading GOTO program from file /fixture/target/kani/x86_64-unknown-linux-gnu/debug/build/kani-run-modes/e7dd8a45488fbd0e/out/kani_run_modes-e7dd8a45488fbd0e__RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses23unexpected_failure_kind.out
+Generating GOTO Program
+Adding CPROVER library (x86_64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Running with 16 object bits, 48 offset bits (user-specified)
+Starting Bounded Model Checking
+Runtime Symex: 0.00157457s
+size of program expression: 104 steps
+slicing removed 54 assignments
+Generated 2 VCC(s), 2 remaining after simplification
+Runtime Postprocess Equation: 2.5351e-05s
+Passing problem to propositional reduction
+converting SSA
+Runtime Convert SSA: 0.000158493s
+Running propositional reduction
+Post-processing
+Runtime Post-process: 5.64e-06s
+Solving with CaDiCaL 3.0.0
+16 variables, 22 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 4.2711e-05s
+Runtime decision procedure: 0.000236308s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+17 variables, 23 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 1.5805e-05s
+Runtime decision procedure: 2.867e-05s
+
+RESULTS:
+Check 1: harnesses::unexpected_failure_kind.safety_check.1
+	 - Status: FAILURE
+	 - Description: "null pointer dereference occurred"
+	 - Location: src/lib.rs:165:26 in function harnesses::unexpected_failure_kind
+
+
+SUMMARY:
+ ** 1 of 1 failed
+Failed Checks: null pointer dereference occurred
+ File: "src/lib.rs", line 165, in harnesses::unexpected_failure_kind
+
+VERIFICATION:- FAILED (encountered failures other than panics, which were unexpected)
+Verification Time: 0.017977878s
+
+Manual Harness Summary:
+Verification failed for - harnesses::unexpected_failure_kind
+Complete - 0 successfully verified harnesses, 1 failures, 1 total.

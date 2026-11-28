@@ -1,0 +1,89 @@
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+warning: function `fixed_clock` is never used
+  --> src/lib.rs:43:8
+   |
+43 |     fn fixed_clock() -> u64 {
+   |        ^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: use of an unstable feature
+  --> src/lib.rs:10:27
+   |
+10 | #![cfg_attr(kani, feature(stmt_expr_attributes))]
+   |                           ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `--force-warn unstable-features`
+
+warning: use of an unstable feature
+  --> src/lib.rs:11:27
+   |
+11 | #![cfg_attr(kani, feature(proc_macro_hygiene))]
+   |                           ^^^^^^^^^^^^^^^^^^
+
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+
+Checking harness harnesses::unwind_attribute_too_small...
+CBMC 6.11.0 (cbmc-6.11.0)
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit x86_64 linux
+Reading GOTO program from file /fixture/target/kani/x86_64-unknown-linux-gnu/debug/build/kani-run-modes/fdb44f0db6bf50ab/out/kani_run_modes-fdb44f0db6bf50ab__RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses26unwind_attribute_too_small.out
+Generating GOTO Program
+Adding CPROVER library (x86_64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Running with 16 object bits, 48 offset bits (user-specified)
+Starting Bounded Model Checking
+Unwinding loop _RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses26unwind_attribute_too_small.0 iteration 1 file src/lib.rs line 216 column 9 function harnesses::unwind_attribute_too_small thread 0
+Not unwinding loop _RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses26unwind_attribute_too_small.0 iteration 2 file src/lib.rs line 216 column 9 function harnesses::unwind_attribute_too_small thread 0
+Runtime Symex: 0.0015194s
+size of program expression: 107 steps
+slicing removed 68 assignments
+Generated 5 VCC(s), 3 remaining after simplification
+Runtime Postprocess Equation: 1.654e-05s
+Passing problem to propositional reduction
+converting SSA
+Runtime Convert SSA: 4.62e-05s
+Running propositional reduction
+Post-processing
+Runtime Post-process: 8.99e-06s
+Solving with CaDiCaL 3.0.0
+1 variables, 0 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 4.7874e-05s
+Runtime decision procedure: 0.000127528s
+
+RESULTS:
+Check 1: harnesses::unwind_attribute_too_small.assertion.1
+	 - Status: UNDETERMINED
+	 - Description: "attempt to add with overflow"
+	 - Location: src/lib.rs:217:13 in function harnesses::unwind_attribute_too_small
+
+Check 2: harnesses::unwind_attribute_too_small.assertion.2
+	 - Status: UNDETERMINED
+	 - Description: "assertion failed: i == 5"
+	 - Location: src/lib.rs:219:9 in function harnesses::unwind_attribute_too_small
+
+Check 3: harnesses::unwind_attribute_too_small.unwind.0
+	 - Status: FAILURE
+	 - Description: "unwinding assertion loop 0"
+	 - Location: src/lib.rs:216:9 in function harnesses::unwind_attribute_too_small
+
+
+SUMMARY:
+ ** 1 of 3 failed (2 undetermined)
+Failed Checks: unwinding assertion loop 0
+ File: "src/lib.rs", line 216, in harnesses::unwind_attribute_too_small
+
+VERIFICATION:- FAILED
+[Kani] info: Verification output shows one or more unwinding failures.
+[Kani] tip: Consider increasing the unwinding value or disabling `--unwinding-assertions`.
+Verification Time: 0.01551013s
+
+Manual Harness Summary:
+Verification failed for - harnesses::unwind_attribute_too_small
+Complete - 0 successfully verified harnesses, 1 failures, 1 total.

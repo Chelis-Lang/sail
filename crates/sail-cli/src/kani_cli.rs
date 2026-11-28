@@ -2,8 +2,11 @@
 //!
 //! One exact `--harness` keeps the original single-harness run and result
 //! document. Several `--harness` options, none, or `--jobs` run one original
-//! driver over the whole selection with `-j` (ADR 0186). Every CBMC process
-//! runs under the integrity supervisor installed beside `sail` (ADR 0182).
+//! driver over the whole selection with `-j` (ADR 0186). Cargo selection,
+//! admitted `-Z` features, `--solver` and `--harness-timeout` pass through to
+//! the driver in order, as `cargo kani` takes them (ADR 0184). Every CBMC
+//! process runs under the integrity supervisor installed beside `sail`
+//! (ADR 0182).
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -18,6 +21,7 @@ struct Options {
     harnesses: Vec<String>,
     unwind: Option<u32>,
     jobs: Option<u32>,
+    arguments: Vec<sail_kani::arguments::Argument>,
     timeout_ms: u64,
     memory_max: Option<u64>,
     harness_memory_max: Option<u64>,
@@ -31,11 +35,75 @@ impl Options {
     }
 }
 
+/// Parse one pass-through option (ADR 0184) into `arguments`; `false` when
+/// `flag` is not one.
+fn pass_through<'a>(
+    flag: &str,
+    tokens: &mut impl Iterator<Item = &'a String>,
+    arguments: &mut Vec<sail_kani::arguments::Argument>,
+) -> Result<bool, String> {
+    use sail_kani::arguments::Argument;
+    let takes_value = Argument::takes_value(flag);
+    if !takes_value
+        && !matches!(
+            flag,
+            "--all-features" | "--no-default-features" | "--workspace"
+        )
+    {
+        return Ok(false);
+    }
+    let value = if takes_value {
+        Some(
+            tokens
+                .next()
+                .ok_or_else(|| format!("missing value for `{flag}`"))?
+                .as_str(),
+        )
+    } else {
+        None
+    };
+    let argument = Argument::parse(flag, value).map_err(|error| error.to_string())?;
+    let repeatable = matches!(
+        argument,
+        Argument::Unstable(_) | Argument::Package(_) | Argument::Features(_)
+    );
+    if !repeatable
+        && arguments
+            .iter()
+            .any(|seen| std::mem::discriminant(seen) == std::mem::discriminant(&argument))
+    {
+        return Err(format!("duplicate Kani option `{flag}`"));
+    }
+    arguments.push(argument);
+    Ok(true)
+}
+
+/// Add one exact `--harness` name to the selection.
+fn push_harness(harnesses: &mut Vec<String>, value: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.starts_with('-')
+        || value.chars().any(char::is_control)
+        || value.len() > 4096
+    {
+        return Err("use the exact hand-written harness name reported by Kani".into());
+    }
+    if harnesses.iter().any(|seen| seen == value) {
+        return Err(format!("duplicate harness `{value}`"));
+    }
+    harnesses.push(value.to_owned());
+    Ok(())
+}
+
 fn parse(args: &[String]) -> Result<Options, String> {
+    use sail_kani::arguments::Argument;
     let mut values = std::collections::BTreeMap::new();
     let mut harnesses = Vec::new();
+    let mut arguments: Vec<Argument> = Vec::new();
     let mut tokens = args.iter();
     while let Some(flag) = tokens.next() {
+        if pass_through(flag, &mut tokens, &mut arguments)? {
+            continue;
+        }
         if !matches!(
             flag.as_str(),
             "--backend"
@@ -56,17 +124,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             .filter(|value| !value.starts_with("--"))
             .ok_or_else(|| format!("missing value for `{flag}`"))?;
         if flag == "--harness" {
-            if value.is_empty()
-                || value.starts_with('-')
-                || value.chars().any(char::is_control)
-                || value.len() > 4096
-            {
-                return Err("use the exact hand-written harness name reported by Kani".into());
-            }
-            if harnesses.contains(value) {
-                return Err(format!("duplicate harness `{value}`"));
-            }
-            harnesses.push(value.clone());
+            push_harness(&mut harnesses, value)?;
             continue;
         }
         if values.insert(flag.as_str(), value.as_str()).is_some() {
@@ -125,6 +183,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         harnesses,
         unwind,
         jobs,
+        arguments,
         timeout_ms,
         memory_max,
         harness_memory_max,
@@ -152,6 +211,10 @@ pub(crate) fn verify(args: &[String], out: &mut dyn Write, err: &mut dyn Write) 
     let result = parse(args).and_then(|options| execute(&options, out));
     match result {
         Ok(code) => ExitCode::from(code),
+        Err(error) if error.starts_with("error[") => {
+            let _ = writeln!(err, "{error}");
+            ExitCode::from(2)
+        }
         Err(error) => {
             let _ = writeln!(err, "error[SAIL6306]: experimental Kani check: {error}");
             ExitCode::from(2)
@@ -165,6 +228,7 @@ fn outcome_name(outcome: sail_kani::Outcome) -> &'static str {
         sail_kani::Outcome::BoundedSuccess => "bounded_success",
         sail_kani::Outcome::Counterexample => "counterexample",
         sail_kani::Outcome::BoundInsufficient => "bound_insufficient",
+        sail_kani::Outcome::ExpectedPanicMissing => "expected_panic_missing",
     }
 }
 
@@ -250,6 +314,7 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
         harnesses: &options.harnesses,
         unwind: options.unwind,
         jobs,
+        arguments: &options.arguments,
         process_limit: limit,
         supervisor: sail_kani::execution::Supervisor {
             binary: &supervisor,
@@ -268,26 +333,7 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
             &cancel,
         )
         .map_err(|error| error.to_string())?;
-        let success = capture.observation.outcome() == sail_kani::Outcome::BoundedSuccess;
-        if options.json {
-            let result = serde_json::json!({
-                "kind": "sail-kani-bounded-result", "version": 1, "backend": "kani",
-                "experimental": true, "harness": options.harnesses[0], "unwind": options.unwind,
-                "observation": capture.observation, "capture": capture.directory,
-                "supervision": capture.supervision, "memory_supervision": capture.cgroup,
-                "input_closure_authenticated": false, "proof_authority": false,
-                "currentness_authority": false, "cache_reused": false,
-            });
-            serde_json::to_writer(&mut *out, &result).map_err(|error| error.to_string())?;
-            writeln!(out).map_err(|error| error.to_string())?;
-        } else {
-            let unwind = options.unwind.map_or_else(
-                || "bounds as declared".to_owned(),
-                |unwind| format!("unwind {unwind}"),
-            );
-            writeln!(out, "experimental kani: {} for {} ({unwind})\n{}Original captures: {}\nNo reusable proof or source-currentness authority.", outcome_name(capture.observation.outcome()), options.harnesses[0], memory_note(capture.cgroup.as_ref()), capture.directory.display()).map_err(|error| error.to_string())?;
-        }
-        return Ok(u8::from(!success));
+        return single(options, &capture, out);
     }
     let batch = sail_kani::execution::run_batch(
         &stage,
@@ -326,6 +372,7 @@ fn report(
         ("bounded_success", 0_usize),
         ("counterexample", 0),
         ("bound_insufficient", 0),
+        ("expected_panic_missing", 0),
         ("refused", 0),
     ]);
     let mut harnesses = Vec::new();
@@ -345,6 +392,12 @@ fn report(
             "native_exit_status": harness.native_exit_status,
             "duration_ms": harness.duration_ms,
             "attributes": checked.attributes,
+            "solver": checked.admitted().and_then(|observation| {
+                checked
+                    .attributes
+                    .as_ref()
+                    .map(|attributes| solver(&options.arguments, attributes, observation.mode()))
+            }),
             "observation": checked.admitted(),
             "refusal": checked.refusal(),
             "supervision": checked.supervision,
@@ -365,6 +418,7 @@ fn report(
         let result = serde_json::json!({
             "kind": "sail-kani-bounded-batch", "version": 1, "backend": "kani",
             "experimental": true, "selection": selection, "unwind": options.unwind,
+            "arguments": options.arguments,
             "jobs": options.jobs.map_or_else(|| serde_json::json!("default"), |jobs| serde_json::json!(jobs)),
             "counts": counts, "harnesses": harnesses,
             "capture": batch.directory, "target": target,
@@ -398,17 +452,83 @@ fn report(
         write!(out, "{}", memory_note(batch.cgroup.as_ref())).map_err(|error| error.to_string())?;
         writeln!(
             out,
-            "{} harnesses: {} bounded_success, {} counterexample, {} bound_insufficient, {} without an admitted result\nOriginal captures: {}\nNo reusable proof or source-currentness authority.",
+            "{} harnesses: {} bounded_success, {} counterexample, {} bound_insufficient, {} expected_panic_missing, {} without an admitted result\nOriginal captures: {}\nNo reusable proof or source-currentness authority.",
             batch.harnesses.len(),
             counts["bounded_success"],
             counts["counterexample"],
             counts["bound_insufficient"],
+            counts["expected_panic_missing"],
             counts["refused"],
             batch.directory.display()
         )
         .map_err(|error| error.to_string())?;
     }
     Ok(code)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn single(
+    options: &Options,
+    capture: &sail_kani::execution::Captured,
+    out: &mut dyn Write,
+) -> Result<u8, String> {
+    let success = capture.observation.outcome() == sail_kani::Outcome::BoundedSuccess;
+    let evidence = capture
+        .observation
+        .qualified_evidence(Some(&capture.attributes), options.unwind)
+        .and_then(|evidence| {
+            sail_kani::supervise::verdict::supervised(evidence, &capture.supervision)
+        })
+        .map_err(|error| error.to_string())?;
+    if options.json {
+        let result = serde_json::json!({
+            "kind": "sail-kani-bounded-result", "version": 1, "backend": "kani",
+            "experimental": true, "harness": options.harnesses[0], "unwind": options.unwind,
+            "arguments": options.arguments,
+            "observation": capture.observation, "attributes": capture.attributes,
+            "solver": solver(&options.arguments, &capture.attributes, capture.observation.mode()),
+            "evidence": evidence, "capture": capture.directory,
+            "supervision": capture.supervision, "memory_supervision": capture.cgroup,
+            "input_closure_authenticated": false, "proof_authority": false,
+            "currentness_authority": false, "cache_reused": false,
+        });
+        serde_json::to_writer(&mut *out, &result).map_err(|error| error.to_string())?;
+        writeln!(out).map_err(|error| error.to_string())?;
+    } else {
+        let unwind = options.unwind.map_or_else(
+            || "bounds as declared".to_owned(),
+            |unwind| format!("unwind {unwind}"),
+        );
+        writeln!(out, "experimental kani: {} for {} ({unwind})\n{}Original captures: {}\nNo reusable proof or source-currentness authority.", outcome_name(capture.observation.outcome()), options.harnesses[0], memory_note(capture.cgroup.as_ref()), capture.directory.display()).map_err(|error| error.to_string())?;
+    }
+    Ok(u8::from(!success))
+}
+
+/// The solver CBMC ran and what chose it, by Kani's precedence: `--solver`
+/// over `#[kani::solver]` over the default, `CaDiCaL`. Kissat is the bundle's
+/// external `bin/kissat`; `CaDiCaL` and `MiniSat` are built into CBMC.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn solver(
+    arguments: &[sail_kani::arguments::Argument],
+    attributes: &sail_kani::Attributes,
+    mode: &sail_kani::Mode,
+) -> serde_json::Value {
+    let argued = arguments
+        .iter()
+        .any(|argument| matches!(argument, sail_kani::arguments::Argument::Solver(_)));
+    let source = if argued {
+        "argument"
+    } else if attributes.solver.is_some() {
+        "annotation"
+    } else {
+        "tool_default"
+    };
+    let binary = (mode.solver == "kissat").then_some("bin/kissat");
+    serde_json::json!({
+        "name": mode.solver, "version": mode.solver_version, "source": source,
+        "binary": binary,
+        "binary_sha256": binary.and_then(sail_kani::tools::bundle_file_sha256),
+    })
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
@@ -493,6 +613,59 @@ mod tests {
             (capped.memory_max, capped.harness_memory_max),
             (Some(32 << 30), Some(1536 << 20))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn cargo_selection_and_kani_options_pass_through_in_order() -> Result<(), String> {
+        let options = parse(&args(
+            "--backend kani --cargo-home p -Z stubbing --all-features -p vmm --features a,b \
+             --workspace --solver kissat --harness-timeout 40m -Z function-contracts \
+             --no-default-features --package utils",
+        ))?;
+        let rendered: Vec<String> = options
+            .arguments
+            .iter()
+            .flat_map(sail_kani::arguments::Argument::render)
+            .collect();
+        assert_eq!(
+            rendered,
+            [
+                "-Z",
+                "stubbing",
+                "--all-features",
+                "--package",
+                "vmm",
+                "--features",
+                "a,b",
+                "--workspace",
+                "--solver",
+                "kissat",
+                "--harness-timeout",
+                "40m",
+                "-Z",
+                "function-contracts",
+                "--no-default-features",
+                "--package",
+                "utils"
+            ]
+        );
+        for text in [
+            "-Z autoharness",
+            "-Z",
+            "--solver z3",
+            "--solver kissat --solver cadical",
+            "--workspace --workspace",
+            "--all-features --all-features",
+            "--harness-timeout 1s --harness-timeout 2s",
+            "--cbmc-args --unwind",
+            "--output-format old",
+        ] {
+            let parsed = parse(&args(&format!("--backend kani --cargo-home p {text}")));
+            assert!(parsed.is_err(), "{text}");
+        }
+        let refused = parse(&args("--backend kani --cargo-home p -Z autoharness"));
+        assert!(refused.is_err_and(|error| error.starts_with("error[SAIL6330]")));
         Ok(())
     }
 }

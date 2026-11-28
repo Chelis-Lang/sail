@@ -262,6 +262,24 @@ fn detail(record: &KaniRunRecord) -> String {
     )
 }
 
+/// Entries of Sail's state directory `root` that `before` did not have, other
+/// than its attempts, the stage Sail makes in the control row with its
+/// manifest, and the kept-target directory (ADR 0186).
+fn new_entries(root: &Path, before: &BTreeSet<String>) -> Vec<String> {
+    let stage_name = super::stage_name();
+    let manifest_name = format!("{stage_name}.manifest.json");
+    entries(root)
+        .difference(before)
+        .filter(|e| {
+            !e.starts_with("attempt-")
+                && **e != stage_name
+                && **e != manifest_name
+                && *e != "targets"
+        })
+        .cloned()
+        .collect()
+}
+
 /// Whether `sudo systemd-run --scope` works here (not in a container).
 fn scopes_available() -> bool {
     Command::new("sudo")
@@ -357,11 +375,7 @@ pub fn run(setup: &Setup<'_>, small: &Harness, hog: &Harness) -> Result<Vec<Row>
                 (Some(d), s, (sail.kani_root.clone(), before))
             }
         };
-        let new_state_entries: Vec<String> = entries(&state_dir.0)
-            .difference(&state_dir.1)
-            .filter(|e| !e.starts_with("attempt-") && !e.starts_with("stage-") && *e != "targets")
-            .cloned()
-            .collect();
+        let new_state_entries = new_entries(&state_dir.0, &state_dir.1);
         let substituted = substituted(&sail);
         let passed =
             new_state_entries.is_empty() && passes(fault, direct.as_ref(), &sail, substituted);
@@ -458,6 +472,7 @@ fn capped_direct(
         project: harness.project.clone(),
         harness: harness.name.clone(),
         unwind: harness.unwind,
+        stage: setup.direct.stage.clone(),
         argv,
         environment,
         capture: capture.to_path_buf(),

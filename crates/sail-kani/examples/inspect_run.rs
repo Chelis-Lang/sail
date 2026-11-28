@@ -37,6 +37,7 @@ fn inspect() -> Result<(), Box<dyn std::error::Error>> {
         harnesses: &harnesses,
         unwind: Some(unwind.parse()?),
         jobs: None,
+        arguments: &[],
         process_limit: Duration::from_secs(seconds.parse()?),
         supervisor: sail_kani::execution::Supervisor {
             binary: Path::new(supervisor),

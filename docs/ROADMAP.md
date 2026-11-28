@@ -101,7 +101,7 @@ single-harness executor, CLI and bounded-evidence types are on `main`.
 | Spike wave S1–S7 | One record each with its pass or drop result | Passed ([ADR 0180](decisions/0180-kani-phase-scope.md#checkpoint-outcome-2026-11-28)); S8 and S10 informational, S9 in qualification |
 | Owner checkpoint | Headline, fork and co-shipping pillars decided | Passed 2026-11-28 |
 | A: fork in `Chelis-Lang/kani`, batch executor, corpus and conformance, fleet tooling | Stock-versus-fork per-check equality; batch within 5% of `cargo kani -j8` warm; fast tier Same over three rounds | Building |
-| B: run modes, integrity supervision | Every s2n-quic-core and Firecracker harness admitted and conformant; injected OOM, timeout and truncation never yield success | Not started |
+| B: run modes, integrity supervision | Every s2n-quic-core and Firecracker harness admitted and conformant; injected OOM, timeout and truncation never yield success | Run modes passed, 40 of 40 and 41 of 41 ([ADR 0184](decisions/0184-kani-run-modes.md), [record](validation/kani-run-modes.md)); integrity supervision open |
 | C: CBMC-boundary shim and store, closure receipts | S4's projection reproduced by product code with zero conformance differences; warm unchanged run ≤1 s | Not started |
 | D: signed CI tier, solver identity, surfaces | Unchanged-PR rerun ≥20× on a fresh runner; tampered entry refused; per-check equality with the default solver | Not started |
 | E: qualification | Performance matrix against `cargo kani -j N` warm, standard corpus, macOS (S9) | Not started |

@@ -1,7 +1,7 @@
 # 0187: Sail runs a Kani fork with deterministic GOTO output
 
 - **Status:** accepted (owner approved the fork and its public home on 2026-11-28; the lead records its scope under the 2026-11-12 delegation)
-- **Date:** 2026-11-28
+- **Date:** 2026-11-28 (amended 2026-11-28 for release 2)
 - **Applies:** [ADR 0039](0039-private-verus-fork.md)'s fork rules to Kani, as [ADR 0180](0180-kani-phase-scope.md) decision 4 permits
 - **Extends:** [ADR 0137](0137-pinned-kani-release-bundle.md)
 
@@ -67,8 +67,9 @@ archive and every file, and `sail engine install --backend kani` and
 Verus is for the Verus fork (ADR 0043). The rust toolchain pin is shared.
 
 **Re-basing.** When Sail moves to a new Kani release: fetch tag
-`kani-<new>` into the fork, branch `sail/<new>` from it, cherry-pick the
-determinism commit and the workflow commit, then rerun S3's rule (ten
+`kani-<new>` into the fork, branch `sail/<new>` from it, cherry-pick every
+fork commit on `sail/<old>` in order (see the amendment below for 0.68.0's
+list), then rerun S3's rule (ten
 rebuilds of the arrayvec pilot and s2n-quic-core from one checkout path, at
 least 99% of harnesses byte-identical at the CBMC input) and stock-versus-fork
 per-check equality on the fast corpus. Dispatch the workflow with
@@ -102,3 +103,69 @@ fork shrinks to the rest.
   not part of this decision and would need its own ADR.
 - macOS bundles are not built yet; the Mac spike (S9) decides whether they
   are needed.
+
+## Amendment: release 2 (2026-11-28)
+
+Sail now runs `sail-kani-0.68.0-2`, built by `sail-bundle.yml` from
+`sail/0.68.0` at `65ade112`. Above release 1's two commits the branch has
+three more, each its own reviewed commit:
+
+1. `b358df58` collects the expressions lifted out of `old()` in a `BTreeMap`
+   instead of a `HashMap` in `kani_macros`' contract code
+   (`sysroot/contracts/shared.rs`). This is the sixth determinism cause, found
+   by S8 on verify-rust-std: the `let` statements that snapshot `old()`
+   values came out in hash order, which changes every time the macro runs. It
+   chooses one order stock can already produce and changes no check.
+2. `ff175806` adds a hidden driver option, `--harness-order FILE`, which needs
+   `-Z unstable-options`. It lists fully qualified harness names, one per
+   line. Listed harnesses start first in that order, through a queue that
+   gives each idle worker the next one. Unlisted harnesses follow in Kani's
+   order. Unknown names are ignored, so the option never changes which
+   harnesses run, and results are still reported in Kani's order. Without the
+   option the runner's code path is stock's. Kani 0.68.0 sorts harnesses by
+   source location and splits that list between workers up front, so before
+   this no caller could schedule the longest harnesses first (ADR 0186).
+3. `65ade112` updates the fork note in the README.
+
+**Sail's use of the option.** Each batch on a kept target records every
+harness's `duration_ms` in `sail-durations.json` beside the target. A
+parallel batch passes the harnesses with a prior time, longest first with ties
+by name, in a `harness-order` file in its capture directory. A first run, a
+sequential run and a single-harness run pass nothing. The record is a
+scheduling hint only: an unreadable record means Kani's own order, and a
+failed write leaves the batch's results unchanged.
+
+**Paths in the GOTO program: studied, nothing built.** A3 found two Kissat
+harnesses in `s2n-quic-core` whose solve time differed by about 20% between
+Sail's and the direct arm's target and bundle paths. The study
+([fork record](../validation/kani-fork.md#paths-in-the-cbmc-input)) found:
+
+- With the bundle installed at two different paths and the target in two
+  different places, the CBMC input of every harness differs only in the
+  directory and file name of the bundle's `kani_lib.c`, which `goto-cc`
+  records in its source locations. The target path is not in the bytes at
+  all; it reaches only CBMC's argument list. Toolchain sources carry the
+  bundle build machine's paths, which are the same for every install.
+- The SAT formula is identical. For both Kissat harnesses, every formula CBMC
+  handed to Kissat in each arm had the same sha256, and so did the DIMACS
+  output. Run side by side, the two arms took the same time to within 0.3%.
+- Stock shows the `kani_lib.c` path in the location and trace of checks in
+  Kani's C library, such as `__rust_dealloc`. That field already varies with
+  where stock is installed.
+
+A path map would therefore change nothing CBMC or Kissat computes, so it
+cannot recover the A3 gap. `goto-cc` also has no way to record a virtual
+working directory: the only ways to fix those strings are to rewrite them in
+the GOTO binary or to precompile the C library into the bundle. Neither is
+worth it for zero solver effect. Fixed-path rules for cross-machine keys stay
+with the signed CI tier (D1), where an installed bundle's path is the only
+install-dependent input.
+
+**Release 2's bundle** has the same 120 file names, modes and empty directory
+as release 1. Besides `kani-driver` and `kissat`, it differs from release 1 in
+the macro crate's source and its three `libkani_macros.so` builds, and in the
+six Kani library archives rebuilt against them (`libkani.rlib`,
+`libkani_core`, `libstd.rlib` in `lib/`, `no_core/` and `playback/`).
+`kani-compiler`, CBMC, `goto-cc`, `goto-instrument` and every Rust library
+are byte-identical to release 1.
+

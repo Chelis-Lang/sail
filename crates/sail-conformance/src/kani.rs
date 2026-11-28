@@ -1,12 +1,13 @@
 //! Kani conformance: Sail's Kani backend against direct stock Kani (ADR 0181,
 //! ADR 0183).
 //!
-//! The oracle is the original Kani driver at the same pin, run without Sail,
-//! with the same argv, environment and project bytes, at least twice per
-//! harness. [`compare()`] checks one pair of [`record::KaniRunRecord`]s field by
-//! field: exit status, every property record (property id, class,
-//! description, location, status), counts, the failed-check list, the backend
-//! configuration, the rest of the export, and every stdout and stderr line.
+//! The oracle is stock Kani at the same pin, run without Sail from its own
+//! stage (`stock`), with the same argv, environment and project bytes, at
+//! least twice per harness. [`compare()`] checks one pair of
+//! [`record::KaniRunRecord`]s field by field: exit status, every property
+//! record (property id, class, description, location, status), counts, the
+//! failed-check list, the backend configuration, the rest of the export, and
+//! every stdout and stderr line.
 //! A field may differ only if it is named in [`compare::VARIANCE`] and two
 //! direct runs of the same project were seen to differ on it.
 //!
@@ -28,9 +29,25 @@ mod strict_json;
 pub mod fault;
 #[cfg(target_os = "linux")]
 pub mod runner;
+#[cfg(target_os = "linux")]
+pub mod stock;
 
 pub use compare::{KaniComparison, KaniVerdict, classify, compare};
 pub use record::{Arm, Claim, KaniRunRecord, NoClaim};
+
+/// The directory under Sail's `kani/` cache where its CLI installs the pinned
+/// fork runtime (ADR 0187).
+#[must_use]
+pub fn runtime_name() -> String {
+    format!("{}-linux-x86_64", sail_kani::tools::RUNTIME_RELEASE)
+}
+
+/// The directory under Sail's `kani/` cache where its CLI stages that runtime;
+/// its sealed manifest is this name plus `.manifest.json`.
+#[must_use]
+pub fn stage_name() -> String {
+    format!("stage-{}", runtime_name())
+}
 
 use sha2::{Digest as _, Sha256};
 

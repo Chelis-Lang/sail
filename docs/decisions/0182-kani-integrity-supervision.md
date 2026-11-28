@@ -137,6 +137,16 @@ supervision is reported unavailable. Kani itself is not yet supported there.
 out. The fault arm uses it so that every injected fault reaches Sail with an
 authenticated stage.
 
+**Conformance.** The supervisor's seam is the only change to the driver's
+environment: the first `PATH` entry `<capture>/supervision/bin`,
+`SAIL_KANI_SUPERVISE` naming `<capture>/supervision` and `SAIL_KANI_REAL_BIN`
+naming the stage's `bin`. The Kani conformance comparator removes exactly
+those three entries from Sail's record and names the mapping `sail:integrity
+supervision`; any other value, a missing entry, or the same entries on a
+direct record stays a difference. Like ADR 0184's `sail:` mappings it is
+Sail-only, so it needs no direct-run witness. The stand-in forwards every
+byte, so stdout, stderr and the export are compared unchanged.
+
 **Divergence.** Supervision can only take a claim away. It is registered in
 [divergences](../divergences.md) as a downgrade-only difference from direct
 Kani.
@@ -156,4 +166,7 @@ Kani.
   installs it beside `sail`; release archives must ship it too, and until
   they do, an archive install refuses Kani runs with `SAIL6341`.
 - Admission order is longest-first only among processes the driver has
-  already started. A driver order hook (B0) would make it global.
+  already started. The fork's `--harness-order` hook (ADR 0187, release 2)
+  starts a parallel batch's harnesses longest first by the previous batch's
+  times, so the two compose: the driver starts long harnesses first and the
+  memory gate admits them.

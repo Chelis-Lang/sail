@@ -1,9 +1,9 @@
 //! The pinned Kani corpus, `corpus/kani-corpus.toml` (ADR 0183).
 //!
 //! Every project is pinned by full commit and names the package directory
-//! whose harnesses are checked. `ci_args` records the project's own CI
-//! arguments after `cargo kani`; the arms pass only what the Sail side under
-//! test can also express, and the report states which arguments were left out.
+//! whose harnesses are checked, or is an in-tree fixture named by `path`.
+//! `ci_args` records the project's own CI arguments after `cargo kani`; both
+//! arms pass them, Sail through its own pass-through options (ADR 0184).
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -72,10 +72,16 @@ pub struct Secondary {
 pub struct Project {
     /// Unique name, also the checkout directory name.
     pub name: String,
-    /// Git URL.
+    /// Git URL; empty for an in-tree project.
+    #[serde(default)]
     pub url: String,
-    /// Full 40-hex commit.
+    /// Full 40-hex commit; empty for an in-tree project.
+    #[serde(default)]
     pub commit: String,
+    /// Repository-relative directory of an in-tree fixture project, checked
+    /// at the repository's own revision instead of a pinned checkout.
+    #[serde(default)]
+    pub path: Option<String>,
     /// Package directory inside the checkout holding the harnesses (`.` for
     /// the root).
     pub package: String,
@@ -86,9 +92,11 @@ pub struct Project {
     /// The project's own CI arguments after `cargo kani`.
     #[serde(default)]
     pub ci_args: Vec<String>,
-    /// Unwind bound for harnesses without `#[kani::unwind]`, while the Sail
-    /// side requires an explicit `--unwind` (ADR 0156). Both arms get it.
-    pub default_unwind: u32,
+    /// `--unwind` both arms pass for harnesses without `#[kani::unwind]`.
+    /// Without it neither arm passes one, as the project's own CI does not;
+    /// a harness's own attribute then applies natively.
+    #[serde(default)]
+    pub default_unwind: Option<u32>,
     /// A repository-relative `Cargo.lock` copied into the package's
     /// workspace root when the project commits none.
     #[serde(default)]
@@ -130,11 +138,26 @@ impl Corpus {
         for project in &self.projects {
             let hex =
                 project.commit.len() == 40 && project.commit.bytes().all(|b| b.is_ascii_hexdigit());
-            if !hex {
-                return Err(Error::corpus(format!(
-                    "{}: commit must be a full 40-hex SHA",
-                    project.name
-                )));
+            match &project.path {
+                None if !hex || project.url.is_empty() => {
+                    return Err(Error::corpus(format!(
+                        "{}: commit must be a full 40-hex SHA with its url",
+                        project.name
+                    )));
+                }
+                Some(path)
+                    if !project.url.is_empty()
+                        || !project.commit.is_empty()
+                        || path.is_empty()
+                        || path.starts_with('/')
+                        || path.split('/').any(|part| part == "..") =>
+                {
+                    return Err(Error::corpus(format!(
+                        "{}: an in-tree path is repository-relative and has no url or commit",
+                        project.name
+                    )));
+                }
+                _ => {}
             }
             if !names.insert(project.name.as_str())
                 || project.name.is_empty()
@@ -148,7 +171,7 @@ impl Corpus {
                     project.name
                 )));
             }
-            if project.default_unwind == 0 {
+            if project.default_unwind == Some(0) {
                 return Err(Error::corpus(format!(
                     "{}: default_unwind must be positive",
                     project.name
@@ -204,6 +227,9 @@ impl Project {
     /// `SAIL6321` when git fails, the checkout is at another commit, or the
     /// lock file is missing or has another hash.
     pub fn fetch(&self, cache: &Path, repo_root: &Path) -> Result<PathBuf, Error> {
+        if let Some(path) = &self.path {
+            return Ok(repo_root.join(path).join(&self.package));
+        }
         let checkout = cache.join(&self.name);
         if !checkout.join(".git").is_dir() {
             std::fs::create_dir_all(&checkout).map_err(|e| Error::prepare(e.to_string()))?;
@@ -245,13 +271,6 @@ impl Project {
             }
         }
         Ok(package)
-    }
-
-    /// The arguments of `ci_args` the current Sail CLI cannot pass, which
-    /// both arms therefore omit.
-    #[must_use]
-    pub fn omitted_ci_args(&self) -> Vec<String> {
-        self.ci_args.clone()
     }
 }
 
@@ -311,7 +330,10 @@ mod tests {
         let corpus = Corpus::load(&path)?;
         let fast = corpus.select(Tier::Fast, &[])?;
         let names: Vec<_> = fast.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["arrayvec-pilot", "x86_64", "lading_throttle"]);
+        assert_eq!(
+            names,
+            ["arrayvec-pilot", "x86_64", "lading_throttle", "run-modes"]
+        );
         assert_eq!(corpus.select(Tier::Standard, &[])?.len(), 4);
         assert!(
             corpus
@@ -357,8 +379,21 @@ default_unwind = 1
                 "commit = \"0123456789012345678901234567890123456789\"\nlock = \"x\"\n",
                 false,
             ),
+            ("path = \"corpus/kani/run-modes\"\n", false),
         ] {
             let parsed: Result<Corpus, _> = toml::from_str(&format!("{base}{extra}"));
+            let valid = parsed.is_ok_and(|c| c.validate().is_ok());
+            assert_eq!(valid, ok, "{extra}");
+        }
+        let in_tree = "schema_version = 1\nkani_version = \"0.68.0\"\ncbmc_version = \"6.11.0\"\nrust_toolchain = \"n\"\n[[project]]\nname = \"p\"\npackage = \".\"\ntier = \"fast\"\nlicense = \"MIT\"\n";
+        for (extra, ok) in [
+            ("path = \"corpus/kani/run-modes\"\n", true),
+            ("path = \"../outside\"\n", false),
+            ("path = \"/abs\"\n", false),
+            ("", false),
+            ("path = \"x\"\ndefault_unwind = 0\n", false),
+        ] {
+            let parsed: Result<Corpus, _> = toml::from_str(&format!("{in_tree}{extra}"));
             let valid = parsed.is_ok_and(|c| c.validate().is_ok());
             assert_eq!(valid, ok, "{extra}");
         }

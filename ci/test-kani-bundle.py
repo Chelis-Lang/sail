@@ -187,10 +187,18 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(set(fork["files"]), set(stock["files"]))
         self.assertEqual(fork["empty_directories"], stock["empty_directories"])
         differing = {name for name in stock["files"] if stock["files"][name] != fork["files"][name]}
-        self.assertEqual(differing, {"bin/kani-compiler", "bin/kani-driver", "bin/kissat"})
+        # The patched compiler and driver, Kissat (built from source with its build date), the
+        # changed contract macro source, and the Kani libraries rebuilt against that macro crate.
+        self.assertEqual(differing, {
+            "bin/kani-compiler", "bin/kani-driver", "bin/kissat",
+            "library/kani_macros/src/sysroot/contracts/shared.rs",
+            "lib/libkani_macros.so", "no_core/lib/libkani_macros.so", "playback/lib/libkani_macros.so",
+            "lib/libkani.rlib", "lib/libstd.rlib", "lib/libkani_core-47948813a3681a94.rlib",
+            "no_core/lib/libkani_core.rlib", "playback/lib/libkani.rlib", "playback/lib/libkani_core-03a4ee668ce1f9e3.rlib",
+        })
         path = self.root / "pin.json"
         for change in [{"fork_repo": "model-checking/kani"}, {"release_tag": "kani-0.68.0"}, {"release_tag": "sail-kani-0.68.0-01"},
-                       {"release_tag": "sail-kani-0.68.0-2"}, {"fork_commit": "E" * 40}, {"fork_commit": "e" * 39},
+                       {"release_tag": "sail-kani-0.68.0-3"}, {"fork_commit": "E" * 40}, {"fork_commit": "e" * 39},
                        {"url": bundle.STOCK_URL}, {"fork_commit": None}]:
             path.write_text(json.dumps(dict(fork, **change)))
             with self.assertRaises(ValueError):

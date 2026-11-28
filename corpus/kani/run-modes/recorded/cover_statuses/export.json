@@ -1,0 +1,184 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "timestamp": "2026-11-28T15:05:20.522417986Z",
+    "kani_version": "0.68.0",
+    "target": "x86_64-unknown-linux-gnu",
+    "build_mode": "release"
+  },
+  "project": {
+    "crate_name": [
+      "kani_run_modes"
+    ],
+    "workspace_root": "/fixture/run-modes",
+    "output_dir": "/fixture/target/kani/x86_64-unknown-linux-gnu/debug/build/kani-run-modes/abef0593f544ba5e/out"
+  },
+  "tools": {
+    "kani": "0.68.0",
+    "rustc": "rustc 1.100.0-nightly (8925ea358 2026-08-20)",
+    "cbmc": "6.11.0 (cbmc-6.11.0)",
+    "goto_cc": "gcc (goto-cc 6.11.0 (cbmc-6.11.0)) 13.3.0",
+    "goto_instrument": "6.11.0 (cbmc-6.11.0)",
+    "solvers": [
+      {
+        "name": "cadical",
+        "version": null
+      }
+    ]
+  },
+  "harness_metadata": [
+    {
+      "pretty_name": "harnesses::cover_statuses",
+      "mangled_name": "_RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses14cover_statuses",
+      "crate_name": "kani_run_modes",
+      "source": {
+        "file": "src/lib.rs",
+        "start_line": 75,
+        "end_line": 84
+      },
+      "goto_file": "/fixture/target/kani/x86_64-unknown-linux-gnu/debug/build/kani-run-modes/abef0593f544ba5e/out/kani_run_modes-abef0593f544ba5e__RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses14cover_statuses.symtab.out",
+      "attributes": {
+        "kind": "Proof",
+        "should_panic": false
+      },
+      "contract": {
+        "contracted_function_name": null,
+        "recursion_tracker": null
+      },
+      "has_loop_contracts": false,
+      "is_automatically_generated": false,
+      "is_bounded": false,
+      "is_ctor_based": false
+    }
+  ],
+  "error_details": [
+    {
+      "harness_id": "harnesses::cover_statuses",
+      "has_errors": false
+    }
+  ],
+  "property_details": [
+    {
+      "harness_id": "harnesses::cover_statuses",
+      "property_details": {
+        "total_properties": 5,
+        "passed": 1,
+        "failed": 0,
+        "unreachable": 1,
+        "undetermined": 0,
+        "solver_error": 0,
+        "satisfied": 2,
+        "unsatisfiable": 1,
+        "covered": 0,
+        "uncovered": 0
+      }
+    }
+  ],
+  "cbmc": [
+    {
+      "harness_id": "harnesses::cover_statuses",
+      "cbmc_metadata": {
+        "version": "6.11.0",
+        "os_info": "x86_64 linux unix"
+      },
+      "configuration": {
+        "object_bits": 16,
+        "solver": "cadical"
+      },
+      "cbmc_stats": {
+        "runtime_symex_s": 0.00269783,
+        "size_program_expression": 265,
+        "slicing_removed_assignments": 129,
+        "vccs_generated": 10,
+        "vccs_remaining": 9,
+        "runtime_postprocess_equation_s": 0.000032854,
+        "runtime_convert_ssa_s": 0.000295793,
+        "runtime_post_process_s": 6.5e-6,
+        "runtime_solver_s": 0.000062607,
+        "runtime_decision_procedure_s": 0.000073771
+      }
+    }
+  ],
+  "verification_results": {
+    "summary": {
+      "total_harnesses": 1,
+      "executed": 1,
+      "status": "completed",
+      "successful": 1,
+      "failed": 0,
+      "duration_ms": 22
+    },
+    "results": [
+      {
+        "harness_id": "harnesses::cover_statuses",
+        "status": "Success",
+        "duration_ms": 22,
+        "checks": [
+          {
+            "id": 1,
+            "function": "harnesses::cover_statuses",
+            "status": "Satisfied",
+            "description": "x can be seven",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "77",
+              "column": "9"
+            },
+            "category": "cover"
+          },
+          {
+            "id": 2,
+            "function": "harnesses::cover_statuses",
+            "status": "Satisfied",
+            "description": "x can exceed 200",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "78",
+              "column": "9"
+            },
+            "category": "cover"
+          },
+          {
+            "id": 3,
+            "function": "harnesses::cover_statuses",
+            "status": "Unsatisfiable",
+            "description": "x cannot be both",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "79",
+              "column": "9"
+            },
+            "category": "cover"
+          },
+          {
+            "id": 4,
+            "function": "harnesses::cover_statuses",
+            "status": "Unreachable",
+            "description": "never reached",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "81",
+              "column": "13"
+            },
+            "category": "cover"
+          },
+          {
+            "id": 5,
+            "function": "harnesses::cover_statuses",
+            "status": "Success",
+            "description": "assertion failed: x <= u8::MAX",
+            "location": {
+              "file": "src/lib.rs",
+              "line": "83",
+              "column": "9"
+            },
+            "category": "assertion"
+          }
+        ]
+      }
+    ]
+  },
+  "coverage": {
+    "enabled": false
+  }
+}
