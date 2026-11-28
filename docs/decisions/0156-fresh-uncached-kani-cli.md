@@ -2,6 +2,7 @@
 
 - **Status:** implemented candidate; native and independent acceptance pending
 - **Date:** 2026-11-15
+- **Amended by:** [ADR 0186](0186-kani-batch-executor.md) (batch mode, kept per-project target, optional unwind, sealed tool manifest)
 - **Extends:** [ADR 0128](0128-kani-bounded-observations.md), [ADR 0154](0154-kani-original-driver-attempts.md), [ADR 0155](0155-kani-original-payload-materialization.md)
 
 ## Context
