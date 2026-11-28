@@ -157,3 +157,67 @@ fn live_cancellation_stops_the_owned_group() -> Result<(), Box<dyn std::error::E
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn kept_target_is_private_keyed_and_held_by_one_run() -> Result<(), Box<dyn std::error::Error>> {
+    let parent = directory()?;
+    let project = directory()?;
+    let cancel = AtomicBool::new(false);
+    let first = Target::acquire(
+        &parent,
+        &project,
+        "tools-a",
+        Duration::from_secs(1),
+        &cancel,
+    )?;
+    assert!(first.directory().starts_with(parent.canonicalize()?));
+    assert_eq!(
+        std::fs::metadata(first.directory())?.permissions().mode() & 0o777,
+        0o700
+    );
+    // The same project and tools wait for the holder, then refuse.
+    assert!(
+        Target::acquire(
+            &parent,
+            &project,
+            "tools-a",
+            Duration::from_millis(100),
+            &cancel
+        )
+        .is_err()
+    );
+    // Other tools get their own target and lock.
+    let other = Target::acquire(
+        &parent,
+        &project,
+        "tools-b",
+        Duration::from_secs(1),
+        &cancel,
+    )?;
+    assert_ne!(other.directory(), first.directory());
+    let kept = first.directory().to_path_buf();
+    drop(first);
+    let again = Target::acquire(
+        &parent,
+        &project,
+        "tools-a",
+        Duration::from_secs(1),
+        &cancel,
+    )?;
+    assert_eq!(again.directory(), kept);
+    drop((again, other));
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755))?;
+    assert!(
+        Target::acquire(
+            &parent,
+            &project,
+            "tools-a",
+            Duration::from_secs(1),
+            &cancel
+        )
+        .is_err()
+    );
+    std::fs::remove_dir_all(parent)?;
+    std::fs::remove_dir_all(project)?;
+    Ok(())
+}

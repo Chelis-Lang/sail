@@ -2,6 +2,7 @@
 
 - **Status:** bounded native Linux qualification and independent review pass; unselected
 - **Date:** 2026-11-14
+- **Amended by:** [ADR 0186](0186-kani-batch-executor.md) (one driver per batch, kept target, metadata-checked tool stage)
 - **Extends:** [ADR0153](0153-kani-owned-execution-tool-layout.md)
 - **Tracking:** #712 G
 

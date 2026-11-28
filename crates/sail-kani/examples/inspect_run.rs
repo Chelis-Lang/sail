@@ -29,15 +29,32 @@ fn inspect() -> Result<(), Box<dyn std::error::Error>> {
     };
     let tools = sail_kani::tools::Tools::authenticate(Path::new(bundle), Path::new(rust))?;
     let stage = tools.inspect_stage(Path::new(stage))?;
+    let harnesses = [harness.clone()];
     let request = sail_kani::execution::Request {
         project: Path::new(project),
         cargo_home: Path::new(cargo_home),
-        harness,
-        unwind: unwind.parse()?,
+        harnesses: &harnesses,
+        unwind: Some(unwind.parse()?),
+        jobs: None,
         process_limit: Duration::from_secs(seconds.parse()?),
     };
-    let capture =
-        sail_kani::execution::run(&stage, &request, Path::new(output), &AtomicBool::new(false))?;
+    let cancel = AtomicBool::new(false);
+    // The kept target lives beside the new output, under the same private parent.
+    let target = sail_kani::execution::Target::acquire(
+        Path::new(output).parent().ok_or("output needs a parent")?,
+        Path::new(project),
+        &sail_kani::tools::identity(),
+        request.process_limit,
+        &cancel,
+    )?;
+    let capture = sail_kani::execution::run(
+        &stage,
+        sail_kani::execution::Check::Full,
+        &target,
+        &request,
+        Path::new(output),
+        &cancel,
+    )?;
     println!(
         "{}",
         serde_json::json!({

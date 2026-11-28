@@ -3,11 +3,18 @@
 //! Callers own immutable tool/source prefixes and a prepared Cargo home. Cargo
 //! configuration, dependencies and build scripts are not authenticated here.
 //! These captures cannot establish currentness or authorize cache reuse.
+//!
+//! One driver runs per call: one exact harness (the original single-harness
+//! shape), several exact harnesses, or every harness, on a kept per-project
+//! target (ADR 0186).
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::num::NonZeroU32;
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -16,8 +23,15 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 
+use crate::discovery::{Attributes, Discovered};
 use crate::{MAX_CAPTURE_BYTES, Observation, tools::Stage};
+
+/// Maximum admitted bytes in a multi-harness run's export or output stream.
+pub const MAX_BATCH_CAPTURE_BYTES: usize = 256 * 1024 * 1024;
+/// Longest admitted child-process budget.
+pub const MAX_PROCESS_LIMIT: Duration = Duration::from_hours(24);
 
 /// A refused, interrupted or incomplete execution; never a backend outcome.
 #[derive(Debug)]
@@ -35,17 +49,41 @@ fn refuse(reason: impl std::fmt::Display) -> Error {
     Error(reason.to_string())
 }
 
+/// Kani's `-j`: its own thread-pool default, or an explicit count.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Jobs {
+    /// Bare `-j`: Kani's default pool size (one per available CPU).
+    Default,
+    /// `-j N`.
+    Count(NonZeroU32),
+}
+
+/// How the tool stage is confirmed before and after the driver runs.
+#[derive(Clone, Copy, Debug)]
+pub enum Check<'a> {
+    /// Rehash every staged and Rust payload byte.
+    Full,
+    /// The sealed manifest's metadata check (ADR 0186), before and after.
+    Manifest(&'a Path),
+    /// The caller confirmed the stage against this manifest immediately
+    /// before the call ([`Stage::open`]); check again only after the run.
+    Opened(&'a Path),
+}
+
 /// Explicit inputs to one uncached original-driver attempt.
 /// Source/dependency/configuration closure remains the caller's responsibility.
 pub struct Request<'a> {
-    /// Immutable Cargo workspace containing the hand-written harness.
+    /// Immutable Cargo workspace containing the hand-written harnesses.
     pub project: &'a Path,
     /// Prepared Cargo home; execution uses offline mode and never fetches.
     pub cargo_home: &'a Path,
-    /// Exact fully qualified harness, with no suffix matching.
-    pub harness: &'a str,
-    /// Explicit CBMC unwind bound, independent of ambient driver options.
-    pub unwind: u32,
+    /// Exact fully qualified harnesses, with no suffix matching; empty selects
+    /// every harness, as `cargo kani` with no `--harness` does.
+    pub harnesses: &'a [String],
+    /// CBMC unwind bound, passed only when the caller states one.
+    pub unwind: Option<u32>,
+    /// `None` runs Kani's sequential default; `Some` passes `-j` with terse output.
+    pub jobs: Option<Jobs>,
     /// Child-process budget; filesystem inspection is not interruptible.
     pub process_limit: Duration,
 }
@@ -59,34 +97,165 @@ pub struct Captured {
     pub observation: Observation,
 }
 
+/// One harness of a multi-harness run.
+#[derive(Debug)]
+pub struct Checked {
+    /// The per-harness decode, including the strict observation or refusal.
+    pub decoded: crate::Harness,
+    /// Codegen attributes from the run's `kani-metadata.json`.
+    pub attributes: Option<Attributes>,
+}
+
+/// Original raw captures of one multi-harness run and each harness's result.
+pub struct Batch {
+    /// Owned directory retaining the request, streams and export.
+    pub directory: PathBuf,
+    /// Every harness the run reported, by exact name.
+    pub harnesses: Vec<Checked>,
+    /// The codegen metadata files the harnesses were discovered from.
+    pub discovered: Discovered,
+}
+
 #[derive(Serialize)]
 struct Invocation<'a> {
     program: String,
-    harness: &'a str,
-    unwind: u32,
+    harnesses: &'a [String],
+    unwind: Option<u32>,
+    jobs: Option<String>,
     process_limit_ms: u128,
+    target: String,
+    target_kept: bool,
     argv: Vec<String>,
     environment: BTreeMap<String, String>,
     input_closure_authenticated: bool,
     proof_authority: bool,
 }
 
-/// Execute one original staged Kani driver and retain its complete raw streams.
-/// The new destination must have a private, caller-owned parent. All source,
-/// tool and Cargo-home inputs must remain caller-owned and immutable throughout.
+/// A kept per-project build target, held exclusively for one run.
 ///
-/// # Errors
-/// `SAIL6304` on invalid inputs, changed tools, cancellation, timeout, excessive
-/// captures, process errors or strict decoder refusal. Partial files remain
-/// diagnostic material, never readiness or reusable proof authority.
-pub fn run(
+/// Kani links and instruments GOTO files in place inside its target, so two
+/// concurrent runs on one target would overwrite each other's files. The lock
+/// is released when this value is dropped.
+pub struct Target {
+    directory: PathBuf,
+    _lock: File,
+}
+
+impl Target {
+    /// Open (creating if needed) the target for `project` and the pinned tool
+    /// `identity` under the private `parent`, waiting up to `wait` for another
+    /// run to release it.
+    ///
+    /// # Errors
+    /// `SAIL6312` if the parent or target is not private, the lock is not
+    /// released in time, or the run is cancelled while waiting.
+    pub fn acquire(
+        parent: &Path,
+        project: &Path,
+        identity: &str,
+        wait: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<Self, Error> {
+        let target =
+            |reason: &dyn std::fmt::Display| refuse(format!("SAIL6312: kept target: {reason}"));
+        let parent = parent.canonicalize().map_err(|e| target(&e))?;
+        let project = project.canonicalize().map_err(|e| target(&e))?;
+        let project_text = text(&project)?;
+        private_directory(&parent).map_err(|e| target(&e))?;
+        let mut digest = Sha256::new();
+        digest.update(b"sail-kani-target-v1\n");
+        digest.update(project_text.as_bytes());
+        digest.update(b"\n");
+        digest.update(identity.as_bytes());
+        let key = format!("{:x}", digest.finalize());
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+            .open(parent.join(format!("{key}.lock")))
+            .map_err(|e| target(&e))?;
+        let deadline = Instant::now() + wait;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(std::fs::TryLockError::Error(error)) => return Err(target(&error)),
+            }
+            if cancel.load(Ordering::SeqCst) || Instant::now() >= deadline {
+                return Err(target(&"another Sail Kani run holds this project's target"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let directory = parent.join(&key);
+        match std::fs::DirBuilder::new().mode(0o700).create(&directory) {
+            Ok(()) => {
+                let record = serde_json::json!({
+                    "kind": "sail-kani-target", "version": 1,
+                    "project": project_text, "tools": identity,
+                });
+                output(&directory.join("sail-target.json"))?
+                    .write_all(&serde_json::to_vec_pretty(&record).map_err(refuse)?)
+                    .map_err(refuse)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(target(&error)),
+        }
+        private_directory(&directory).map_err(|e| target(&e))?;
+        Ok(Self {
+            directory,
+            _lock: lock,
+        })
+    }
+
+    /// The kept target directory; Kani builds under its `kani/` child.
+    #[must_use]
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+}
+
+fn private_directory(path: &Path) -> Result<(), String> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !metadata.is_dir()
+        || metadata.permissions().mode() & 0o077 != 0
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+    {
+        return Err("must be a private directory owned by this user".into());
+    }
+    Ok(())
+}
+
+fn confirm(stage: &Stage, check: Check<'_>, before: bool) -> Result<(), Error> {
+    match check {
+        Check::Full => stage.recheck().map_err(refuse),
+        Check::Opened(_) if before => Ok(()),
+        Check::Manifest(manifest) | Check::Opened(manifest) => {
+            stage.confirm(manifest).map_err(refuse)
+        }
+    }
+}
+
+struct Attempt {
+    directory: PathBuf,
+    exit: i32,
+    stdout: Vec<u8>,
+    export: Vec<u8>,
+}
+
+fn attempt(
     stage: &Stage,
+    check: Check<'_>,
+    target: &Target,
     request: &Request<'_>,
     destination: &Path,
     cancel: &AtomicBool,
-) -> Result<Captured, Error> {
+    bound: usize,
+) -> Result<Attempt, Error> {
     validate(request, cancel)?;
-    stage.recheck().map_err(refuse)?;
+    confirm(stage, check, true)?;
     let directory = new_directory(destination)?;
     let project = request.project.canonicalize().map_err(refuse)?;
     let cargo_home = request.cargo_home.canonicalize().map_err(refuse)?;
@@ -97,7 +266,7 @@ pub fn run(
     {
         return Err(refuse("missing regular manifest or prepared Cargo home"));
     }
-    let invocation = invocation(stage, request, &directory, &project, &cargo_home)?;
+    let invocation = invocation(stage, target, request, &directory, &project, &cargo_home)?;
     output(&directory.join("request.json"))?
         .write_all(&serde_json::to_vec_pretty(&invocation).map_err(refuse)?)
         .map_err(refuse)?;
@@ -107,29 +276,154 @@ pub fn run(
         .current_dir(&project)
         .env_clear()
         .envs(&invocation.environment);
-    let exit = capture(&mut command, &directory, request.process_limit, cancel)?;
-    stage.recheck().map_err(refuse)?;
-    let stdout = read(&directory.join("stdout"))?;
-    let export = read(&directory.join("export.json"))?;
-    let observation = crate::decode(request.harness, exit, &stdout, &export).map_err(refuse)?;
+    let exit = capture_bounded(
+        &mut command,
+        &directory,
+        request.process_limit,
+        cancel,
+        bound,
+    )?;
+    confirm(stage, check, false)?;
+    let stdout = read_bounded(&directory.join("stdout"), bound)?;
+    let export_path = directory.join("export.json");
+    if std::fs::symlink_metadata(&export_path).is_err() {
+        return Err(refuse(format!(
+            "the original driver exited {exit} without writing its export; see {}",
+            directory.join("stderr").display()
+        )));
+    }
+    let export = read_bounded(&export_path, bound)?;
+    Ok(Attempt {
+        directory,
+        exit,
+        stdout,
+        export,
+    })
+}
+
+/// Execute one original staged Kani driver for exactly one harness and
+/// retain its complete raw streams. The new destination must have a private,
+/// caller-owned parent. All source, tool and Cargo-home inputs must remain
+/// caller-owned and immutable throughout.
+///
+/// # Errors
+/// `SAIL6304` on invalid inputs, changed tools, cancellation, timeout, excessive
+/// captures, process errors or strict decoder refusal. Partial files remain
+/// diagnostic material, never readiness or reusable proof authority.
+pub fn run(
+    stage: &Stage,
+    check: Check<'_>,
+    target: &Target,
+    request: &Request<'_>,
+    destination: &Path,
+    cancel: &AtomicBool,
+) -> Result<Captured, Error> {
+    let [harness] = request.harnesses else {
+        return Err(refuse("a single-harness run names exactly one harness"));
+    };
+    if request.jobs.is_some() {
+        return Err(refuse(
+            "a single-harness run uses Kani's sequential default",
+        ));
+    }
+    let attempt = attempt(
+        stage,
+        check,
+        target,
+        request,
+        destination,
+        cancel,
+        MAX_CAPTURE_BYTES,
+    )?;
+    let observation =
+        crate::decode(harness, attempt.exit, &attempt.stdout, &attempt.export).map_err(refuse)?;
     if cancel.load(Ordering::SeqCst) {
         return Err(refuse("execution cancelled before observation admission"));
     }
     Ok(Captured {
-        directory,
+        directory: attempt.directory,
         observation,
     })
 }
 
+/// Execute one original staged Kani driver over several exact harnesses or
+/// every harness, and decode each harness from the run's single export.
+///
+/// # Errors
+/// `SAIL6304` on invalid inputs, changed tools, cancellation, timeout or
+/// excessive captures; `SAIL6310` when the run-level records disagree;
+/// `SAIL6313` when codegen discovery disagrees with the export. A refusal of
+/// one harness is reported in its [`Checked`] record, not here.
+pub fn run_batch(
+    stage: &Stage,
+    check: Check<'_>,
+    target: &Target,
+    request: &Request<'_>,
+    destination: &Path,
+    cancel: &AtomicBool,
+) -> Result<Batch, Error> {
+    let attempt = attempt(
+        stage,
+        check,
+        target,
+        request,
+        destination,
+        cancel,
+        MAX_BATCH_CAPTURE_BYTES,
+    )?;
+    let selected = (!request.harnesses.is_empty()).then_some(request.harnesses);
+    let decoded = crate::decode_batch(
+        selected,
+        attempt.exit,
+        &attempt.stdout,
+        &attempt.export,
+        MAX_BATCH_CAPTURE_BYTES,
+    )
+    .map_err(|error| refuse(format!("SAIL6310: Kani batch admission: {error}")))?;
+    let goto_files = decoded
+        .iter()
+        .map(|harness| {
+            harness
+                .goto_file
+                .clone()
+                .map(|goto| (harness.name.clone(), goto))
+                .ok_or_else(|| refuse("SAIL6313: harness discovery: a harness has no GOTO path"))
+        })
+        .collect::<Result<_, _>>()?;
+    let discovered =
+        crate::discovery::discover(target.directory(), &goto_files, selected.is_none())
+            .map_err(refuse)?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(refuse("execution cancelled before observation admission"));
+    }
+    let harnesses = decoded
+        .into_iter()
+        .map(|decoded| Checked {
+            attributes: discovered.harnesses.get(&decoded.name).cloned(),
+            decoded,
+        })
+        .collect();
+    Ok(Batch {
+        directory: attempt.directory,
+        harnesses,
+        discovered,
+    })
+}
+
 fn validate(request: &Request<'_>, cancel: &AtomicBool) -> Result<(), Error> {
+    let mut unique = std::collections::BTreeSet::new();
     if cancel.load(Ordering::SeqCst)
-        || request.harness.is_empty()
-        || request.harness.len() > 4096
-        || request.harness.starts_with('-')
-        || request.harness.chars().any(char::is_control)
-        || request.unwind == 0
+        || request.harnesses.len() > 100_000
+        || request.harnesses.iter().any(|harness| {
+            harness.is_empty()
+                || harness.len() > 4096
+                || harness.starts_with('-')
+                || harness.chars().any(char::is_control)
+                || !unique.insert(harness)
+        })
+        || request.unwind == Some(0)
         || request.process_limit < Duration::from_millis(1)
-        || request.process_limit > Duration::from_secs(600)
+        || request.process_limit > MAX_PROCESS_LIMIT
         || !request.project.is_absolute()
         || !request.cargo_home.is_absolute()
     {
@@ -144,24 +438,52 @@ fn text(path: &Path) -> Result<String, Error> {
         .ok_or_else(|| refuse("execution paths must be valid UTF-8"))
 }
 
+/// Fixed system directories admitted after the staged tools, when present,
+/// owned by root and not writable by group or others.
+const SYSTEM_PATH: [&str; 2] = ["/usr/bin", "/bin"];
+
+/// `PATH` for the driver: the staged Rust toolchain and bundle, then the fixed
+/// system list. The staged entries are authenticated by the stage check; each
+/// system entry must be a root-owned directory that only root can write.
+fn search_path(stage: &Stage) -> Result<String, Error> {
+    let mut entries = vec![
+        text(&stage.root().join("toolchain").join("bin"))?,
+        text(&stage.root().join("bin"))?,
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    for system in SYSTEM_PATH {
+        let Ok(canonical) = Path::new(system).canonicalize() else {
+            continue;
+        };
+        let Ok(metadata) = std::fs::metadata(&canonical) else {
+            continue;
+        };
+        if !metadata.is_dir() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+            continue;
+        }
+        if seen.insert(canonical) {
+            entries.push(system.to_owned());
+        }
+    }
+    if entries.iter().any(|entry| entry.contains(':')) {
+        return Err(refuse("tool paths cannot contain PATH separators"));
+    }
+    Ok(entries.join(":"))
+}
+
 fn invocation<'a>(
     stage: &Stage,
+    target: &Target,
     request: &Request<'a>,
     directory: &Path,
     project: &Path,
     cargo_home: &Path,
 ) -> Result<Invocation<'a>, Error> {
-    let toolchain = stage.root().join("toolchain");
-    for name in ["home", "tmp", "target"] {
+    for name in ["home", "tmp"] {
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(directory.join(name))
             .map_err(refuse)?;
-    }
-    let rust_bin = text(&toolchain.join("bin"))?;
-    let bundle_bin = text(&stage.root().join("bin"))?;
-    if rust_bin.contains(':') || bundle_bin.contains(':') {
-        return Err(refuse("tool paths cannot contain PATH separators"));
     }
     let environment = BTreeMap::from([
         ("LC_ALL".into(), "C".into()),
@@ -169,32 +491,54 @@ fn invocation<'a>(
         ("TMPDIR".into(), text(&directory.join("tmp"))?),
         ("CARGO_HOME".into(), text(cargo_home)?),
         ("CARGO_NET_OFFLINE".into(), "true".into()),
-        (
-            "PATH".into(),
-            format!("{rust_bin}:{bundle_bin}:/usr/bin:/bin"),
-        ),
+        ("PATH".into(), search_path(stage)?),
+    ]);
+    let mut argv: Vec<String> = vec![
+        "kani".into(),
+        "-Z".into(),
+        "unstable-options".into(),
+        "--export-json".into(),
+        text(&directory.join("export.json"))?,
+    ];
+    let jobs = request.jobs.map(|jobs| match jobs {
+        Jobs::Default => "default".to_owned(),
+        Jobs::Count(count) => count.to_string(),
+    });
+    if let Some(jobs) = request.jobs {
+        argv.push("-j".into());
+        if let Jobs::Count(count) = jobs {
+            argv.push(count.to_string());
+        }
+        argv.extend(["--output-format".into(), "terse".into()]);
+    }
+    // Kani passes harness filters to the compiler in argument order, and Cargo
+    // fingerprints them: a canonical order keeps one build per selection.
+    let mut harnesses: Vec<&String> = request.harnesses.iter().collect();
+    harnesses.sort();
+    for harness in harnesses {
+        argv.extend(["--harness".into(), harness.clone()]);
+    }
+    if !request.harnesses.is_empty() {
+        argv.push("--exact".into());
+    }
+    if let Some(unwind) = request.unwind {
+        argv.extend(["--unwind".into(), unwind.to_string()]);
+    }
+    argv.extend([
+        "--manifest-path".into(),
+        text(&project.join("Cargo.toml"))?,
+        "--target-dir".into(),
+        text(target.directory())?,
     ]);
     Ok(Invocation {
         program: text(&stage.driver())?,
-        harness: request.harness,
+        harnesses: request.harnesses,
         unwind: request.unwind,
+        jobs,
         process_limit_ms: request.process_limit.as_millis(),
-        argv: vec![
-            "kani".into(),
-            "-Z".into(),
-            "unstable-options".into(),
-            "--export-json".into(),
-            text(&directory.join("export.json"))?,
-            "--harness".into(),
-            request.harness.into(),
-            "--exact".into(),
-            "--unwind".into(),
-            request.unwind.to_string(),
-            "--manifest-path".into(),
-            text(&project.join("Cargo.toml"))?,
-            "--target-dir".into(),
-            text(&directory.join("target"))?,
-        ],
+        target: text(target.directory())?,
+        target_kept: true,
+        argv,
         environment,
         input_closure_authenticated: false,
         proof_authority: false,
@@ -241,7 +585,12 @@ fn output(path: &Path) -> Result<File, Error> {
         .map_err(refuse)
 }
 
+#[cfg(test)]
 fn read(path: &Path) -> Result<Vec<u8>, Error> {
+    read_bounded(path, MAX_CAPTURE_BYTES)
+}
+
+fn read_bounded(path: &Path, bound: usize) -> Result<Vec<u8>, Error> {
     let descriptor = rustix::fs::open(
         path,
         rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK,
@@ -250,14 +599,14 @@ fn read(path: &Path) -> Result<Vec<u8>, Error> {
     .map_err(refuse)?;
     let file = File::from(descriptor);
     let metadata = file.metadata().map_err(refuse)?;
-    if !metadata.is_file() || metadata.len() > MAX_CAPTURE_BYTES as u64 {
+    if !metadata.is_file() || metadata.len() > bound as u64 {
         return Err(refuse("unsupported or excessive original capture"));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_CAPTURE_BYTES as u64 + 1)
+    file.take(bound as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(refuse)?;
-    if bytes.len() > MAX_CAPTURE_BYTES {
+    if bytes.len() > bound {
         return Err(refuse("capture grew beyond its bound"));
     }
     Ok(bytes)
@@ -275,11 +624,22 @@ impl Drop for OwnedChild {
     }
 }
 
+#[cfg(test)]
 fn capture(
     command: &mut Command,
     directory: &Path,
     limit: Duration,
     cancel: &AtomicBool,
+) -> Result<i32, Error> {
+    capture_bounded(command, directory, limit, cancel, MAX_CAPTURE_BYTES)
+}
+
+fn capture_bounded(
+    command: &mut Command,
+    directory: &Path,
+    limit: Duration,
+    cancel: &AtomicBool,
+    bound: usize,
 ) -> Result<i32, Error> {
     if cancel.load(Ordering::SeqCst) {
         return Err(refuse("execution cancelled before spawn"));
@@ -304,9 +664,7 @@ fn capture(
         }
         for name in ["stdout", "stderr", "export.json"] {
             match std::fs::symlink_metadata(directory.join(name)) {
-                Ok(metadata)
-                    if !metadata.is_file() || metadata.len() > MAX_CAPTURE_BYTES as u64 =>
-                {
+                Ok(metadata) if !metadata.is_file() || metadata.len() > bound as u64 => {
                     return Err(refuse("unsupported or excessive capture"));
                 }
                 Ok(_) => {}
@@ -341,7 +699,7 @@ fn capture(
         .map_err(refuse)?;
     // Recheck final file types and sizes after all inherited writers stop.
     for name in ["stdout", "stderr"] {
-        read(&directory.join(name))?;
+        read_bounded(&directory.join(name), bound)?;
     }
     Ok(exit)
 }
