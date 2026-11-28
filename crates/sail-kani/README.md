@@ -4,8 +4,12 @@ Development components for the experimental Kani backend selected by ADR 0109.
 The strict decoder reads original Kani 0.68.0 / CBMC 6.11.0 exports and produces
 bounded observations. The Linux tools authenticator checks original Kani and
 Rust payloads; Stage creates a private copy with one exact Rust toolchain route.
-The execution module and contributor inspect_run example invoke that original
-driver offline with an explicit harness, unwind and process budget.
+The execution module invokes that original driver offline, once per call, for
+one exact harness or for several or every harness with `-j` on a kept
+per-project target, and decodes each harness from the run's single export
+(ADR 0186). `discovery` reads the codegen's `kani-metadata.json` files, and a
+sealed tool manifest replaces the per-call reread of every tool byte with a
+metadata check. The contributor inspect_run example runs one harness.
 
 Native Linux component gates and bounded independent reviews pass. These
 components remain unselected: source/configuration/dependency/build-script
@@ -38,13 +42,14 @@ adds exact bounded original downloads for the same private layout (ADR 0155).
 
 Execution clears the child environment, retains argv/environment/stdout/stderr/
 exit/export, and refuses interrupted or contradictory attempts. Each capture is
-limited to 16 MiB; the child budget is 1 ms–600 s. Filesystem authentication and
+limited to 16 MiB for one harness and 256 MiB for a batch; the child budget is
+1 ms–24 h. Filesystem authentication and
 all generated target disk usage are outside that budget. Cleanup covers the
 inherited process group; this is not a sandbox.
 
-See ADR 0128/0137/0149/0152/0153/0154/0155 and
+See ADR 0128/0137/0149/0152/0153/0154/0155/0186 and
 [original-driver qualification](../../docs/validation/kani-original-driver.md).
 
-The explicit fresh CLI/setup candidate is described in [the Kani guide](../../docs/kani.md).
+The explicit CLI/setup candidate is described in [the Kani guide](../../docs/kani.md).
 Frontend qualification and release selection are pending; prior component checks
 do not qualify that frontend.

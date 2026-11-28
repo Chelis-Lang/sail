@@ -17,10 +17,10 @@ SAIL OPTIONS (before --):
     --output json                 print one sail-project-result document on stdout
                                   (complete per-target reports, reused targets included)
     --background                  submit a job and print its id (`sail jobs`)
-    --backend kani                experimental fresh hand-written Kani harness check\n\
-                                  requires --harness CRATE::PATH --unwind N\n\
-                                  [--project DIR] [--cargo-home DIR]\n\
-                                  [--timeout-ms 1..600000] [--output json]\n\
+    --backend kani                experimental hand-written Kani harness checks
+                                  [--harness CRATE::PATH]... [--unwind N] [--jobs N]
+                                  [--project DIR] [--cargo-home DIR]
+                                  [--timeout-ms 1..86400000] [--output json]
     --engine stock|interactive    engine (interactive needs `sail engine status`)
     --incremental                 deprecated, does nothing: managed verification is
                                   the default
