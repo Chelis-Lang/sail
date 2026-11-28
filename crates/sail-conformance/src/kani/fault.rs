@@ -254,11 +254,11 @@ pub fn run(setup: &Setup<'_>, small: &Harness, hog: &Harness) -> Result<Vec<Row>
     // Sail stages them itself in the control row; later rows change that stage.
     let sail_cache = scratch.join("sail-cache");
     private(&sail_cache.join("kani"))?;
-    copy_tree(
-        &setup.sail_cache.join("kani/original-0.68.0-linux-x86_64"),
-        &sail_cache.join("kani/original-0.68.0-linux-x86_64"),
-    )?;
-    let sail_stage = sail_cache.join("kani/stage-0.68.0-linux-x86_64");
+    let runtime = Path::new("kani").join(super::runtime_name());
+    copy_tree(&setup.sail_cache.join(&runtime), &sail_cache.join(&runtime))?;
+    let stage_name = super::stage_name();
+    let manifest_name = format!("{stage_name}.manifest.json");
+    let sail_stage = sail_cache.join("kani").join(&stage_name);
     let mut copied = setup.sail.clone();
     copied.kani_root = sail_cache.join("kani");
     copied.environment.insert(
@@ -317,7 +317,7 @@ pub fn run(setup: &Setup<'_>, small: &Harness, hog: &Harness) -> Result<Vec<Row>
         };
         let new_state_entries: Vec<String> = entries(&state_dir.0)
             .difference(&state_dir.1)
-            .filter(|e| !e.starts_with("attempt-") && *e != "stage-0.68.0-linux-x86_64")
+            .filter(|e| !e.starts_with("attempt-") && **e != stage_name && **e != manifest_name)
             .cloned()
             .collect();
         let passed = new_state_entries.is_empty()

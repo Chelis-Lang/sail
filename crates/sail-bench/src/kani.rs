@@ -420,7 +420,7 @@ fn tools(sail: Option<PathBuf>) -> Result<(Direct, Cli, PathBuf), String> {
         .map_err(|e| e.to_string())?;
     let direct = Direct {
         stage: kani_root
-            .join("stage-0.68.0-linux-x86_64")
+            .join(sail_conformance::kani::stage_name())
             .canonicalize()
             .map_err(|e| e.to_string())?,
         deadline: Duration::from_hours(4),
