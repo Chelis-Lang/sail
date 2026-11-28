@@ -1,10 +1,49 @@
 # Release-candidate validation
 
-**Current status:** [Sail 0.3.0 is published](https://github.com/Chelis-Lang/sail/releases/tag/v0.3.0)
-(tag `v0.3.0`, `e85e3d2b`, 2026-11-19), with both attested native archives and
-sixteen matching crates.io packages. The owner approved release without a
-separate candidate stop. Earlier releases below retain their original sources
-and scope.
+**Current status:** [Sail 0.3.1 is published](https://github.com/Chelis-Lang/sail/releases/tag/v0.3.1)
+(tag `v0.3.1`, `f01027f6`, 2026-11-28), with both attested native archives and
+seventeen matching crates.io packages. It links D.I.V.E. 0.2.0 from crates.io.
+The owner authorized publication once the gates passed, without a separate
+candidate stop. Earlier releases below retain their original sources and scope.
+
+## 0.3.1 release
+
+Both archives were built from `f01027f6`: Linux on a native release-lane host
+(c7i.4xlarge) inside the CI image `sail-ci:6c19f5c8d397b61c-core`, macOS on EC2
+mac-m4.metal (macOS 27.2.1) with the pinned Sail toolchain and the verifier's
+minimal `1.99.1` plus `rust-src`. No mac-m4.metal capacity was available in
+us-east-1, so the Mac host ran in us-east-2. `scripts/release.sh package`
+assembled the four assets on the Mac, and `THIRD-PARTY-NOTICES` was current.
+
+| Archive | SHA-256 |
+|---|---|
+| `sail-0.3.1-x86_64-unknown-linux-gnu.tar.gz` | `ab1fbb2dde49681bb8ecfd24f2f4f62e03df68567712ab893f0445fb61f18128` |
+| `sail-0.3.1-aarch64-apple-darwin.tar.gz` | `fbc2a8e3ab17d9197f2c23a2acf9f2c85e280433591f6cb09a9802fd18ad5fa5` |
+
+- `scripts/release-smoke.sh` passes on both archives: Linux on a fresh
+  release-smoke host with only rustup, `1.99.1` and `rust-src`; macOS in a
+  fresh directory with only that toolchain on `PATH` and no `cargo-verus`.
+  Both select the bundled runtime, verify the new and edited project and
+  accept `repair-check` through the bundled engine; `sail --version` prints
+  `sail 0.3.1`.
+- [Attestation run 46147389724](https://github.com/Chelis-Lang/sail/actions/runs/46147389724)
+  passes; `gh attestation verify` succeeds for both archives, checked again
+  immediately before publication.
+- [Crate publication run 46149474384](https://github.com/Chelis-Lang/sail/actions/runs/46149474384)
+  passes from the tag; all seventeen packages are on crates.io at 0.3.1,
+  with `sail-kani` new.
+  `cargo install sail-solve --version 0.3.1 --locked` into a fresh root with an
+  empty Cargo home and a minimal environment resolves `dive-api` and `dive-ir`
+  0.2.0 from crates.io, and the installed `sail --version` prints
+  `sail 0.3.1`.
+- D.I.V.E.'s `check-release-docs.py` is clean for 0.2.0 with Sail 0.3.1 before the tag.
+- S7, Sail with D.I.V.E. 0.2.0 against standard TLC:
+  [Sail record](sail-dive-0.2-vs-tlc.md) and D.I.V.E.'s
+  [`2026-11-27-release-s7-sail-vs-tlc-5bb88063.json`](https://github.com/Chelis-Lang/dive/blob/main/conformance/reports/perf/2026-11-27-release-s7-sail-vs-tlc-5bb88063.json).
+  The release notes quote this first run. The S7 rerun on the release commit,
+  [`2026-11-28-release-s7-sail-vs-tlc-f01027f6.json`](https://github.com/Chelis-Lang/dive/blob/main/conformance/reports/perf/2026-11-28-release-s7-sail-vs-tlc-f01027f6.json),
+  is within 4 % on every figure (MCLamportMutex 1.3x in both), with no
+  disagreements. Both ran on a fresh c7i.8xlarge in us-east-1.
 
 ## 0.3.0 release
 
