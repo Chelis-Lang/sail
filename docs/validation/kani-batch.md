@@ -234,8 +234,10 @@ to stock's on all 40 harnesses.
 
 ### Evidence
 
-`2026-11-28-kani-fork-2.tar.gz` (see the [fork record](kani-fork.md#evidence)),
-kept outside the repository: the gate script, every GNU `time` file, direct
-outputs, Sail result documents, each Sail round's `request.json` and
-`harness-order` file, and the summaries.
+`2026-11-28-kani-fork-2.tar.gz`, 372,071,158 bytes, sha256
+`7c0b8131b67cdabf6b3d2d8ab9e442b67eb0850613cea94c5a30b9edd1a57c4d`, kept
+outside the repository and shared with the [fork record](kani-fork.md#evidence):
+the gate script, every GNU `time` file, direct outputs, Sail result
+documents, each Sail round's `request.json` and `harness-order` file, and the
+summaries. The host was terminated after the copy.
 

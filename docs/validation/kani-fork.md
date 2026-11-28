@@ -149,6 +149,25 @@ Stock across its two real builds: arrayvec 8 of 9, lading 9 of 17, x86_64
 Statuses are equal in every project. Release 2 against itself, build 1
 against build 2: exact on every harness of arrayvec, lading and x86_64.
 
+### Sail against direct: `ci/run.sh conformance kani fast`
+
+Same host, this branch, `SAIL_KANI_JOBS=12`, three rounds; both arms run
+release 2 from Sail's stage. Sail's claims equal the direct claims in all 78
+harness rounds (arrayvec 18 bounded-success, 6 counterexample, 3
+bound-insufficient; lading 51 bounded-success), and no property, check,
+status or count differs (17,526 checks compared). The harness still reports
+every round as `Different`, on invocation fields only: the driver's
+`--target-dir`, the goto and output paths below it, the `Reading GOTO
+program` line, `PATH` without the duplicate `/bin`, and in 10 rounds a
+compiler warning that a cold build prints and Sail's warm kept target does
+not. All of them come from the batch executor's kept target and
+authenticated `PATH` (ADR 0186), which landed after the conformance harness
+was written; the fault arm's control row fails the same way, on the kept
+target's `targets` directory, while every fault row passes. Recorded as
+[#833](https://github.com/Chelis-Lang/sail/issues/833) for the harness's owner.
+x86_64 stays blocked on Cargo features, as before. The stock-versus-fork
+comparison above, not this harness, is the qualification for release 2.
+
 The sections below record release 1's qualification, which release 2 repeats
 above.
 
@@ -334,12 +353,20 @@ Kani's summary for both arms above.
 - No harness here uses contracts, stubbing or loop contracts; Firecracker and
   the rest of the standard tier were not compared.
 - No macOS bundle exists yet.
+- Release 2: the `--harness-order` timing is one pair of runs; the batch
+  record's gate is the measurement. The path study covers one host and two
+  install and target locations.
+- Release 2: Sail-against-direct conformance does not pass until #833 is
+  fixed; the stock-versus-fork per-check comparison does.
 
 ## Attempts
 
 | # | Date | Result | Cause |
 |---|---|---|---|
 | 1 | 2026-11-28 | Pilot version-bump runs with Kani's regular output failed at once | `--jobs` requires `--output-format=terse`; rerun without `-j` |
+| 2 | 2026-11-28 | Release 2 longest-first run of `s2n-quic-core` failed in 1.9 s | the order file was never written (the generator read the export's `harness_id` under the wrong key); rerun with it |
+| 3 | 2026-11-28 | `ci/run.sh conformance kani fast` stopped before any harness: `Sail's Kani stage: No such file or directory` | conformance looked for stock-era stage names; fixed in this change |
+| 4 | 2026-11-28 | `ci/run.sh conformance kani fast`: every harness round `Different` | kept-target invocation fields (#833); claims and checks equal |
 
 ## Evidence
 
@@ -352,3 +379,15 @@ every real run, the version-bump dumps' analysis, Kani's regular output for
 the pilot bump, the Sail runtime log and results, and the Kissat string diff.
 Goto binaries and raw CBMC JSON were not retained. The host was terminated
 after the copy (about one hour up).
+
+Release 2: `2026-11-28-kani-fork-2.tar.gz`, 372,071,158 bytes, sha256
+`7c0b8131b67cdabf6b3d2d8ab9e442b67eb0850613cea94c5a30b9edd1a57c4d`, kept
+outside the repository. It holds the three new fork commits as patches, both
+bundle workflow logs, the release and pre-release pins and the pin
+generator, every host script and wrapper, the path study's input hashes,
+argument lists, CNF hashes, timings and CBMC JSON, the `old()` fixture runs,
+the order-hook runs and exports, per-build metadata, hashes and compact
+per-check records of every corpus run, the batch gate's files, the
+conformance and fault-arm reports, and #833's text. GOTO binaries and CNF
+files were not retained. Lane `kani-fork2` was up about 2 hours 10 minutes
+and was terminated after the copy.
