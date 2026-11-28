@@ -316,7 +316,7 @@ impl<'a> Session<'a> {
         let monitor = std::thread::Builder::new()
             .name("watch".into())
             .spawn(move || observer.watch(child));
-        let output = stdout.map(|stdout| forward(stdout, &self.path.with_extension("stdout")));
+        let output = stdout.map(forward);
         let joined = match monitor {
             Ok(handle) => handle.join().ok(),
             Err(_) => None,
@@ -331,12 +331,7 @@ impl<'a> Session<'a> {
         self.record.deadline_fired = watched.deadline_fired;
         self.record.leftover_processes = watched.leftovers;
         self.record.memory_peak_bytes = watched.peak;
-        if let Some(mut output) = output {
-            let copy = self.path.with_extension("stdout");
-            output.parse(&copy);
-            let _ = std::fs::remove_file(&copy);
-            self.record.output = Some(output);
-        }
+        self.record.output = output;
         self.finish(watched.status)
     }
 
@@ -392,20 +387,56 @@ fn mirror(signal: i32) -> ExitCode {
     ExitCode::from(u8::try_from((128 + signal) & 0xff).unwrap_or(1))
 }
 
-/// Copy the tool's output to the driver unchanged, keeping a private copy
-/// and a digest. A failed write to the driver stops forwarding but not
-/// draining; a failed copy only makes the evidence incomplete.
-fn forward(mut stdout: std::process::ChildStdout, copy: &Path) -> Output {
+/// The stream's bytes, handed from the forwarding loop to the parser thread.
+struct Chunks {
+    receiver: std::sync::mpsc::Receiver<Vec<u8>>,
+    current: Vec<u8>,
+    at: usize,
+}
+
+impl std::io::Read for Chunks {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        while self.at == self.current.len() {
+            match self.receiver.recv() {
+                Ok(chunk) => {
+                    self.current = chunk;
+                    self.at = 0;
+                }
+                Err(_) => return Ok(0),
+            }
+        }
+        let count = buffer.len().min(self.current.len() - self.at);
+        buffer[..count].copy_from_slice(&self.current[self.at..self.at + count]);
+        self.at += count;
+        Ok(count)
+    }
+}
+
+/// Chunks the forwarding loop may run ahead of the parser (64 KiB each).
+const PARSE_BACKLOG: usize = 256;
+
+/// Copy the tool's output to the driver unchanged, with a digest, while a
+/// second thread parses the same bytes, so the parse is done when the stream
+/// ends. A failed write to the driver stops forwarding but not draining; a
+/// parser that stops early or cannot start only makes the evidence
+/// incomplete, never the forwarded stream.
+fn forward(mut stdout: std::process::ChildStdout) -> Output {
     let mut output = Output {
         forwarded: true,
         ..Output::default()
     };
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(copy)
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<Vec<u8>>(PARSE_BACKLOG);
+    let parser = std::thread::Builder::new()
+        .name("parse".into())
+        .spawn(move || {
+            super::output::parse(Chunks {
+                receiver,
+                current: Vec::new(),
+                at: 0,
+            })
+        })
         .ok();
-    let mut copied = file.is_some();
+    let mut sender = parser.as_ref().map(|_| sender);
     let mut sink = std::io::stdout().lock();
     let mut digest = Sha256::new();
     let mut buffer = vec![0_u8; 1 << 16];
@@ -423,22 +454,76 @@ fn forward(mut stdout: std::process::ChildStdout, copy: &Path) -> Output {
         if output.forwarded && sink.write_all(bytes).and_then(|()| sink.flush()).is_err() {
             output.forwarded = false;
         }
-        if copied
-            && let Some(file) = file.as_mut()
-            && file.write_all(bytes).is_err()
-        {
-            copied = false;
-        }
         digest.update(bytes);
         output.bytes += count as u64;
+        // A parser that stopped (malformed output) has dropped its receiver.
+        if sender
+            .as_ref()
+            .is_some_and(|sender| sender.send(bytes.to_vec()).is_err())
+        {
+            sender = None;
+        }
     }
+    drop(sender);
     output.sha256 = format!("{:x}", digest.finalize());
-    if !copied {
-        output
+    match parser.map(std::thread::JoinHandle::join) {
+        Some(Ok(parsed)) => output.apply(parsed),
+        Some(Err(_)) => output.problems.push("the output parser failed".into()),
+        None => output
             .problems
-            .push("the private output copy could not be written".into());
+            .push("the output parser could not be started".into()),
     }
     output
+}
+
+/// How often the observer samples a process's resident size.
+const SAMPLE: Duration = Duration::from_millis(200);
+
+/// Waits for a child's exit. On Linux a pidfd wakes the observer as soon as
+/// the child exits; elsewhere, or when no pidfd can be opened, it polls.
+struct Exited {
+    #[cfg(target_os = "linux")]
+    pidfd: Option<rustix::fd::OwnedFd>,
+}
+
+impl Exited {
+    fn open(pid: u32) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let pidfd = i32::try_from(pid)
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+                .and_then(|pid| {
+                    rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok()
+                });
+            Self { pidfd }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = pid;
+            Self {}
+        }
+    }
+
+    /// Return when the child has exited or `wait` has passed, whichever is
+    /// first (or after at most 10 ms without a pidfd).
+    fn wait(&self, wait: Duration) {
+        #[cfg(target_os = "linux")]
+        if let Some(pidfd) = &self.pidfd {
+            let timeout = rustix::event::Timespec {
+                tv_sec: i64::try_from(wait.as_secs()).unwrap_or(i64::MAX),
+                tv_nsec: wait.subsec_nanos().into(),
+            };
+            let mut fds = [rustix::event::PollFd::new(
+                pidfd,
+                rustix::event::PollFlags::IN,
+            )];
+            if rustix::event::poll(&mut fds, Some(&timeout)).is_ok() {
+                return;
+            }
+        }
+        std::thread::sleep(wait.min(Duration::from_millis(10)));
+    }
 }
 
 struct Observer {
@@ -479,6 +564,7 @@ impl Observer {
             peak: None,
         };
         let pid = child.id();
+        let exited = Exited::open(pid);
         let mut sampled = Instant::now();
         loop {
             match child.try_wait() {
@@ -489,17 +575,23 @@ impl Observer {
                 Ok(None) => {}
                 Err(_) => break,
             }
-            if !watched.deadline_fired && Instant::now() >= self.deadline {
+            let now = Instant::now();
+            if !watched.deadline_fired && now >= self.deadline {
                 watched.deadline_fired = true;
                 self.kill(&mut child);
             }
-            if sampled.elapsed() >= Duration::from_millis(200) {
+            if sampled.elapsed() >= SAMPLE {
                 sampled = Instant::now();
                 if let Some(peak) = super::admission::peak_resident(pid) {
                     watched.peak = Some(watched.peak.unwrap_or(0).max(peak));
                 }
             }
-            std::thread::sleep(Duration::from_millis(10));
+            // Wake at the child's exit, the next sample or the deadline.
+            let mut wait = SAMPLE.saturating_sub(sampled.elapsed());
+            if !watched.deadline_fired {
+                wait = wait.min(self.deadline.saturating_duration_since(now));
+            }
+            exited.wait(wait);
         }
         watched.leftovers = self.leftovers();
         watched

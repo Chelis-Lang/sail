@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+#[cfg(test)]
 use std::path::Path;
 
 use serde::de::{Deserializer, SeqAccess, Visitor};
@@ -64,7 +65,7 @@ struct Property {
 }
 
 #[derive(Default)]
-struct Summary {
+pub(super) struct Summary {
     statuses: Vec<String>,
     results: Vec<Vec<Property>>,
     errors: Vec<String>,
@@ -141,27 +142,43 @@ fn hidden(property: &Property) -> bool {
         || class.contains("pointer_primitives")
 }
 
+/// The result of parsing one `cbmc` output stream.
+pub(super) struct Parsed(Result<Summary, String>);
+
+/// Parse a whole `cbmc --json-ui` stream: one JSON array and nothing after it.
+pub(super) fn parse(reader: impl std::io::Read) -> Parsed {
+    let mut deserializer = serde_json::Deserializer::from_reader(reader);
+    Parsed(
+        Summary::deserialize(&mut deserializer)
+            .and_then(|summary| {
+                deserializer.end()?;
+                Ok(summary)
+            })
+            .map_err(|error| format!("output is not one JSON array: {error}")),
+    )
+}
+
 impl Output {
     /// Parse the private copy at `path` into this record.
+    #[cfg(test)]
     pub(super) fn parse(&mut self, path: &Path) {
-        let file = match std::fs::File::open(path) {
-            Ok(file) => file,
-            Err(error) => {
-                self.problems
-                    .push(format!("output copy unreadable: {error}"));
-                return;
+        match std::fs::File::open(path) {
+            Ok(file) => {
+                let parsed = parse(std::io::BufReader::with_capacity(1 << 16, file));
+                self.apply(parsed);
             }
-        };
-        let mut deserializer =
-            serde_json::Deserializer::from_reader(std::io::BufReader::with_capacity(1 << 16, file));
-        let summary = match Summary::deserialize(&mut deserializer).and_then(|summary| {
-            deserializer.end()?;
-            Ok(summary)
-        }) {
+            Err(error) => self
+                .problems
+                .push(format!("output copy unreadable: {error}")),
+        }
+    }
+
+    /// Record a parse of the stream, made while it was forwarded.
+    pub(super) fn apply(&mut self, parsed: Parsed) {
+        let summary = match parsed.0 {
             Ok(summary) => summary,
-            Err(error) => {
-                self.problems
-                    .push(format!("output is not one JSON array: {error}"));
+            Err(problem) => {
+                self.problems.push(problem);
                 return;
             }
         };
