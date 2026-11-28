@@ -129,8 +129,12 @@ shape passed without it.
 ## Consequences
 
 - A warm run's Sail-side cost is a metadata walk of about 7,100 files and the
-  export decode, not a 2.5 GB reread. Measured in product in the
-  [batch record](../validation/kani-batch.md).
+  export decode, about 70 ms rather than S1's 7.4 s. In the
+  [batch record](../validation/kani-batch.md), `arrayvec` is within 0.2% of
+  direct `cargo kani -j8` warm. `s2n-quic-core` is 5–13% slower, because a few
+  Kissat harnesses' solve time depends on the absolute target and bundle paths
+  in the GOTO program. Path independence belongs to the fork and to the signed
+  tier's fixed-path rules.
 - Results now depend on a kept build, as `cargo kani`'s do. A corrupted target
   can produce a wrong build only as far as Cargo's fingerprints allow, the same
   exposure as direct Kani. Removing the target directory is always safe.
