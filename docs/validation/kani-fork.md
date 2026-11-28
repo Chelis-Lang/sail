@@ -1,13 +1,156 @@
 # Kani fork: deterministic output and stock conformance
 
-Status: **passes.** The bundle of Sail's Kani fork, `Chelis-Lang/kani`
-release `sail-kani-0.68.0-1`, gives byte-identical CBMC input for 49 of 49
-harnesses across ten rebuilds from one checkout path (S3's rule needs 99%).
-On the fast corpus and s2n-quic-core it agrees with stock Kani 0.68.0 on
-every verdict and on every check of all 100 harnesses (44,623 checks), with
-the vtable sanity-check description as the one masked field. Sail's Kani
-runtime is now this bundle, with stock 0.68.0 kept as the oracle
-([ADR 0187](../decisions/0187-kani-deterministic-output-fork.md)).
+Status: **passes with release 2.** Sail's Kani runtime is `Chelis-Lang/kani`
+release `sail-kani-0.68.0-2`, with stock Kani 0.68.0 kept as the oracle
+([ADR 0187](../decisions/0187-kani-deterministic-output-fork.md)). Its CBMC
+input is byte-identical for 49 of 49 harnesses across ten rebuilds from one
+checkout path (S3's rule needs 99%), and on the fast corpus and s2n-quic-core
+it agrees with stock on every verdict and every check of all 100 harnesses
+(44,623 checks), with the vtable sanity-check description as the one masked
+field. Release 2 adds the sixth determinism cause's fix, which makes a
+contract harness with `old()` snapshots reproducible (stock and release 1: 10
+distinct inputs in 10 rebuilds; release 2: 1), and a hidden
+`--harness-order` driver option that Sail uses to start long harnesses first.
+Paths in the GOTO program were studied: they do not reach the SAT formula, and
+nothing was built for them.
+
+## Release 2
+
+| | |
+|---|---|
+| Branch | `sail/0.68.0` at `65ade112`: release 1's `320178f6` and `ecf42b98`, then `b358df58` (`old()` snapshots in a `BTreeMap`), `ff175806` (`--harness-order`), `65ade112` (fork note) |
+| Bundle build | `sail-bundle.yml` run 46155599807, dispatched with `sail-kani-0.68.0-2`; a build-only run of the same tree minus the note commit (46153211163) gave the bundle the experiments below used before release |
+| Release | prerelease `sail-kani-0.68.0-2` at `65ade112`: `kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz`, 140,357,018 bytes, sha256 `f9e298783f00ff9744cc9af1c26c057d25fa1d7ae069dc2c3e132e24d7f6a68d`, and its `.sha256` file |
+| Sail pin | `engine/kani/fork-bundle-linux.json`, regenerated from the released archive (the generator reproduces release 1's pin byte for byte from its archive) |
+| Host | one `c7i.8xlarge` (32 vCPU, 61 GiB), us-east-2, Ubuntu 24.04, kernel 7.0.0-1018-aws, lane `kani-fork2`, 2026-11-28 |
+
+Against release 1 the archive has the same 120 file names, modes and empty
+directory. Thirteen files differ: `kani-driver` (the option), `kissat`
+(build date and host), the macro source
+`library/kani_macros/src/sysroot/contracts/shared.rs`, the three
+`libkani_macros.so` builds, and the six Kani library archives built against
+them. `kani-compiler`, CBMC, `goto-cc`, `goto-instrument` and every Rust
+library are byte-identical to release 1 and so to stock.
+
+### Sixth cause: `old()` snapshots
+
+S8 found that Kani's contract macros collect the expressions lifted out of
+`old(...)` in a `HashMap` and emit the `let` statements that snapshot them in
+its iteration order, which is seeded afresh every time the macro runs. Kani
+0.68.0 has the same code. The fix collects them in a `BTreeMap` keyed by the
+generated name, ported unchanged from S8's patch.
+
+Fixture: `corpus/kani/old-snapshots`, one `proof_for_contract` harness on a
+function whose postcondition takes four `old()` snapshots (run on the host
+without its `[workspace]` line, outside any workspace). Ten rebuilds per arm
+from one checkout path, fresh target each, real runs,
+`cargo kani -Z function-contracts -Z unstable-options -j 4 --output-format terse`:
+
+| Arm | Distinct L1 symbol tables | Distinct L2 CBMC inputs | Verdict |
+|---|---|---|---|
+| stock 0.68.0 | 10 of 10 builds | 10 of 10 | successful in all 10 |
+| release 1 | 10 of 10 | 10 of 10 | successful in all 10 |
+| release 2 | **1** | **1** | successful in all 10 |
+
+Release 1 already removes S3's five causes, so its remaining variation is
+this one. Stock against release 2, build 1 of each: the same 342 checks (333
+`SUCCESS`, 9 `FAILURE`), exact.
+
+### Start order: `--harness-order`
+
+Kani sorts harnesses by source location, then hands that list to an indexed
+parallel iterator, which splits it between workers before any starts. The
+fork option replaces only the start order: a queue gives each idle worker the
+next listed harness, unlisted ones follow in Kani's order, unknown names are
+ignored, and results are still collected in Kani's order. Without the option
+the code path is unchanged. Driver unit tests cover the schedule, start order,
+reporting order and fail-fast abort; all 105 `kani-driver` tests pass.
+
+On the host, release 1 and the pre-release build without the option gave the
+same arrayvec pilot output, apart from timing, thread numbers and the install
+prefix. On `s2n-quic-core`, warm, `-j 8`, the pre-release build without the
+option and then with an order file listing the harnesses longest first by the
+first run's export:
+
+| | Without the option | Longest first |
+|---|---|---|
+| Wall | 278.5 s | 241.4 s |
+| CBMC start of `alloc_test`, `vectored_copy_fuzz_test` (the two longest) | 38.7 s, 43.9 s after the first harness | 1.1 s, 1.4 s |
+| Export: harness order, statuses, checks | | identical |
+| Terse output | | identical as a multiset; streamed result lines come in completion order, as stock already prints them under `-j` |
+
+One pair of runs, so the wall times show the effect, not its size; the batch
+gate below measures it.
+
+A missing order file fails before any work:
+``Failed to read the harness order file `…`: No such file or directory``.
+
+### Paths in the CBMC input
+
+A3 saw two Kissat harnesses in `s2n-quic-core` take about 20% longer in one
+arm, and the time followed the absolute target and bundle paths. To find
+where paths enter, the same release-1 bundle was installed twice, at
+`~/fork1home` and at the longer `~/p/install-b-with-a-longer-name`, and each
+project was built in the project's own target (arm A) and in
+`~/p/target-b-elsewhere` (arm B). A wrapper captured every CBMC input.
+
+- **Bytes.** No CBMC input was byte-identical between the arms (0 of 9 pilot,
+  0 of 40 `s2n-quic-core`). After replacing arm A's install prefix with arm
+  B's, all 49 were. Per harness, the install path appears in exactly two
+  strings, the directory and file name of the bundle's `kani_lib.c`, which
+  `goto-cc` records in source locations. The target path is in no input; it
+  reaches CBMC only as its file argument. Rust standard library locations
+  carry the bundle build machine's path
+  (`/home/runner/.rustup/toolchains/…`), the same for every install, and
+  dependency sources carry `CARGO_HOME`.
+- **Formula.** For `vectored_copy_fuzz_test` and `oracle_test`, the DIMACS
+  output of each arm's own CBMC on its own input and argument list was
+  identical, clauses and comments (9,565,939 and 5,602,871 lines). Under
+  `--external-sat-solver kissat`, a wrapper hashed every formula CBMC passed
+  to Kissat: the same 7 and 5 formulas in both arms, in all three rounds.
+- **Time.** Both arms of both harnesses ran side by side, three rounds, full
+  CBMC and Kissat: `vectored_copy_fuzz_test` 237.5, 238.3, 237.6 s against
+  237.4, 238.2, 238.0 s; `oracle_test` 145.5, 145.8, 145.6 s against 145.0,
+  145.4, 145.4 s. Every property status was equal.
+- **What a user sees.** The `kani_lib.c` path is printed in the location and
+  trace of checks in Kani's C library, for example the `__rust_dealloc`
+  alignment checks (46 of `oracle_test`'s 1,820 properties differ between the
+  arms only there). Stock prints its own install path in the same field.
+
+So paths do not change what CBMC or Kissat compute, and mapping them to fixed
+prefixes cannot recover A3's gap. Nothing was built: `goto-cc` records the
+real working directory, so a fixed prefix would need rewriting the GOTO
+binary or precompiling Kani's C library into the bundle, for no solver
+effect. The gap's cause is outside the GOTO program; see the batch record.
+
+### S3 rule and stock-versus-fork with release 2
+
+The release 1 method below, unchanged, with release 2 installed by
+`cargo kani setup --use-local-bundle` (sha256 checked; all 120 files match
+the new pin) and stock from `cargo install`.
+
+| Project | Builds | L1 identical | L2 identical |
+|---|---|---|---|
+| arrayvec pilot | 10, all real runs | 9 of 9 | 9 of 9 |
+| s2n-quic-core | 10: build 1 real, 2 to 10 byte-only | 40 of 40 | 40 of 40 |
+| lading_throttle | 2 real | 17 of 17 | 17 of 17 |
+| x86_64 | 2 real | 34 of 34 | 34 of 34 |
+
+Stock across its two real builds: arrayvec 8 of 9, lading 9 of 17, x86_64
+23 of 34 at L2.
+
+| Project | Harnesses | Checks | Kani summary | Exact | Prefixes mapped | Vtable description masked |
+|---|---|---|---|---|---|---|
+| arrayvec pilot | 9 | 2,127 | identical (6 verified, 3 failed by design) | 2 of 9 | 2 of 9 | **9 of 9** |
+| lading_throttle | 17 | 4,374 | identical (17 verified) | 9 of 17 | 9 of 17 | **17 of 17** |
+| x86_64 | 34 | 6,757 | identical (34 verified) | 34 of 34 | 34 of 34 | **34 of 34** |
+| s2n-quic-core | 40 | 31,365 | identical (40 verified) | 1 of 40 | 20 of 40 | **40 of 40** |
+
+Statuses are equal in every project. Release 2 against itself, build 1
+against build 2: exact on every harness of arrayvec, lading and x86_64.
+
+The sections below record release 1's qualification, which release 2 repeats
+above.
 
 ## The fork and its bundle
 

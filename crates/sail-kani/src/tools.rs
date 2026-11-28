@@ -36,7 +36,7 @@ const RUST_TREE: &str = "f2fdf9b82a0521dd8c88fc10cef8e217cf42d855252786492564d82
 
 /// Release of Sail's Kani fork whose bundle is the runtime (ADR 0187). Stock
 /// Kani 0.68.0 is the conformance oracle and is never staged by this crate.
-pub const RUNTIME_RELEASE: &str = "sail-kani-0.68.0-1";
+pub const RUNTIME_RELEASE: &str = "sail-kani-0.68.0-2";
 
 /// A tool-payload refusal; no backend outcome follows.
 #[derive(Debug)]

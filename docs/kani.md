@@ -12,7 +12,7 @@ sail engine status --backend kani
 ```
 
 Setup downloads the pinned Kani 0.68.0 bundle from Sail's fork,
-`Chelis-Lang/kani` release `sail-kani-0.68.0-1`, and six original Rust
+`Chelis-Lang/kani` release `sail-kani-0.68.0-2`, and six original Rust
 component archives. The fork writes the same checks as stock Kani 0.68.0 with
 byte-identical CBMC input across rebuilds; the one text difference is the
 description of Kani's internal "Correct CBMC vtable size" sanity check
@@ -47,6 +47,12 @@ several GiB each, so set `--jobs` on memory-limited hosts. Harnesses are found
 from the build's `kani-metadata.json` files; a run over every harness refuses
 if any built harness has no result. One `--harness` without `--jobs` runs that
 harness alone with Kani's sequential default.
+
+Each batch records every harness's wall time beside the project's kept target.
+The next parallel batch starts the harnesses with a recorded time longest
+first, so a long harness is not left to start last. Harnesses without a
+recorded time follow in Kani's own order. The order changes only when each
+harness starts: the harnesses that run and the results are the same.
 
 Use `--project DIR` for another project and `--cargo-home DIR` for its prepared
 Cargo home. Checks run offline. Each project keeps one build target under

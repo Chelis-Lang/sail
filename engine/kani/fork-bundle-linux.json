@@ -4,11 +4,11 @@
   "cbmc_version": "6.11.0",
   "host": "x86_64-unknown-linux-gnu",
   "fork_repo": "Chelis-Lang/kani",
-  "fork_commit": "ecf42b9876eae2e8978d3520b565c7e3d842fd67",
-  "release_tag": "sail-kani-0.68.0-1",
-  "url": "https://github.com/Chelis-Lang/kani/releases/download/sail-kani-0.68.0-1/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz",
-  "archive_bytes": 140334843,
-  "archive_sha256": "b0b2561a4dfa6deaba292bd1775f5c217371dbaed6cc1be942efd6f50c0b97cb",
+  "fork_commit": "65ade1128456ef533bf8c3cdb13149656bab6e6c",
+  "release_tag": "sail-kani-0.68.0-2",
+  "url": "https://github.com/Chelis-Lang/kani/releases/download/sail-kani-0.68.0-2/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz",
+  "archive_bytes": 140357018,
+  "archive_sha256": "f9e298783f00ff9744cc9af1c26c057d25fa1d7ae069dc2c3e132e24d7f6a68d",
   "rust_toolchain": "nightly-2026-08-21-x86_64-unknown-linux-gnu",
   "rustc_version": "rustc 1.100.0-nightly (8925ea358 2026-08-20)",
   "files": {
@@ -183,18 +183,18 @@
       "executable": false
     },
     "playback/lib/libkani_macros.so": {
-      "bytes": 21156136,
-      "sha256": "5fa698d4c2dcf749e7ebf8cc124590e55b14461ed31a5c871d6b5685459cc67e",
+      "bytes": 21286072,
+      "sha256": "565fcdeacc5cd9eb1b785a4117aebd5bcd981d7e0da5e045f07219221c2f0f27",
       "executable": true
     },
     "playback/lib/libkani_core-03a4ee668ce1f9e3.rlib": {
       "bytes": 185024,
-      "sha256": "c4df85277330700312782475e0483a46134e3342cdfc96f4826d81f4c73ebb0d",
+      "sha256": "353a29562c219804934354c64db0152c88510aacf3bc4ae86959f462859e9fc5",
       "executable": false
     },
     "playback/lib/libkani.rlib": {
       "bytes": 954346,
-      "sha256": "e30f1500c40379de2d6007e329c42ff7a9cc9865b274061a2b25e9ee597e6e7b",
+      "sha256": "9c8290b90bcc25809a3ebe495e16ad9dc4e90f82d64165314da0cce54641c5e6",
       "executable": false
     },
     "playback/lib/libstd.rlib": {
@@ -239,12 +239,12 @@
     },
     "bin/kissat": {
       "bytes": 529600,
-      "sha256": "363373e57b84f2d7147dfa38fd6815f538700fbfab870ad12ac9769273bc70cb",
+      "sha256": "bbd0fc59203e4a694b733075b7f8c9cfb2100e6b00b8b644d214d827e3cf88e6",
       "executable": true
     },
     "bin/kani-driver": {
-      "bytes": 8484328,
-      "sha256": "b08ff1ae262479fd96520fdbc72396888396de3481907d26411e137a63ce12d3",
+      "bytes": 8545776,
+      "sha256": "7ef61aeac87e6bbdf7c6bc6d780569900272e7129476f7d5e26155b5d23e3c41",
       "executable": true
     },
     "bin/cbmc": {
@@ -254,7 +254,7 @@
     },
     "lib/libkani_core-47948813a3681a94.rlib": {
       "bytes": 184124,
-      "sha256": "68c271bd1992d925936f5ec495e56ab0050fdea4d5692288268da79c315274ed",
+      "sha256": "7f883e7641821297d82cb7212a778439e6d86e6796fec25c632cf56b6532a82f",
       "executable": false
     },
     "lib/rustlib/x86_64-unknown-linux-gnu/lib/libversion_check-92a0a33946ccc8cb.rlib": {
@@ -428,28 +428,28 @@
       "executable": false
     },
     "lib/libkani_macros.so": {
-      "bytes": 21156136,
-      "sha256": "5fa698d4c2dcf749e7ebf8cc124590e55b14461ed31a5c871d6b5685459cc67e",
+      "bytes": 21286072,
+      "sha256": "565fcdeacc5cd9eb1b785a4117aebd5bcd981d7e0da5e045f07219221c2f0f27",
       "executable": true
     },
     "lib/libkani.rlib": {
       "bytes": 605428,
-      "sha256": "297e81a3ccfb1ac289e53e911eda8fe7e6231062ff6c5662875b354dc42450ea",
+      "sha256": "690f60924a1610996a17409bfb8e1f6995c715b07480daccbf48a64bb82d9d72",
       "executable": false
     },
     "lib/libstd.rlib": {
       "bytes": 32620,
-      "sha256": "70cbfde228b09561e23315ac254a463efb6bc7f206f51595bae622d896ccc211",
+      "sha256": "69c0c8e61b96e12f899b860ddc114c10b2df8979362bb0d21572241385513b96",
       "executable": false
     },
     "no_core/lib/libkani_core.rlib": {
       "bytes": 184520,
-      "sha256": "6ed43bad8940c995f76fd2ad8209d751d01978c62f5d5b8deeb865d218a1e5f6",
+      "sha256": "126befb382d895c856d64efde73f1c0867ab22d6d5fb0a35f99607d65adece0a",
       "executable": false
     },
     "no_core/lib/libkani_macros.so": {
-      "bytes": 21162264,
-      "sha256": "bbc29137dd555ed29571cfae1704e2e4017c78329d7cec561c48e0132ace27f1",
+      "bytes": 21288352,
+      "sha256": "3c42fda3ea49beac1aba0bc3f7588b14a0c14dcc132bd0fe65097a6f40274776",
       "executable": true
     },
     "license-notes.txt": {
@@ -568,8 +568,8 @@
       "executable": false
     },
     "library/kani_macros/src/sysroot/contracts/shared.rs": {
-      "bytes": 10380,
-      "sha256": "a8df9244d86742adaf1bdfd991d1b6882962a6797b764d6824306f02024360e7",
+      "bytes": 10567,
+      "sha256": "2a431f491d1648918dd9aeaa23bc99dfc100509434ecca6a5f7a8afac32dc7c5",
       "executable": false
     },
     "library/kani_macros/src/sysroot/contracts/check.rs": {
