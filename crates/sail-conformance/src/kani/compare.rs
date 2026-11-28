@@ -98,7 +98,7 @@ const MAX_LISTED: usize = 20;
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct KaniComparison {
     /// Differences outside [`VARIANCE`], one line each (the first
-    /// [`MAX_LISTED`] per section, then a count).
+    /// `MAX_LISTED` per section, then a count).
     pub differences: Vec<String>,
     /// Named fields that differed, with how many values.
     pub variances: BTreeMap<String, usize>,

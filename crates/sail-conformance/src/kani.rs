@@ -3,7 +3,7 @@
 //!
 //! The oracle is the original Kani driver at the same pin, run without Sail,
 //! with the same argv, environment and project bytes, at least twice per
-//! harness. [`compare`] checks one pair of [`record::KaniRunRecord`]s field by
+//! harness. [`compare()`] checks one pair of [`record::KaniRunRecord`]s field by
 //! field: exit status, every property record (property id, class,
 //! description, location, status), counts, the failed-check list, the backend
 //! configuration, the rest of the export, and every stdout and stderr line.
