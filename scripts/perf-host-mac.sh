@@ -40,6 +40,7 @@ host_of() {
 }
 
 ssh_opts() {
+  [ -z "${SAIL_PERF_SSH_CONFIG:-}" ] || printf -- '-F %s ' "$SAIL_PERF_SSH_CONFIG"
   echo -i "$state_dir/$1.pem" -o StrictHostKeyChecking=accept-new \
     -o UserKnownHostsFile="$state_dir/$1.known_hosts" -o ServerAliveInterval=30 \
     -o ConnectTimeout=10

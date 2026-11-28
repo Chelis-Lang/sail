@@ -40,8 +40,11 @@ after a qualified GitHub release is published (ADR 0098).
 The owner authorized `sail-solve` and its public dependency set. The current stable
 registry release is `0.3.0`, following `0.2.0` and initial prerelease
 `0.2.0-rc.1`. Publication does not close the wider performance goals. The CLI
-package retains the `sail` executable and installs `sail-solve-z3` and
-`sail-runtime-worker` beside it. Contributor tools remain unpublished.
+package retains the `sail` executable and installs `sail-solve-z3`,
+`sail-runtime-worker` and `sail-kani-supervise` beside it. Contributor tools
+remain unpublished. Release archives ship the same binaries in `bin/`:
+`scripts/release.sh` refuses a stage without `sail-kani-supervise`, and
+`scripts/release-shipped.py verify` refuses an index that lacks it.
 
 `sail-dive` depends on D.I.V.E.'s `dive-api` and `dive-ir` at an exact version
 from crates.io ([ADR 0172](decisions/0172-native-temporal-in-main-workspace.md)),

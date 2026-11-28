@@ -139,6 +139,13 @@ above.
    parity and harness-kind ADRs.
 9. **Receipt identity and the ledger.** The record says only local or shared.
    Keys, signatures and the ledger's backend and tier columns are later work.
+   *Update (2026-11-28):* `sail-ledger` holds Verus function verdicts only,
+   and the output report's `evidence_tier` is its one tier column; native
+   temporal results have none. The `sail verify --backend kani` documents now
+   carry `backend: kani` and an `evidence_tier` per harness in the output
+   report's vocabulary, derived from this record's `tier`. A ledger across
+   backends lands with the `kani-v1` receipts, which first persist Kani
+   results.
 
 ## Consequences
 

@@ -292,6 +292,12 @@ fn nothing_upgrades_across_tiers() -> Result<(), String> {
         );
     }
     assert_eq!(EvidenceTier::from(Tier::Bounded), EvidenceTier::Bounded);
+    let reported = crate::output::EvidenceTierName::from(Tier::Bounded);
+    assert_eq!(reported, crate::output::EvidenceTierName::Bounded);
+    assert_eq!(
+        serde_json::to_value(reported).map_err(|e| e.to_string())?,
+        serde_json::to_value(Tier::Bounded).map_err(|e| e.to_string())?
+    );
 
     // Inductive strength exists only on a covering success, still bounded.
     let inductive = parts(
