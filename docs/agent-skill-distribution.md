@@ -57,11 +57,11 @@ reviews. A submission acknowledgement is not a published listing. A listing is
 not evidence that users completed verification successfully. Record these
 outcomes separately; use install counts only where the service exposes them.
 
-The canonical package describes the published Sail `0.2.0` workflows, including
-standalone verification and repair, background preparation and cache budgets.
-The refreshed exports below use merged source
-`d8e6c3407d8194a6c39f25353364fe0eba52ea7e`; the skill metadata version remains
-`1.0.0`. Registry wrapper versions are independent of both versions.
+The canonical package describes the published Sail `0.3.1` workflows. The
+Sail 0.3.1 exports use the tagged source `v0.3.1`,
+`f01027f6c05896be487cd2e3630c20e6db489605`; the skill metadata version remains
+`1.0.0`. Registry wrapper versions are independent of both versions. Earlier
+exports used `d8e6c3407d8194a6c39f25353364fe0eba52ea7e`.
 
 ## Distribution landscape
 
@@ -71,9 +71,9 @@ requirements can change; verify the current flow before sending anything.
 
 | Channel | Route and fit | Checked disposition |
 | --- | --- | --- |
-| [ClawHub](https://docs.openclaw.ai/clawhub) | Versioned folder upload with source provenance | Published `1.0.0`; normal CLI install passed and all four files match source |
-| [Tessl](https://tessl.io/registry/jeffreykent/sail-verification) | Versioned hosted package | Updated to wrapper `1.0.3`; moderation passed and clean install matches source |
-| [Agent Skill Hub](https://doc.agentskillhub.dev/guide/publishing) | Public GitHub import and source refresh API | Refreshed to `2026.11.04`; source revision, manifest and clean install verified |
+| [ClawHub](https://docs.openclaw.ai/clawhub) | Versioned folder upload with source provenance | `1.0.0` public; `1.0.1` and `1.1.0` from `f01027f6` pending its scans |
+| [Tessl](https://tessl.io/registry/jeffreykent/sail-verification) | Versioned hosted package | Wrapper `1.1.0` from `f01027f6`; clean install matches source |
+| [Agent Skill Hub](https://doc.agentskillhub.dev/guide/publishing) | Public GitHub import and source refresh API | Service shut down; the refresh endpoint returns an error |
 | [skills.sh](https://www.skills.sh/docs/faq) | Public GitHub installation; genuine aggregate installs drive discovery | Clean GitHub install passed; owner-filtered search still returns no result |
 | [Skillstore](https://skillstore.io/submit) | Anonymous skill-folder submission and automated review | Original listing is public; updated-source submission is in review |
 | [Skill.Fish / MCP Market](https://github.com/knoxgraeme/skillfish) | One repository-submission channel serving both catalogs | Repository remains queued; resubmission reports already queued, search returns 403 |
@@ -89,13 +89,29 @@ requirements can change; verify the current flow before sending anything.
 | [skills.rest](https://skills.rest/contribute) | Public repository/folder form, automatic indexing | Submission succeeded; service says indexing occurs within 24 hours |
 | [FindSkills](https://findskills.org/) | Indexes GitHub and ClawHub | Public search does not return the exact skill; no verified submission route |
 | [Tencent SkillHub](https://skillhub.cn/dashboard/publish) | Individual publication requires account and real-name verification | Owner-only identity verification remains outstanding |
-| [LobeHub](https://lobehub.com/skills) | Public GitHub import through the official SDK | Published `1.0.1`; anonymous download contains all four canonical files |
+| [LobeHub](https://lobehub.com/skills) | Public GitHub import through the official SDK | `1.0.1` public from `d8e6c340`; `f01027f6` import queued |
 
 New accounts, fees and outreach messages require the owner's involvement; do not
 silently create accounts or buy promotion. A challenged or failed request does
 not establish that a skill is absent from an index.
 
 ## Listing state
+
+Sail 0.3.1 refresh, from `f01027f6`:
+
+- **ClawHub:** CLI `0.25.0` uploaded `1.0.1` and `1.1.0` with source repository,
+  commit, ref `v0.3.1` and path flags. Both are pending the service's secret and
+  security scans; `1.0.0` remains the public version until one completes.
+- **Tessl:** wrapper `1.1.0` with repository/homepage/license/author metadata and
+  `LICENSE.md`. A clean install with CLI `0.119.0` retained the skill, both
+  references and the license byte for byte.
+- **Agent Skill Hub:** the service has shut down. Its listing returns 410 and the
+  refresh endpoint reports the shutdown, so no refresh was possible.
+- **LobeHub:** the public import API queued `chelis-lang-sail-sail-verification`
+  from `main`, whose skill folder matches `v0.3.1`. The hosted version is still
+  `1.0.1` from `d8e6c340` until the import completes.
+
+The entries below record the earlier `d8e6c340` exports.
 
 - **ClawHub: public and installed.**
   https://clawhub.ai/jeffreykentjr/skills/sail-verification
