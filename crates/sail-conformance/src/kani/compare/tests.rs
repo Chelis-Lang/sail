@@ -455,7 +455,7 @@ fn only_the_exact_supervisor_entries_are_mapped() {
             .contains_key("sail:integrity supervision")
     );
     // Each entry must be exactly the supervisor's, and only on Sail's side.
-    let changes: [fn(&mut KaniRunRecord); 4] = [
+    let edits: [fn(&mut KaniRunRecord); 4] = [
         |r| {
             r.environment
                 .insert("SAIL_KANI_REAL_BIN".into(), "/elsewhere/bin".into());
@@ -472,9 +472,9 @@ fn only_the_exact_supervisor_entries_are_mapped() {
             r.environment.remove("SAIL_KANI_REAL_BIN");
         },
     ];
-    for change in changes {
+    for edit in edits {
         let mut changed = supervised(fork.clone());
-        change(&mut changed);
+        edit(&mut changed);
         assert!(!compare(&stock, &changed).clean());
     }
     let mut direct = supervised(fork.clone());
