@@ -1,9 +1,10 @@
 # The pinned Kani conformance corpus (ADR 0183). Every project is pinned by
-# full commit; `package` is the directory whose harnesses are checked.
-# `ci_args` are the project's own arguments after `cargo kani`. The current
-# Sail CLI takes none of them, so neither arm passes them; the report says so.
-# `default_unwind` is the bound both arms pass for harnesses without
-# `#[kani::unwind]`, because the current CLI requires `--unwind` (ADR 0156).
+# full commit, or is an in-tree fixture named by `path`; `package` is the
+# directory whose harnesses are checked. `ci_args` are the project's own
+# arguments after `cargo kani`; both arms pass them, Sail through its
+# pass-through options (ADR 0184). `default_unwind`, where set, is the
+# `--unwind` both arms pass for harnesses without `#[kani::unwind]`; without
+# it neither arm passes one, as the project's own CI does not.
 # `expected` records direct Kani's outcomes at pin time as metadata only.
 schema_version = 1
 kani_version = "0.68.0"
@@ -35,7 +36,6 @@ package = "."
 tier = "fast"
 license = "MIT OR Apache-2.0"
 ci_args = ["--all-features"]
-default_unwind = 8
 lock = "corpus/kani/x86_64.Cargo.lock"
 lock_sha256 = "7fe72df7b522e24f73c6094e0c527ff2de98767181295e3b70c3ad70421ac490"
 expected = "34 harnesses with --all-features (8 should_panic), all successful"
@@ -51,6 +51,14 @@ ci_args = ["--solver", "cadical"]
 default_unwind = 12
 expected = "17 harnesses, all successful"
 
+[[project]]
+name = "run-modes"
+path = "corpus/kani/run-modes"
+package = "."
+tier = "fast"
+license = "MIT OR Apache-2.0"
+expected = "18 harnesses: 12 successful, 4 counterexamples, 1 insufficient bound, 1 expected panic missing"
+
 # Standard tier: hours, memory-bound (up to 25 GiB per harness).
 
 [[project]]
@@ -60,7 +68,6 @@ commit = "e11382fda8a52979a2f952a789efc616db4ff4e4"
 package = "common/s2n-codec"
 tier = "standard"
 license = "Apache-2.0"
-default_unwind = 8
 lock = "corpus/kani/s2n-quic.Cargo.lock"
 lock_sha256 = "5b7738d19bcb1f51fdb87b8b9a2363a250f21e820df903560fe742e07b6cd2b3"
 expected = "66 harnesses, all successful (8 pin CaDiCaL)"
@@ -72,7 +79,6 @@ commit = "e11382fda8a52979a2f952a789efc616db4ff4e4"
 package = "quic/s2n-quic-core"
 tier = "standard"
 license = "Apache-2.0"
-default_unwind = 8
 lock = "corpus/kani/s2n-quic.Cargo.lock"
 lock_sha256 = "5b7738d19bcb1f51fdb87b8b9a2363a250f21e820df903560fe742e07b6cd2b3"
 expected = "40 harnesses, all successful (30 pin Kissat, 1 MiniSat)"
@@ -84,7 +90,6 @@ commit = "e11382fda8a52979a2f952a789efc616db4ff4e4"
 package = "quic/s2n-quic-platform"
 tier = "standard"
 license = "Apache-2.0"
-default_unwind = 8
 lock = "corpus/kani/s2n-quic.Cargo.lock"
 lock_sha256 = "5b7738d19bcb1f51fdb87b8b9a2363a250f21e820df903560fe742e07b6cd2b3"
 expected = "6 harnesses, all successful (1 uses stubbing)"
@@ -97,7 +102,6 @@ package = "."
 tier = "standard"
 license = "Apache-2.0"
 ci_args = ["-Z", "unstable-options", "-Z", "stubbing", "-Z", "function-contracts", "-Z", "restrict-vtable", "--harness-timeout", "40m", "--workspace"]
-default_unwind = 8
 host_requires = ["libseccomp 2.6.0 (Ubuntu 24.04 ships 2.5.5; seccompiler needs seccomp_export_bpf_mem)", "-j4 or less on 61 GiB: one harness peaks at 25 GiB"]
 own_kani_pin = "0.67.0"
 expected = "41 harnesses, all successful at -j4 (9 stubbing, 1 should_panic, 1 proof_for_contract)"

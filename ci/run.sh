@@ -536,10 +536,15 @@ RS
       release_build -p sail-conformance --bins
       ./target/release/sail engine status --backend kani >/dev/null 2>&1 ||
         ./target/release/sail engine install --backend kani
+      # Stock Kani is the oracle; Sail runs its fork bundle (ADR 0187).
+      kani_cache="${SAIL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/sail}"
+      stock="$kani_cache/kani-stock-0.68.0-linux-x86_64"
+      [ -d "$stock" ] ||
+        python3 ci/kani-fetch.py --bundle-pin engine/kani/bundle-linux.json --destination "$stock"
       out="${SAIL_CONFORMANCE_OUT:-conformance-out}/kani-$kani_tier"
       ./target/release/sail-conformance kani run --tier "$kani_tier" \
         --rounds "${SAIL_KANI_ROUNDS:-3}" --jobs "${SAIL_KANI_JOBS:-8}" \
-        --sail ./target/release/sail --out "$out/run" "$@"
+        --sail ./target/release/sail --stock-runtime "$stock" --out "$out/run" "$@"
       ./target/release/sail-conformance kani fault --sail ./target/release/sail --out "$out/fault"
       exit 0
     fi
