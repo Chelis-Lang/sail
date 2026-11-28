@@ -129,8 +129,7 @@ mod imp {
                 .map_err(|e| e.to_string())?
                 .with_file_name("sail"),
         };
-        let release = sail_kani::tools::RUNTIME_RELEASE;
-        let sail_stage = kani_root.join(format!("stage-{release}-linux-x86_64"));
+        let sail_stage = kani_root.join(sail_conformance::kani::stage_name());
         if !sail_stage.exists() {
             bootstrap_stage(&sail, &cache)?;
         }

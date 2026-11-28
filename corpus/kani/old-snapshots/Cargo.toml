@@ -1,0 +1,14 @@
+# Fixture for the Kani fork's sixth determinism cause (ADR 0187, release 2):
+# a contract with four old() snapshots; its own workspace.
+[package]
+name = "old-snapshots"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

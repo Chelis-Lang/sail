@@ -6,7 +6,10 @@
 //!
 //! One driver runs per call: one exact harness (the original single-harness
 //! shape), several exact harnesses, or every harness, on a kept per-project
-//! target (ADR 0186).
+//! target (ADR 0186). A parallel batch starts its harnesses longest first by
+//! the times the previous batch on that target reported, through the fork
+//! driver's `--harness-order` (ADR 0187); the order changes when each harness
+//! starts, never which harnesses run or what is reported.
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -33,6 +36,10 @@ use crate::{MAX_CAPTURE_BYTES, Observation, tools::Stage};
 pub const MAX_BATCH_CAPTURE_BYTES: usize = 256 * 1024 * 1024;
 /// Longest admitted child-process budget.
 pub const MAX_PROCESS_LIMIT: Duration = Duration::from_hours(24);
+/// The kept target's record of each harness's last reported wall time.
+const DURATIONS: &str = "sail-durations.json";
+/// Largest admitted duration record.
+const MAX_DURATIONS_BYTES: usize = 16 * 1024 * 1024;
 
 /// A refused, interrupted or incomplete execution; never a backend outcome.
 #[derive(Debug)]
@@ -132,6 +139,7 @@ struct Invocation<'a> {
     process_limit_ms: u128,
     target: String,
     target_kept: bool,
+    harness_order: Vec<String>,
     argv: Vec<String>,
     environment: BTreeMap<String, String>,
     input_closure_authenticated: bool,
@@ -222,6 +230,80 @@ impl Target {
     pub fn directory(&self) -> &Path {
         &self.directory
     }
+
+    /// Each harness's last reported wall time on this target, in
+    /// milliseconds. Empty when nothing is recorded or the record is not
+    /// readable: it only orders work, so it is never a reason to refuse.
+    #[must_use]
+    pub fn durations(&self) -> BTreeMap<String, u64> {
+        let read = || -> Option<BTreeMap<String, u64>> {
+            let bytes = read_bounded(&self.directory.join(DURATIONS), MAX_DURATIONS_BYTES).ok()?;
+            let record: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+            if record["kind"] != "sail-kani-durations" || record["version"] != 1 {
+                return None;
+            }
+            record["harnesses"]
+                .as_object()?
+                .iter()
+                .filter(|(name, _)| order_name(name))
+                .map(|(name, ms)| Some((name.clone(), ms.as_u64()?)))
+                .collect()
+        };
+        read().unwrap_or_default()
+    }
+
+    /// Merge `reported` wall times into the record, replacing it atomically.
+    ///
+    /// # Errors
+    /// `SAIL6304` when the record cannot be written.
+    pub fn record_durations<'h>(
+        &self,
+        reported: impl IntoIterator<Item = (&'h str, u64)>,
+    ) -> Result<(), Error> {
+        let mut harnesses = self.durations();
+        for (name, ms) in reported {
+            if order_name(name) {
+                harnesses.insert(name.to_owned(), ms);
+            }
+        }
+        let record = serde_json::json!({
+            "kind": "sail-kani-durations", "version": 1, "harnesses": harnesses,
+        });
+        let bytes = serde_json::to_vec_pretty(&record).map_err(refuse)?;
+        if bytes.len() > MAX_DURATIONS_BYTES {
+            return Err(refuse("duration record exceeds its bound"));
+        }
+        let partial = self.directory.join(format!("{DURATIONS}.partial"));
+        match std::fs::remove_file(&partial) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(refuse(error)),
+        }
+        let mut file = output(&partial)?;
+        file.write_all(&bytes).map_err(refuse)?;
+        file.sync_all().map_err(refuse)?;
+        std::fs::rename(&partial, self.directory.join(DURATIONS)).map_err(refuse)
+    }
+}
+
+/// A name that can stand on one line of an order file.
+fn order_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 4096 && !name.chars().any(char::is_control)
+}
+
+/// Start order for a parallel batch: the harnesses with a prior time, longest
+/// first, ties by name, restricted to `selected` when it names harnesses.
+/// Harnesses with no prior time are left out; the driver starts them after the
+/// listed ones, in its own order.
+#[must_use]
+pub fn longest_first(durations: &BTreeMap<String, u64>, selected: &[String]) -> Vec<String> {
+    let mut known: Vec<(&String, u64)> = durations
+        .iter()
+        .filter(|(name, _)| selected.is_empty() || selected.contains(name))
+        .map(|(name, ms)| (name, *ms))
+        .collect();
+    known.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    known.into_iter().map(|(name, _)| name.clone()).collect()
 }
 
 fn private_directory(path: &Path) -> Result<(), String> {
@@ -414,6 +496,13 @@ pub fn run_batch(
     if cancel.load(Ordering::SeqCst) {
         return Err(refuse("execution cancelled before observation admission"));
     }
+    // Best effort: the record only orders the next batch's start times, so a
+    // failure to write it leaves this batch's results untouched.
+    let _ = target.record_durations(
+        decoded
+            .iter()
+            .filter_map(|harness| Some((harness.name.as_str(), harness.duration_ms?))),
+    );
     let harnesses = decoded
         .into_iter()
         .map(|decoded| Checked {
@@ -550,6 +639,7 @@ fn invocation<'a>(
     for argument in request.arguments {
         argv.extend(argument.render());
     }
+    let harness_order = order_file(target, request, directory, &mut argv)?;
     argv.extend([
         "--manifest-path".into(),
         text(&project.join("Cargo.toml"))?,
@@ -565,11 +655,35 @@ fn invocation<'a>(
         process_limit_ms: request.process_limit.as_millis(),
         target: text(target.directory())?,
         target_kept: true,
+        harness_order,
         argv,
         environment,
         input_closure_authenticated: false,
         proof_authority: false,
     })
+}
+
+/// Write the start order of a parallel run to `directory/harness-order` and
+/// pass it with `--harness-order`; a sequential run, or a target with no
+/// prior times, keeps Kani's own order and passes nothing.
+fn order_file(
+    target: &Target,
+    request: &Request<'_>,
+    directory: &Path,
+    argv: &mut Vec<String>,
+) -> Result<Vec<String>, Error> {
+    if request.jobs.is_none() {
+        return Ok(Vec::new());
+    }
+    let order = longest_first(&target.durations(), request.harnesses);
+    if !order.is_empty() {
+        let path = directory.join("harness-order");
+        let mut lines = order.join("\n");
+        lines.push('\n');
+        output(&path)?.write_all(lines.as_bytes()).map_err(refuse)?;
+        argv.extend(["--harness-order".into(), text(&path)?]);
+    }
+    Ok(order)
 }
 
 fn new_directory(destination: &Path) -> Result<PathBuf, Error> {
