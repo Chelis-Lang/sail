@@ -14,7 +14,7 @@ pub(crate) const USAGE: &str = "usage:
          pinned corpus. Exits 0 when no harness is `different` or an
          infrastructure error, 1 otherwise, 2 on usage or setup errors.
   fault  runs the fault arm on the fixture crate (default
-         crates/sail-conformance/tests/fixtures/kani-fault; memory cap default
+         corpus/kani/fault-fixture; memory cap default
          1536M). Exits 0 when the control row matches direct Kani and no fault
          gave a Sail claim or a state entry, 1 otherwise.
 
@@ -227,7 +227,7 @@ mod imp {
         sail_cache: &Path,
     ) -> Result<ExitCode, String> {
         let fixture = a.fixture_dir.clone().map_or_else(
-            || repo_root(&a.corpus).join("crates/sail-conformance/tests/fixtures/kani-fault"),
+            || repo_root(&a.corpus).join("corpus/kani/fault-fixture"),
             PathBuf::from,
         );
         let package = fixture

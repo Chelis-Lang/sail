@@ -52,7 +52,7 @@ removed after reading.
 `-j N` driver run per batch, split per harness.
 
 **Fault arm.** `sail-conformance kani fault`, on an in-tree fixture crate
-(`crates/sail-conformance/tests/fixtures/kani-fault`). A stand-in `cbmc`
+(`corpus/kani/fault-fixture`). A stand-in `cbmc`
 (after S6's) injects: the last result cut then exit 6, complete results then
 `SIGKILL`, `SIGKILL` before any result, and a hang. The direct arm runs a
 stage copy holding the stand-in. Sail runs a private copy of its original
