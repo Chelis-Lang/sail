@@ -1010,11 +1010,24 @@ fn one(
     )
     .map_err(|e| Error::arm(e.to_string()))?;
     if !options.keep_targets {
-        for r in &records {
-            let _ = std::fs::remove_dir_all(r.capture.join("target"));
+        for target in direct_targets(&records) {
+            let _ = std::fs::remove_dir_all(target);
         }
     }
     Ok(result)
+}
+
+/// The build targets the direct runs made in their own capture directories,
+/// which the run removes unless asked to keep them. Sail's record names no
+/// target of its own (its kept target, ADR 0186, stays), and a refused Sail
+/// run has no capture at all, whose empty path would otherwise name
+/// `./target` in the working directory.
+fn direct_targets(records: &[&KaniRunRecord]) -> Vec<PathBuf> {
+    records
+        .iter()
+        .filter(|r| r.arm == Arm::Direct && !r.capture.as_os_str().is_empty())
+        .map(|r| r.capture.join("target"))
+        .collect()
 }
 
 /// The Markdown summary of a report.
@@ -1073,4 +1086,56 @@ pub fn summary(report: &Report) -> String {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use super::direct_targets;
+    use crate::kani::record::{Arm, Claim, KaniRunRecord, NoClaim};
+
+    fn record(arm: Arm, capture: &str) -> KaniRunRecord {
+        KaniRunRecord {
+            arm,
+            project: "p".into(),
+            harness: "h".into(),
+            unwind: None,
+            stage: PathBuf::new(),
+            argv: Vec::new(),
+            environment: BTreeMap::new(),
+            capture: PathBuf::from(capture),
+            exit: None,
+            signal: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            export: None,
+            claim: Claim::NoClaim(NoClaim::Refused),
+            refusal: None,
+            sail_exit: None,
+            wall_ms: 0,
+        }
+    }
+
+    #[test]
+    fn only_direct_capture_targets_are_removed() {
+        let first = record(Arm::Direct, "out/runs/1/p/h/direct-1");
+        let second = record(Arm::Direct, "/abs/runs/1/p/h/direct-2");
+        // A Sail run refused before its attempt has no capture: its empty
+        // path must never become `./target`.
+        let refused = record(Arm::Sail, "");
+        let sail = record(Arm::Sail, "/cache/kani/attempt-1/capture");
+        assert_eq!(
+            direct_targets(&[&first, &second, &refused, &sail]),
+            [
+                PathBuf::from("out/runs/1/p/h/direct-1/target"),
+                PathBuf::from("/abs/runs/1/p/h/direct-2/target"),
+            ]
+        );
+        assert_eq!(
+            direct_targets(&[&record(Arm::Direct, ""), &refused]),
+            Vec::<PathBuf>::new()
+        );
+    }
 }

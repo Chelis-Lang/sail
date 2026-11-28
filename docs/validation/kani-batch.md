@@ -1,14 +1,98 @@
 # Kani batch executor: the S1 rule in product
 
-Status: **passes (rerun 2026-11-28).** With Sail's Kani fork release 2 and
-longest-first start order, the batch executor of
-[ADR 0186](../decisions/0186-kani-batch-executor.md) runs `s2n-quic-core` in
-242.5 s against 294.1 s for direct `cargo kani -j8` on a warm target (−17.5%),
-and the nine-harness `arrayvec` pilot in 4.89 s against 4.83 s (+1.2%). Both
-are within the 5% rule, with equal verdicts in every run. The
-[rerun](#rerun-with-fork-release-2-and-longest-first-order-2026-11-28) is
-below. The first gate set failed on `s2n-quic-core` (+12.7%); it is kept
-here unchanged.
+Status: **fails on integrated main (2026-11-28): `arrayvec` +6.5%.** On
+`main` with run modes and integrity supervision added, the
+[integrated rerun](#integrated-main-2026-11-28) runs `s2n-quic-core` in
+235.5 s against 257.9 s for direct `cargo kani -j8` (−8.7%), now with all 40
+harnesses admitted as bounded results, but the nine-harness `arrayvec` pilot
+in 4.78 s against 4.49 s (+6.5%), outside the 5% rule. Verdicts are equal in
+every run. Sail's added time on `arrayvec` is a fixed cost of about 0.3 s per
+run; see the integrated section. The earlier sets are kept unchanged: the
+fork release 2 rerun passed (`s2n-quic-core` −17.5%, `arrayvec` +1.2%,
+before supervision) and the first set failed on `s2n-quic-core` (+12.7%).
+
+## Integrated main (2026-11-28)
+
+What changed since the release 2 rerun: run modes (#836, ADR 0184), so Sail
+now admits `s2n-quic-core`'s Kissat, MiniSat and `kani::cover` harnesses as
+bounded results, and integrity supervision (#835, ADR 0182), so every batch
+runs its driver in a delegated user scope and every `cbmc` and
+`goto-instrument` under `sail-kani-supervise`.
+
+### Environment
+
+| | |
+|---|---|
+| Host | one `r7i.8xlarge` (32 vCPU, Xeon Platinum 8488C, 247 GiB), us-east-2, Ubuntu 24.04, kernel `7.0.0-1018-aws`, lane `kani-int`, 2026-11-28; the same session as the [supervision record's](kani-supervision.md#integrated-main-2026-11-28) integrated runs |
+| Direct | stock Kani 0.68.0 (`cargo install --locked kani-verifier --version 0.68.0`, `cargo kani setup`) in `~/.kani`: `cbmc` sha256 `01ae2ae7…eb1643a`, `kissat` `53e430ee…098fecab` |
+| Sail | `main` at `3f36b3c7` plus the conformance cleanup fix (`5b38ab8a`), release build, fork release `sail-kani-0.68.0-2` (same `cbmc`; `kissat` `bbd0fc59…cf88e6`) |
+| Projects | as before: `arrayvec` 0.7.8 pilot (`Chelis-Lang/sail` at `b22a60f7`, `spikes/kani-pilot/pilot`), and `s2n-quic-core` at `e11382fd` with S3's `Cargo.lock` |
+
+The arms, warm-ups and alternation are the release 2 rerun's (the same
+script with new paths): `cargo kani -j8 --output-format terse` against
+`sail verify --backend kani --project P --jobs 8 --output json`, each
+warmed once, then three rounds.
+
+### Results
+
+Median wall in seconds (range), median user CPU seconds.
+
+| Project | Arm | Rounds | Wall | User | Against direct |
+|---|---|---|---|---|---|
+| `arrayvec` | direct | 3 | 4.49 (4.41–4.54) | 14.14 | |
+| `arrayvec` | sail | 3 | 4.78 (4.71–4.80) | 14.59 | **+6.5%** |
+| `s2n-quic-core` | direct | 3 | 257.91 (254.85–268.88) | 1073.0 | |
+| `s2n-quic-core` | sail | 3 | 235.54 (235.42–236.43) | 1024.5 | **−8.7%** |
+
+Warm-ups, which also build: `arrayvec` direct 5.15 s, Sail 5.52 s;
+`s2n-quic-core` direct 285.0 s, Sail 275.5 s (Kani's own order).
+
+**Verdicts.** `arrayvec`: every run reports 6 successes and the same 3
+failures; Sail decodes 6 `bounded_success`, 2 `counterexample` and 1
+`bound_insufficient`. `s2n-quic-core`: every direct run reports 40 of 40
+successful, and every Sail run admits all 40 as `bounded_success` with clean
+supervision evidence (the release 2 rerun admitted none of them). Each timed
+Sail round passed a `harness-order` file; on `s2n-quic-core` it starts with
+`alloc_test`, `insert_test` and `vectored_copy_fuzz_test`.
+
+**Against the pass rule.** `s2n-quic-core` passes. `arrayvec` fails: +6.5%
+against the 5% rule. Sail took 0.29 s more than direct at the median, and
+was slower in every round; in the release 2 rerun, before supervision, the
+gap was 0.06 s.
+
+**Where the fixed cost goes** (diagnostic, not a gate: five more runs of
+each arm on the quiet host after the gates). Direct took a median 4.50 s;
+Sail 4.81 s (+0.31 s); Sail with no user session, so the driver runs without
+a delegated scope and memory supervision is reported unavailable while the
+stand-in still checks exit, output and deadline, 4.69 s (+0.19 s). Creating
+an empty delegated user scope takes 0.01 s. So about 0.12 s goes with
+delegated memory supervision and about 0.13 s with the stand-in's per-process
+work, on top of the 0.06 s Sail cost before supervision. On `s2n-quic-core`
+the same cost is under 0.2% of the run, and the start order more than repays
+it.
+
+### Limits
+
+- One host, three timed rounds per arm.
+- Direct's `arrayvec` median here (4.49 s) is lower than on the release 2
+  rerun's `c7i.8xlarge` (4.83 s), so the fixed cost weighs more.
+
+### Attempts
+
+| # | Arm | Result | Cause |
+|---|---|---|---|
+| 1 | first gate set, `s2n-quic-core` | Sail +12.7% | not isolated; not the target or bundle paths (fork record) |
+| 2 | release 2 rerun, both projects | passes: `arrayvec` +1.2%, `s2n-quic-core` −17.5% | |
+| 3 | integrated main, both projects | `arrayvec` +6.5% fails; `s2n-quic-core` −8.7% | fixed per-run cost on `arrayvec` |
+
+### Evidence
+
+`2026-11-28-kani-integrated.tar.gz`, 796,877,649 bytes, sha256
+`8b79eb6218948f6ec88602a737580b508f1a9666b15c191fc4b5718d99932781`, shared with the
+[supervision record](kani-supervision.md#evidence): the gate script, every
+GNU `time` file, direct outputs, Sail result documents, each Sail round's
+`request.json` and `harness-order` file, the summaries and the overhead
+diagnostic.
 
 ## First gate set (2026-11-28)
 

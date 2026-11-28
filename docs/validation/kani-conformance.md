@@ -1,8 +1,11 @@
 # Kani conformance
 
 Status: fast tier passes over three rounds and the fault arm passes, on one
-native host. The Sail side is the current per-harness CLI. Standard tier not
-run yet.
+native host. The Sail side is the current per-harness CLI. The sections below
+are the first qualification, before the batch executor's kept target; the
+current results on integrated `main` (fast tier, `s2n-quic-core` and
+Firecracker Same, fault arm 7 of 7) are in the
+[supervision record](kani-supervision.md#integrated-main-2026-11-28).
 
 Harness and rules: [ADR 0181](../decisions/0181-kani-parity-and-outcomes.md)
 (parity, named variance, verdicts) and

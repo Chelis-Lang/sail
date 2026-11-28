@@ -351,7 +351,15 @@ results in the [validation record](validation/kani-conformance.md). Stock
 against the fork, the stage path, Cargo's build-directory hash, check order and
 the vtable-size description are mapped, and Sail's warm kept target may omit
 build output; see [ADR 0184](decisions/0184-kani-run-modes.md) and the
-[run-modes record](validation/kani-run-modes.md).
+[run-modes record](validation/kani-run-modes.md). Sail's integrity
+supervisor's three driver-environment entries are mapped too
+([ADR 0182](decisions/0182-kani-integrity-supervision.md)). Sail runs one
+check at a time on a project's kept target, so with several slots a Sail run
+waits for the others within its `--timeout-ms`; for the standard tier pass
+`--timeout-ms 3600000` (Firecracker: `7200000` with `SAIL_KANI_JOBS=4`), as the
+[supervision record](validation/kani-supervision.md#integrated-main-2026-11-28)
+did. A run that waits longer is no claim (`SAIL6312`) and counts against the
+harness.
 `sail-bench kani ARM --project NAME` runs the Kani benchmark arms.
 
 ## Mutation suite
