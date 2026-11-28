@@ -158,6 +158,7 @@ Use [the template](0000-template.md) for a new decision.
 - [0179. Read finite check reports with Dive’s native value renderer](0179-temporal-report-value-projections.md)
 - [0180: Kani phase scope, measured before built](0180-kani-phase-scope.md) (accepted by owner; spike wave then one checkpoint; amends 0128 and 0174; a Kani fork for deterministic output is permitted under 0039's rules)
 - [0181: Kani parity with direct Kani, and the outcome taxonomy](0181-kani-parity-and-outcomes.md) (accepted for implementation; per-check exactness, named and witnessed variance, no-claim as a counted downgrade)
+- [0182: Integrity supervision of every Kani CBMC process](0182-kani-integrity-supervision.md) (accepted for implementation; `sail-kani-supervise` at the `cbmc`/`goto-instrument` seam, delegated cgroup leaves, memory gate, evidence-gated results, downgrade only)
 - [0183: Kani conformance harness, fault arm, corpus tiers and secondary pins](0183-kani-conformance-harness.md) (accepted for implementation; `sail-conformance kani`, `corpus/kani-corpus.toml`, `sail-bench kani`)
 - [0185: One bounded-evidence record for Kani and D.I.V.E. symbolic results](0185-bounded-evidence-types.md) (proposed; hidden `sail_api::bounded` groundwork, tier never above bounded, mapping tables and open points)
 - [0186: One Kani driver per batch, a kept target and sealed tool identity](0186-kani-batch-executor.md) (accepted; batch mode, per-harness decoding, discovery from codegen metadata, kept per-project target, metadata-checked tool manifest; amends 0154 and 0156)

@@ -1,0 +1,399 @@
+//! The executor's side: a harness's result is reported only with clean
+//! supervision evidence for every CBMC process it ran.
+//!
+//! Clean means: the evidence record is final and supervised; the exit status
+//! was observed and is consistent with CBMC's own final status (`0` with
+//! `success`, `10` with `failure`; `goto-instrument` exits `0`); no signal; no
+//! out-of-memory event in the process's cgroup leaf; complete output; CBMC's
+//! result count, less what Kani hides, equals the checks Kani reported; Sail's
+//! deadline did not fire; nothing was left in the leaf afterwards. Anything
+//! else is no-claim with its reasons: timeout, out of memory, crash, or
+//! incomplete (stopped). See ADR 0182.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use sail_api::bounded::{Evidence, Integrity, Outcome, Parts, Sufficiency};
+use serde::Serialize;
+
+use super::{Cgroup, Memory, Prior, Record, read_cgroup, read_json, records};
+
+/// Every evidence record of one run.
+#[derive(Debug)]
+pub struct Supervision {
+    directory: PathBuf,
+    cgroup: Option<Cgroup>,
+    records: Vec<Record>,
+    unreadable: Vec<String>,
+}
+
+/// The supervision verdict for one harness.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "verdict", rename_all = "snake_case")]
+pub enum Verdict {
+    /// Every CBMC process of the harness has clean evidence.
+    Clean {
+        /// Peak memory of its `cbmc` process.
+        peak_memory_bytes: Option<u64>,
+        /// Wall time of its `cbmc` process, milliseconds.
+        cbmc_ms: Option<u64>,
+        /// How memory was supervised.
+        memory: Memory,
+    },
+    /// No claim can be made, for these reasons.
+    NoClaim {
+        /// Timeout, out of memory, crash or stopped (incomplete evidence).
+        outcome: Outcome,
+        /// What the evidence showed.
+        reasons: Vec<String>,
+    },
+}
+
+impl Verdict {
+    /// Whether the harness's own result may be reported.
+    #[must_use]
+    pub fn clean(&self) -> bool {
+        matches!(self, Self::Clean { .. })
+    }
+
+    /// `error[SAIL6340]` text for a no-claim verdict.
+    #[must_use]
+    pub fn message(&self) -> Option<String> {
+        match self {
+            Self::Clean { .. } => None,
+            Self::NoClaim { outcome, reasons } => Some(format!(
+                "SAIL6340: integrity supervision: no claim ({}): {}",
+                outcome_text(*outcome),
+                reasons.join("; ")
+            )),
+        }
+    }
+}
+
+fn outcome_text(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Timeout => "timed out: Sail's deadline fired",
+        Outcome::OutOfMemory => "out of memory",
+        Outcome::Crash => "crash: a tool failed or was terminated by a signal",
+        _ => "incomplete supervision evidence",
+    }
+}
+
+#[derive(Default)]
+struct Findings {
+    timeout: bool,
+    memory: bool,
+    crash: bool,
+    reasons: Vec<String>,
+}
+
+impl Findings {
+    fn verdict(self, clean: Verdict) -> Verdict {
+        if self.reasons.is_empty() {
+            return clean;
+        }
+        let outcome = if self.timeout {
+            Outcome::Timeout
+        } else if self.memory {
+            Outcome::OutOfMemory
+        } else if self.crash {
+            Outcome::Crash
+        } else {
+            Outcome::Stopped
+        };
+        Verdict::NoClaim {
+            outcome,
+            reasons: self.reasons,
+        }
+    }
+
+    fn process(&mut self, record: &Record) {
+        let tool = record.tool.as_str();
+        if !record.finished {
+            self.reasons.push(format!(
+                "{tool} process {} has no final evidence",
+                record.pid
+            ));
+            self.crash = true;
+            return;
+        }
+        if !record.supervised {
+            self.reasons.push(format!(
+                "{tool} ran unsupervised: {}",
+                record.unsupervised.join("; ")
+            ));
+        }
+        if record.deadline_fired {
+            self.timeout = true;
+            self.reasons.push(format!("{tool} reached Sail's deadline"));
+        }
+        if record.oom_events.unwrap_or(0) > 0 || record.oom_kill_events.unwrap_or(0) > 0 {
+            self.memory = true;
+            self.reasons.push(format!(
+                "{tool} ran out of memory (oom {}, oom_kill {})",
+                record.oom_events.unwrap_or(0),
+                record.oom_kill_events.unwrap_or(0)
+            ));
+        }
+        if record.memory == Some(Memory::Cgroup)
+            && (record.oom_events.is_none() || record.oom_kill_events.is_none())
+        {
+            self.reasons
+                .push(format!("{tool} memory events were not observed"));
+        }
+        if let Some(signal) = record.signal {
+            self.crash = true;
+            self.reasons
+                .push(format!("{tool} was terminated by signal {signal}"));
+        }
+        let allowed: &[i32] = if tool == "cbmc" { &[0, 10] } else { &[0] };
+        match record.exit_code {
+            Some(code) if allowed.contains(&code) => {}
+            Some(code) => {
+                self.crash = true;
+                self.reasons
+                    .push(format!("{tool} exited with status {code}"));
+            }
+            None if record.signal.is_none() => {
+                self.reasons
+                    .push(format!("{tool} exit status was not observed"));
+            }
+            None => {}
+        }
+        match record.leftover_processes {
+            Some(0) => {}
+            Some(count) => self.reasons.push(format!(
+                "{count} processes were left behind by {tool} and killed"
+            )),
+            None if cfg!(target_os = "linux") => self
+                .reasons
+                .push(format!("processes left by {tool} were not observed")),
+            None => {}
+        }
+    }
+
+    fn output(&mut self, record: &Record, shown: Option<usize>) {
+        let Some(output) = &record.output else {
+            self.reasons.push("cbmc output was not observed".into());
+            return;
+        };
+        if !output.complete {
+            self.reasons.push(format!(
+                "cbmc output is incomplete: {}",
+                if output.problems.is_empty() {
+                    "not forwarded or not ended".to_owned()
+                } else {
+                    output.problems.join("; ")
+                }
+            ));
+        }
+        let consistent = matches!(
+            (output.cprover_status.as_deref(), record.exit_code),
+            (Some("success"), Some(0)) | (Some("failure"), Some(10))
+        );
+        if output.complete && !consistent {
+            self.crash = true;
+            self.reasons.push(format!(
+                "cbmc status {:?} contradicts its exit {:?}",
+                output.cprover_status, record.exit_code
+            ));
+        }
+        if let Some(shown) = shown
+            && output.shown != Some(shown as u64)
+        {
+            self.reasons.push(format!(
+                "counts do not reconcile: cbmc {:?} results, {:?} shown by Kani's filter, Kani reported {shown}",
+                output.results, output.shown
+            ));
+        }
+    }
+}
+
+impl Supervision {
+    /// Read every record of a run's supervision directory.
+    #[must_use]
+    pub fn load(directory: &Path) -> Self {
+        let mut found = Vec::new();
+        let mut unreadable = Vec::new();
+        match std::fs::read_dir(records(directory)) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    if name.starts_with('.') || !name.ends_with(".json") {
+                        continue;
+                    }
+                    match read_json::<Record>(&path) {
+                        Ok(record) if record.kind == super::RECORD_KIND && record.version == 1 => {
+                            found.push(record);
+                        }
+                        Ok(_) => unreadable.push(format!("{name}: unsupported record")),
+                        Err(error) => unreadable.push(error),
+                    }
+                }
+            }
+            Err(error) => unreadable.push(format!("records: {error}")),
+        }
+        found.sort_by_key(|record| (record.started_unix_ms, record.pid));
+        Self {
+            directory: directory.to_path_buf(),
+            cgroup: read_cgroup(directory),
+            records: found,
+            unreadable,
+        }
+    }
+
+    /// The run's supervision directory.
+    #[must_use]
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// The run's cgroup state.
+    #[must_use]
+    pub fn cgroup(&self) -> Option<&Cgroup> {
+        self.cgroup.as_ref()
+    }
+
+    /// Every record, in start order.
+    #[must_use]
+    pub fn records(&self) -> &[Record] {
+        &self.records
+    }
+
+    /// The verdict for the harness whose GOTO file is `goto_file`, given the
+    /// number of checks Kani reported for it.
+    #[must_use]
+    pub fn judge(&self, goto_file: &Path, shown: Option<usize>) -> Verdict {
+        let goto = instrumented(goto_file);
+        let goto = goto.canonicalize().unwrap_or(goto);
+        let goto = goto.to_string_lossy();
+        let mut findings = Findings::default();
+        match &self.cgroup {
+            None => findings
+                .reasons
+                .push("the run's cgroup state was not recorded".into()),
+            Some(Cgroup::Delegated { .. } | Cgroup::Unavailable { .. }) => {}
+        }
+        for problem in &self.unreadable {
+            findings
+                .reasons
+                .push(format!("unreadable evidence record: {problem}"));
+        }
+        let mine: Vec<&Record> = self
+            .records
+            .iter()
+            .filter(|record| record.goto_file == goto)
+            .collect();
+        let cbmc: Vec<&&Record> = mine.iter().filter(|record| record.tool == "cbmc").collect();
+        for record in &mine {
+            findings.process(record);
+        }
+        let [cbmc] = cbmc.as_slice() else {
+            findings.reasons.push(format!(
+                "{} supervised cbmc processes for this harness instead of one",
+                cbmc.len()
+            ));
+            // Reasons are not empty, so this is always a no-claim verdict.
+            return findings.verdict(Verdict::NoClaim {
+                outcome: Outcome::Stopped,
+                reasons: Vec::new(),
+            });
+        };
+        if cbmc.finished {
+            findings.output(cbmc, shown);
+        }
+        let memory = cbmc.memory.unwrap_or(Memory::Unavailable);
+        let cbmc_ms = cbmc.ended_unix_ms.map(|end| {
+            end.saturating_sub(cbmc.started_unix_ms)
+                .saturating_sub(cbmc.admission_wait_ms)
+        });
+        findings.verdict(Verdict::Clean {
+            peak_memory_bytes: cbmc.memory_peak_bytes,
+            cbmc_ms,
+            memory,
+        })
+    }
+
+    /// Priors for the next run: each finished `cbmc` process's peak memory
+    /// (its limit when it ran out) and wall time, by GOTO path.
+    #[must_use]
+    pub fn priors(&self, harness_memory_max: u64) -> BTreeMap<String, Prior> {
+        let mut priors = BTreeMap::new();
+        for record in &self.records {
+            if record.tool != "cbmc" || !record.finished {
+                continue;
+            }
+            let ran_out =
+                record.oom_kill_events.unwrap_or(0) > 0 || record.oom_events.unwrap_or(0) > 0;
+            let peak = if ran_out {
+                harness_memory_max
+            } else {
+                record.memory_peak_bytes.unwrap_or(0)
+            };
+            let Some(end) = record.ended_unix_ms else {
+                continue;
+            };
+            priors.insert(
+                record.goto_file.clone(),
+                Prior {
+                    peak_bytes: peak,
+                    cbmc_ms: end
+                        .saturating_sub(record.started_unix_ms)
+                        .saturating_sub(record.admission_wait_ms),
+                },
+            );
+        }
+        priors
+    }
+}
+
+/// The GOTO binary Kani instruments and passes to `cbmc` for a harness whose
+/// codegen metadata names its symbol table, `<stem>.symtab.out`: the driver
+/// links that table into `<stem>.out` first.
+fn instrumented(goto_file: &Path) -> PathBuf {
+    let text = goto_file.to_string_lossy();
+    text.strip_suffix(".symtab.out").map_or_else(
+        || goto_file.to_path_buf(),
+        |stem| PathBuf::from(format!("{stem}.out")),
+    )
+}
+
+/// The bounded-evidence record of one batch harness under supervision: an
+/// admitted result with clean evidence is marked supervised, with its peak
+/// memory; a no-claim verdict replaces any result with its own outcome.
+///
+/// # Errors
+/// `SAIL6301` if the record is inconsistent, which admission rules out.
+pub fn evidence(
+    harness: &crate::Harness,
+    verdict: &Verdict,
+    unwind_argument: Option<u32>,
+) -> Result<Evidence, crate::Error> {
+    let mut parts = Parts::from(harness.bounded_evidence(unwind_argument)?);
+    match verdict {
+        Verdict::Clean {
+            peak_memory_bytes, ..
+        } => {
+            if parts.outcome.completed() {
+                parts.integrity = Integrity::Supervised;
+            }
+            parts.cost.peak_memory_bytes = *peak_memory_bytes;
+        }
+        Verdict::NoClaim { outcome, .. } => {
+            parts.outcome = *outcome;
+            parts.tier = None;
+            parts.strength = None;
+            parts.bounds.clear();
+            parts.sufficiency = Sufficiency::NotEstablished;
+            parts.checks.clear();
+            parts.witness = None;
+            parts.integrity = Integrity::NotEstablished;
+        }
+    }
+    Evidence::new(parts).map_err(crate::refuse)
+}
+
+#[cfg(test)]
+mod tests;

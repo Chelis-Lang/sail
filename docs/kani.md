@@ -57,6 +57,23 @@ second waits up to its timeout. Removing a target directory is always safe.
 (24 hours), default 600000. Ctrl-C cancels and reaps the active original
 driver.
 
+Every `cbmc` and `goto-instrument` process runs under Sail's integrity
+supervisor, `sail-kani-supervise`, which must be installed beside `sail`
+([ADR 0182](decisions/0182-kani-integrity-supervision.md)). It forwards the
+tools' bytes unchanged and records how each process ended. A harness gets a
+result only when its CBMC process exited normally with complete output, no
+signal, no out-of-memory kill and nothing left running, before Sail's
+deadline; otherwise it has no claim (`SAIL6340`), labelled timeout, out of
+memory, crash or incomplete. With a user systemd manager that delegates
+cgroups, the run is a scope capped at `--memory-max SIZE` (default: host
+memory less a tenth or 2 GiB, whichever is larger) and each CBMC process a
+cgroup capped at `--harness-memory-max SIZE` (default: the whole budget).
+CBMC processes start only when their previous peak fits the budget, longest
+first. Sizes take `K`, `M`, `G` or `T`. Where delegation is unavailable, for
+example in a container, Sail prints `warning[SAIL6342]` and supervises
+everything except memory. On a host without a login session, run
+`loginctl enable-linger` once so the user manager runs.
+
 The first check after setup hashes the staged tools and Rust payload once and
 records them in a private manifest. Later checks compare file metadata and
 rehash only files whose metadata changed; any mismatch falls back to the full
@@ -67,8 +84,9 @@ explicit backend, harness and unwind bound (`null` when not given), the
 original decoded observation and a capture path. A batch document has kind
 `sail-kani-bounded-batch`, the selection, `counts`, and one entry per harness:
 `outcome`, Kani's `native_status`, its `duration_ms`, codegen `attributes`
-(declared unwind, solver, stub count), the `observation` or a `refusal`, and a
-bounded-evidence record. Read `outcome`:
+(declared unwind, solver, stub count), the `observation` or a `refusal`, its
+`supervision` verdict, and a bounded-evidence record. Both documents carry
+`memory_supervision`: delegated, or unavailable with the reason. Read `outcome`:
 
 | Outcome | Meaning |
 |---|---|

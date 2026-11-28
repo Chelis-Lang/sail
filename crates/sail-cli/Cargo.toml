@@ -27,6 +27,15 @@ path = "src/main.rs"
 name = "sail-runtime-worker"
 path = "src/worker_main.rs"
 
+# The Kani tool supervisor, installed beside `sail` (ADR 0182).
+[[bin]]
+name = "sail-kani-supervise"
+path = "src/kani_supervise_main.rs"
+
+[features]
+# Contributor fault arm only (ADR 0182); never enabled in a shipped build.
+kani-fault-injection = ["sail-kani/fault-injection"]
+
 [dependencies]
 sail-shim.workspace = true
 notify.workspace = true

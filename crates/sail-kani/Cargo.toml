@@ -16,5 +16,10 @@ serde_json.workspace = true
 sha2.workspace = true
 rustix.workspace = true
 
+[features]
+# Contributor fault arm only (ADR 0182): the stand-in may run a named
+# substitute for `cbmc`. Never enabled in a shipped build.
+fault-injection = []
+
 [lints]
 workspace = true

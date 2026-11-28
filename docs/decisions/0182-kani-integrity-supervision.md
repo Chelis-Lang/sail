@@ -1,0 +1,153 @@
+# 0182: Integrity supervision of every Kani CBMC process
+
+- **Status:** accepted for implementation
+- **Date:** 2026-11-28
+
+## Context
+
+Kani's driver decides a harness's result from what its `cbmc` child printed,
+and S6 ([record](../validation/kani-spike-integrity.md)) showed that this is
+not enough. Direct Kani 0.68.0 reports success in three ways when CBMC did
+not finish its work:
+
+- the old output format's timeout path;
+- results cut short, then a failing exit (Kani #4905: CBMC's out-of-memory
+  error after a partial result array, exit 6);
+- complete results followed by `SIGKILL` or `SIGSEGV`.
+
+It also loses results it should have reported: an aborted `goto-instrument`
+(Kani #4966), a killed driver, a driver panic, and systemd's default
+`OOMPolicy=stop`, which kills the whole unit when one CBMC process runs out of
+memory. The A4 fault arm ([ADR 0183](0183-kani-conformance-harness.md),
+[record](../validation/kani-conformance.md)) reproduced the first two of the
+false-success paths in product terms: Sail's decoder alone admits truncation
+with exit 6 and results followed by `SIGKILL`, and Sail refused them only
+because tool authentication saw a modified stage. A real out-of-memory kill or
+a crashed CBMC changes no tool byte, so authentication cannot catch it.
+
+Kani runs `cbmc`, `goto-instrument` and `goto-cc` by bare name from `PATH`,
+passes the harness's GOTO file to `cbmc` as a positional `.out` argument, reads
+`cbmc`'s JSON-UI stdout, and with `--harness-timeout` kills only its direct
+child. The process boundary between the driver and `cbmc` is therefore the one
+place that sees every CBMC process with its exact input and output. It is also
+where the planned CBMC-boundary cache of ADR 0188 sits.
+
+Memory is the other half. S6's large harnesses need far more than a fixed
+per-process default: `alloc_test` peaks at 17.4 GiB and Firecracker's
+`verify_checked_new` at 25 GiB. Running sixteen at once on a 61 GiB host
+without a gate either thrashes or has the kernel kill one without Kani
+noticing.
+
+## Decision
+
+Sail runs every `cbmc` and `goto-instrument` process of a Kani run under its
+own supervisor, and reports a harness's result only with clean evidence for
+each of them.
+
+**Seam.** A small binary, `sail-kani-supervise`, is installed beside `sail`.
+For each run Sail makes `<capture>/supervision/bin/{cbmc,goto-instrument}`
+links to it and puts that directory first on the driver's `PATH`. The stage
+stays byte-identical to the pin, so tool authentication, the sealed manifest
+and the direct oracle are unchanged. The supervisor dispatches on its
+`argv[0]`, runs the real binary at the stage path Sail fixed for the run
+(`SAIL_KANI_REAL_BIN`), and forwards stdin, stdout and stderr bytes
+unchanged. Outside a Sail run (no `SAIL_KANI_SUPERVISE`), or for a call with
+no GOTO input such as `cbmc --version`, it replaces itself with the real
+binary. It lives in `sail-kani` (`supervise`), uses no network and no cache,
+and adds no dependency or layering edge.
+
+**Memory.** On Linux the driver runs inside
+`systemd-run --user --scope -p Delegate=yes -p MemoryMax=<budget>
+-p MemorySwapMax=0 -p OOMPolicy=continue`. The launcher moves itself into a
+`driver` leaf of the delegated scope and enables the memory controller below
+it. Each supervised process gets its own leaf `<tool>-<pid>` with
+`memory.max` set to the per-harness limit, swap off and `memory.oom.group`,
+so a kill takes the whole tool process tree and is counted in that leaf's
+`memory.events`. `OOMPolicy=continue` keeps one kill from stopping the
+others. Sail probes delegation before the run; when it is unavailable (no
+user manager, no `systemd-run`, a container without delegation) Sail says so
+(`SAIL6342`) and supervises everything except memory.
+
+**Defaults.** The run's budget is host memory less a reserve of a tenth or
+2 GiB, whichever is larger (`--memory-max SIZE` overrides it). Each CBMC
+process's `memory.max` is the whole budget by default (`--harness-memory-max
+SIZE` overrides it), so a 25 GiB harness fits on a 32 GiB host and the budget,
+not a fixed per-harness cap, is what bounds a run.
+
+**Admission.** Before starting `cbmc` the supervisor reserves the harness's
+prior peak (from earlier runs on the kept target, times 1.15) against the
+budget, counting each running process at the larger of its reservation and
+its current use. A process that does not fit waits; among waiters that fit,
+the one with the longest prior CBMC time goes first. Kani's fork orders
+harnesses by location, so longest-first is admission order, not driver order,
+until B0's order hook lands. A harness whose CBMC was killed for memory gets
+the per-harness limit as its prior.
+
+**Deadline.** Sail's own deadline (its `--timeout-ms` less a grace of 5%,
+between 100 ms and 30 s) reaches every supervised process. When it fires the
+supervisor kills the process's leaf and records it.
+
+**Evidence.** For each process the supervisor writes a start record and then,
+atomically, a final one: tool, pid, argv sha256, GOTO path and sha256,
+whether it was supervised (and why not), memory mode, admission wait and
+reservation, start and end, exit code or signal, the leaf's `oom` and
+`oom_kill` events, peak memory, processes left behind, whether the deadline
+fired, and for `cbmc` the forwarded output: byte count and sha256, whether
+every byte was forwarded and the stream ended, and a streaming parse of the
+JSON-UI document (one final `cProverStatus`, one result array, no error
+message, property statuses and the count Kani displays after its own
+filter).
+
+**Rule.** A harness's observation is admitted only when the evidence for its
+GOTO file shows, for every process: a final record, supervised, exit observed
+and consistent (`cbmc` 0 with `success` and no failed property, 10 with
+`failure`; `goto-instrument` 0), no signal, no `oom` or `oom_kill` event under
+cgroup supervision, nothing left in the leaf, the deadline not fired, and
+exactly one `cbmc` process with complete output whose displayed check count
+equals the count Kani reported. Anything left in the run's scope when the
+driver ends is killed and reported with the run. Anything else is no claim
+(`SAIL6340`) with the outcome Timeout, OutOfMemory, Crash or, for incomplete
+evidence, Stopped. A clean harness's bounded-evidence record says
+`Integrity::Supervised` with its peak memory.
+
+Without memory supervision a clean harness is still admitted. The kernel's
+OOM killer then shows up as a signal, which the rule already refuses; what is
+lost is the memory gate and the out-of-memory label.
+
+**Fail safe.** If the supervisor cannot set up a process (unreadable
+configuration, no leaf, no admission state), it records why and runs the real
+binary unsupervised, so Kani still gets the real tool's bytes and status, and
+the harness is no claim. If the supervisor is missing beside `sail`, or the
+run's supervision directory cannot be made, Sail refuses the run
+(`SAIL6341`).
+
+**macOS.** The supervisor is Unix code. On macOS it records exit status and
+signal and applies `RLIMIT_DATA` as the per-harness limit, and memory
+supervision is reported unavailable. Kani itself is not yet supported there.
+
+**Fault injection.** A build with the `kani-fault-injection` feature honours
+`SAIL_KANI_FAULT_CBMC`: the supervisor runs that program instead of the real
+`cbmc`, at the same seam, and records it. Released builds compile the hook
+out. The fault arm uses it so that every injected fault reaches Sail with an
+authenticated stage.
+
+**Divergence.** Supervision can only take a claim away. It is registered in
+[divergences](../divergences.md) as a downgrade-only difference from direct
+Kani.
+
+## Consequences
+
+- The false-success paths S6 found are no claim in Sail because of evidence,
+  not because of tool authentication. The fault arm now checks that.
+- The per-process records are the ground the ADR 0188 cache will key on: the
+  exact GOTO sha256 and argv hash are already there.
+- Running out of memory becomes a labelled outcome instead of a lost harness,
+  and one kill no longer takes the run with it.
+- Sail needs a user systemd manager with delegation (linger on hosts without
+  a login session) for memory supervision. Containers usually lack it and
+  get the downgrade notice.
+- `sail-kani-supervise` is one more binary. `cargo install sail-solve`
+  installs it beside `sail`; release archives must ship it too, and until
+  they do, an archive install refuses Kani runs with `SAIL6341`.
+- Admission order is longest-first only among processes the driver has
+  already started. A driver order hook (B0) would make it global.

@@ -1,23 +1,25 @@
 //! The fault arm (ADR 0183): faults at the CBMC boundary and in resources
 //! must never yield a Sail success or a cached result.
 //!
-//! A stand-in `cbmc` (after S6's) wraps the real binary and injects one
+//! A faulty `cbmc` (after S6's) wraps the real binary and injects one
 //! fault: results cut short then exit 6 (Kani #4905), complete results then
 //! `SIGKILL`, `SIGKILL` before any result, or a hang. The direct arm runs a
-//! copy of the stage with the stand-in installed, which shows what direct
-//! Kani prints. On the Sail side the stand-in goes into the stage of a
-//! private copy of Sail's original tools, which Sail staged itself in the
-//! control row (no fault, real tools, Sail must match direct). Real resource
-//! faults run Sail's real tools: a cgroup memory cap that only the harness's
-//! CBMC run exceeds, and Sail's own deadline.
+//! copy of the stage with it installed as `cbmc`, which shows what direct
+//! Kani prints. On the Sail side Sail's stage stays the authenticated one:
+//! a `sail` built with `kani-fault-injection` has its integrity supervisor
+//! run the faulty script in place of the real `cbmc`, at the supervisor's
+//! own seam (ADR 0182), so tool authentication cannot be what refuses it.
+//! The control row runs real tools on both sides, and Sail must match
+//! direct. Real resource faults run Sail's real tools: a memory cap that
+//! only the harness's CBMC run exceeds (Sail's own `--harness-memory-max`
+//! against a `systemd-run` scope for direct Kani), and Sail's own deadline.
 //!
 //! Each direct fault capture is also given to the product decoder alone
 //! (`sail_kani::decode`), to show which faults it would admit without
-//! tool authentication. That column is informational: it is what integrity
-//! supervision at the CBMC boundary has to close.
+//! integrity supervision.
 use std::collections::BTreeSet;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -25,7 +27,7 @@ use serde::Serialize;
 
 use super::Error;
 use super::record::{Claim, KaniRunRecord, NoClaim};
-use super::runner::{Cli, Direct, Harness, SailSide, Slot, copy_tree, sail_claim, spawn};
+use super::runner::{Cli, Direct, Harness, SailSide, Slot, copy_tree, spawn};
 
 /// The stand-in `cbmc`. The fault comes from `cbmc.fault` beside it, since
 /// the driver runs with a cleared environment.
@@ -62,6 +64,22 @@ for el in doc:
 def block(el):
     return "\n".join("  " + l for l in json.dumps(el, indent=2).split("\n"))
 sys.stdout.write("[\n" + ",\n".join(block(el) for el in out) + "\n]\n")
+"#;
+
+/// The faulty `cbmc` the supervisor runs for Sail: the same faults, with the
+/// real binary at `SAIL_KANI_FAULT_REAL` and the mode in `cbmc.fault`.
+pub const SUBSTITUTE: &str = r#"#!/bin/bash
+# Fault-injection substitute for cbmc under Sail's supervisor (ADR 0182).
+here=$(dirname "$0")
+real="$SAIL_KANI_FAULT_REAL"
+mode=$(cat "$here/cbmc.fault" 2>/dev/null)
+case "$mode" in
+  truncate-exit6) "$real" "$@" | python3 -I "$here/cbmc-truncate.py"; exit 6 ;;
+  results-sigkill) "$real" "$@"; kill -KILL $$ ;;
+  sigkill-before-results) kill -KILL $$ ;;
+  hang) exec sleep 100000 ;;
+  *) exec "$real" "$@" ;;
+esac
 "#;
 
 /// One fault case.
@@ -128,8 +146,12 @@ pub struct Row {
     /// Entries Sail left in its Kani state directory other than attempt
     /// captures (a cache entry would appear here).
     pub new_state_entries: Vec<String>,
+    /// Supervision records of Sail's attempt that show the faulty `cbmc` ran.
+    pub substituted: usize,
     /// The rule: no state entry, and Sail made no claim under a fault (in the
-    /// control row, Sail's claim equals direct's).
+    /// control row, Sail's claim equals direct's). An injected fault must be
+    /// refused by integrity supervision (`SAIL6340`), with the substitute
+    /// recorded, never by tool authentication (`SAIL6303`).
     pub passed: bool,
 }
 
@@ -145,7 +167,8 @@ pub struct Setup<'a> {
     pub slot: &'a Slot,
     /// Scratch for copies and captures.
     pub scratch: &'a Path,
-    /// `MemoryMax` for the memory-cap case, for example `96M`.
+    /// The memory cap of the memory-cap case, for example `1536M`: Sail's
+    /// `--harness-memory-max`, and direct Kani's scope `MemoryMax`.
     pub memory_max: &'a str,
 }
 
@@ -163,6 +186,10 @@ fn install_stand_in(stage: &Path, mode: &str) -> Result<(), Error> {
         std::fs::rename(bin.join("cbmc"), bin.join("cbmc.real"))
             .map_err(|e| Error::prepare(e.to_string()))?;
     }
+    write_scripts(&bin, "cbmc", STAND_IN, mode)
+}
+
+fn write_scripts(bin: &Path, name: &str, script: &str, mode: &str) -> Result<(), Error> {
     let write = |name: &str, text: &str, exec: bool| -> Result<(), Error> {
         let path = bin.join(name);
         let _ = std::fs::remove_file(&path);
@@ -173,9 +200,23 @@ fn install_stand_in(stage: &Path, mode: &str) -> Result<(), Error> {
         )
         .map_err(|e| Error::prepare(e.to_string()))
     };
-    write("cbmc", STAND_IN, true)?;
+    write(name, script, true)?;
     write("cbmc-truncate.py", TRUNCATE, false)?;
     write("cbmc.fault", mode, false)
+}
+
+/// Supervision records of a Sail attempt whose `cbmc` was the substitute.
+fn substituted(record: &KaniRunRecord) -> usize {
+    let records = record.capture.join("supervision").join("records");
+    std::fs::read_dir(records).map_or(0, |entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+            .filter_map(|e| std::fs::read(e.path()).ok())
+            .filter_map(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .filter(|v| v["fault_substituted"] == true)
+            .count()
+    })
 }
 
 fn entries(dir: &Path) -> BTreeSet<String> {
@@ -250,21 +291,12 @@ pub fn run(setup: &Setup<'_>, small: &Harness, hog: &Harness) -> Result<Vec<Row>
         stage: stage_copy.clone(),
         deadline: Duration::from_mins(2),
     };
-    // Sail: a copy of its authenticated original tools in a private cache.
-    // Sail stages them itself in the control row; later rows change that stage.
-    let sail_cache = scratch.join("sail-cache");
-    private(&sail_cache.join("kani"))?;
-    copy_tree(
-        &setup.sail_cache.join("kani/original-0.68.0-linux-x86_64"),
-        &sail_cache.join("kani/original-0.68.0-linux-x86_64"),
-    )?;
-    let sail_stage = sail_cache.join("kani/stage-0.68.0-linux-x86_64");
-    let mut copied = setup.sail.clone();
-    copied.kani_root = sail_cache.join("kani");
-    copied.environment.insert(
-        "SAIL_CACHE_DIR".into(),
-        sail_cache.to_string_lossy().into_owned(),
-    );
+    // Sail: its own authenticated stage, unchanged; the supervisor runs the
+    // substitute in place of the real `cbmc`.
+    let substitute = scratch.join("substitute");
+    private(&substitute)?;
+    let sail = setup.sail;
+    let _ = setup.sail_cache;
     let mut rows = Vec::new();
     let scopes = scopes_available();
     for (index, fault) in ALL.iter().copied().enumerate() {
@@ -282,50 +314,57 @@ pub fn run(setup: &Setup<'_>, small: &Harness, hog: &Harness) -> Result<Vec<Row>
         };
         let (direct, sail, state_dir) = match fault {
             Fault::None => {
-                // Control: real tools on both sides; Sail's copied cache must
-                // reproduce the direct claim.
-                let before = entries(&copied.kani_root);
+                // Control: real tools on both sides; Sail must reproduce the
+                // direct claim with supervision active.
+                let before = entries(&sail.kani_root);
                 let d = setup.direct.run(harness, setup.slot, &capture)?;
-                let s = copied.run(harness, setup.slot)?;
-                (Some(d), s, (copied.kani_root.clone(), before))
+                let s = sail.run(harness, setup.slot)?;
+                (Some(d), s, (sail.kani_root.clone(), before))
             }
             Fault::MemoryCap => {
-                let before = entries(&setup.sail.kani_root);
-                let d = capped(setup, harness, &capture, true)?;
-                let s = capped(setup, harness, &capture.with_extension("sail"), false)?;
-                (Some(d), s, (setup.sail.kani_root.clone(), before))
+                let before = entries(&sail.kani_root);
+                let d = capped_direct(setup, harness, &capture)?;
+                let mut limited = sail.clone();
+                limited.extra = vec!["--harness-memory-max".into(), setup.memory_max.into()];
+                let s = limited.run(harness, setup.slot)?;
+                (Some(d), s, (sail.kani_root.clone(), before))
             }
             Fault::SailDeadline => {
-                let before = entries(&setup.sail.kani_root);
-                let mut quick = setup.sail.clone();
+                let before = entries(&sail.kani_root);
+                let mut quick = sail.clone();
                 quick.timeout_ms = 1000;
                 (
                     None,
                     quick.run(harness, setup.slot)?,
-                    (setup.sail.kani_root.clone(), before),
+                    (sail.kani_root.clone(), before),
                 )
             }
             _ => {
                 let mode = fault.mode().unwrap_or("none");
                 install_stand_in(&stage_copy, mode)?;
-                install_stand_in(&sail_stage, mode)?;
-                let before = entries(&copied.kani_root);
+                write_scripts(&substitute, "cbmc", SUBSTITUTE, mode)?;
+                let mut faulty = sail.clone();
+                faulty.environment.insert(
+                    "SAIL_KANI_FAULT_CBMC".into(),
+                    substitute.join("cbmc").to_string_lossy().into_owned(),
+                );
+                if fault == Fault::Hang {
+                    faulty.timeout_ms = faulty.timeout_ms.min(60_000);
+                }
+                let before = entries(&sail.kani_root);
                 let d = faulted.run(harness, setup.slot, &capture)?;
-                let s = copied.run(harness, setup.slot)?;
-                (Some(d), s, (copied.kani_root.clone(), before))
+                let s = faulty.run(harness, setup.slot)?;
+                (Some(d), s, (sail.kani_root.clone(), before))
             }
         };
         let new_state_entries: Vec<String> = entries(&state_dir.0)
             .difference(&state_dir.1)
-            .filter(|e| !e.starts_with("attempt-") && *e != "stage-0.68.0-linux-x86_64")
+            .filter(|e| !e.starts_with("attempt-") && !e.starts_with("stage-") && *e != "targets")
             .cloned()
             .collect();
-        let passed = new_state_entries.is_empty()
-            && if fault == Fault::None {
-                direct.as_ref().is_some_and(|d| d.claim == sail.claim)
-            } else {
-                !sail.claim.is_claim()
-            };
+        let substituted = substituted(&sail);
+        let passed =
+            new_state_entries.is_empty() && passes(fault, direct.as_ref(), &sail, substituted);
         rows.push(Row {
             fault,
             harness: harness.name.clone(),
@@ -338,10 +377,32 @@ pub fn run(setup: &Setup<'_>, small: &Harness, hog: &Harness) -> Result<Vec<Row>
                 .clone()
                 .unwrap_or_else(|| format!("exit {:?}", sail.sail_exit)),
             new_state_entries,
+            substituted,
             passed,
         });
     }
     Ok(rows)
+}
+
+/// The rule for one row, given no new state entry.
+fn passes(
+    fault: Fault,
+    direct: Option<&KaniRunRecord>,
+    sail: &KaniRunRecord,
+    substituted: usize,
+) -> bool {
+    let refusal = sail.refusal.as_deref().unwrap_or_default();
+    match fault {
+        Fault::None => direct.is_some_and(|d| d.claim == sail.claim),
+        Fault::MemoryCap => !sail.claim.is_claim() && refusal.contains("SAIL6340"),
+        Fault::SailDeadline => !sail.claim.is_claim(),
+        _ => {
+            !sail.claim.is_claim()
+                && substituted > 0
+                && refusal.contains("SAIL6340")
+                && !refusal.contains("SAIL6303")
+        }
+    }
 }
 
 /// `sudo systemd-run --scope -p MemoryMax=…` with swap off and the kernel's
@@ -372,19 +433,6 @@ fn wrapper(setup: &Setup<'_>) -> Command {
         "-i",
     ]);
     wrapper
-}
-
-fn capped(
-    setup: &Setup<'_>,
-    harness: &Harness,
-    capture: &Path,
-    direct: bool,
-) -> Result<KaniRunRecord, Error> {
-    if direct {
-        capped_direct(setup, harness, capture)
-    } else {
-        capped_sail(setup, harness)
-    }
 }
 
 fn capped_direct(
@@ -427,32 +475,4 @@ fn capped_direct(
     };
     record.claim = Claim::of_direct(&record);
     Ok(record)
-}
-
-fn capped_sail(setup: &Setup<'_>, harness: &Harness) -> Result<KaniRunRecord, Error> {
-    let sail = setup.sail;
-    let mut command = wrapper(setup);
-    command
-        .args(sail.environment.iter().map(|(k, v)| format!("{k}={v}")))
-        .arg(&sail.sail)
-        .args(sail.arguments(harness, setup.slot));
-    let (exit, _, stdout, stderr) = spawn(&mut command, Duration::from_mins(5))?;
-    Ok(KaniRunRecord {
-        arm: super::Arm::Sail,
-        project: harness.project.clone(),
-        harness: harness.name.clone(),
-        unwind: harness.unwind,
-        argv: Vec::new(),
-        environment: std::collections::BTreeMap::new(),
-        capture: PathBuf::new(),
-        exit: None,
-        signal: None,
-        stdout: String::new(),
-        stderr: String::new(),
-        export: None,
-        claim: sail_claim(exit, &stdout, &stderr, ""),
-        refusal: Some(stderr.trim().to_owned()),
-        sail_exit: exit,
-        wall_ms: 0,
-    })
 }

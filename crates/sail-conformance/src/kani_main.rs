@@ -117,7 +117,10 @@ mod imp {
                 .map_err(|e| e.to_string())?
                 .with_file_name("sail"),
         };
-        let stage_path = kani_root.join("stage-0.68.0-linux-x86_64");
+        let stage_path = kani_root.join(format!(
+            "stage-{}-linux-x86_64",
+            sail_kani::tools::RUNTIME_RELEASE
+        ));
         if !stage_path.exists() {
             bootstrap_stage(&sail, &cache)?;
         }
@@ -125,7 +128,15 @@ mod imp {
             format!("Sail's Kani stage: {e}; run `sail engine install --backend kani` first")
         })?;
         let mut environment = BTreeMap::new();
-        for key in ["HOME", "PATH", "SAIL_CACHE_DIR", "XDG_CACHE_HOME"] {
+        // The user manager's session lets Sail make its delegated scope (ADR 0182).
+        for key in [
+            "HOME",
+            "PATH",
+            "SAIL_CACHE_DIR",
+            "XDG_CACHE_HOME",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+        ] {
             if let Ok(v) = std::env::var(key) {
                 environment.insert(key.to_owned(), v);
             }
@@ -142,6 +153,7 @@ mod imp {
                 kani_root: kani_root.canonicalize().map_err(|e| e.to_string())?,
                 environment,
                 timeout_ms: a.timeout_ms,
+                extra: Vec::new(),
             },
             corpus_cache.canonicalize().map_err(|e| e.to_string())?,
             cache,
