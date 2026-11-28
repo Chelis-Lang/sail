@@ -1,20 +1,36 @@
-//! Fresh experimental bounded Kani checks, separate from Verus jobs and receipts.
+//! Experimental bounded Kani checks, separate from Verus jobs and receipts.
+//!
+//! One exact `--harness` keeps the original single-harness run and result
+//! document. Several `--harness` options, none, or `--jobs` run one original
+//! driver over the whole selection with `-j` (ADR 0186).
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+/// Longest admitted child-process budget, in milliseconds (24 hours).
+const MAX_TIMEOUT_MS: u64 = 86_400_000;
 
 #[derive(Debug, PartialEq)]
 struct Options {
     project: PathBuf,
     cargo_home: PathBuf,
-    harness: String,
-    unwind: u32,
+    harnesses: Vec<String>,
+    unwind: Option<u32>,
+    jobs: Option<u32>,
     timeout_ms: u64,
     json: bool,
 }
 
+impl Options {
+    /// The original single-harness shape: one exact harness, no `--jobs`.
+    fn single(&self) -> bool {
+        self.harnesses.len() == 1 && self.jobs.is_none()
+    }
+}
+
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut values = std::collections::BTreeMap::new();
+    let mut harnesses = Vec::new();
     let mut tokens = args.iter();
     while let Some(flag) = tokens.next() {
         if !matches!(
@@ -24,6 +40,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 | "--cargo-home"
                 | "--harness"
                 | "--unwind"
+                | "--jobs"
                 | "--timeout-ms"
                 | "--output"
         ) {
@@ -33,6 +50,20 @@ fn parse(args: &[String]) -> Result<Options, String> {
             .next()
             .filter(|value| !value.starts_with("--"))
             .ok_or_else(|| format!("missing value for `{flag}`"))?;
+        if flag == "--harness" {
+            if value.is_empty()
+                || value.starts_with('-')
+                || value.chars().any(char::is_control)
+                || value.len() > 4096
+            {
+                return Err("use the exact hand-written harness name reported by Kani".into());
+            }
+            if harnesses.contains(value) {
+                return Err(format!("duplicate harness `{value}`"));
+            }
+            harnesses.push(value.clone());
+            continue;
+        }
         if values.insert(flag.as_str(), value.as_str()).is_some() {
             return Err(format!("duplicate Kani option `{flag}`"));
         }
@@ -40,30 +71,27 @@ fn parse(args: &[String]) -> Result<Options, String> {
     if values.get("--backend") != Some(&"kani") {
         return Err("expected --backend kani".into());
     }
-    let required = |name| {
+    let positive = |name: &str| -> Result<Option<u32>, String> {
         values
             .get(name)
-            .copied()
-            .ok_or_else(|| format!("missing `{name}`"))
+            .map(|value| {
+                value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|value| *value > 0)
+                    .ok_or_else(|| format!("{} must be a positive integer", &name[2..]))
+            })
+            .transpose()
     };
-    let harness = required("--harness")?.to_owned();
-    if harness.is_empty()
-        || harness.starts_with('-')
-        || harness.chars().any(char::is_control)
-        || harness.len() > 4096
-    {
-        return Err("use the exact hand-written harness name reported by Kani".into());
-    }
-    let unwind = required("--unwind")?
-        .parse::<u32>()
-        .map_err(|_| "unwind must be a positive integer")?;
+    let unwind = positive("--unwind")?;
+    let jobs = positive("--jobs")?;
     let timeout_ms = values
         .get("--timeout-ms")
         .unwrap_or(&"600000")
         .parse::<u64>()
         .map_err(|_| "timeout-ms must be an integer")?;
-    if unwind == 0 || !(1..=600_000).contains(&timeout_ms) {
-        return Err("unwind must be positive and timeout-ms must be 1..=600000".into());
+    if !(1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
+        return Err(format!("timeout-ms must be 1..={MAX_TIMEOUT_MS}"));
     }
     let json = match values.get("--output") {
         None => false,
@@ -79,8 +107,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(Options {
         project: PathBuf::from(values.get("--project").unwrap_or(&".")),
         cargo_home,
-        harness,
+        harnesses,
         unwind,
+        jobs,
         timeout_ms,
         json,
     })
@@ -104,7 +133,42 @@ pub(crate) fn verify(args: &[String], out: &mut dyn Write, err: &mut dyn Write) 
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn outcome_name(outcome: sail_kani::Outcome) -> &'static str {
+    match outcome {
+        sail_kani::Outcome::BoundedSuccess => "bounded_success",
+        sail_kani::Outcome::Counterexample => "counterexample",
+        sail_kani::Outcome::BoundInsufficient => "bound_insufficient",
+    }
+}
+
+/// The sealed tool stage, checked per call by metadata. A missing, stale or
+/// contradicted manifest falls back to full authentication and a new seal.
+/// Either way the stage is confirmed when this returns.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn stage(root: &std::path::Path) -> Result<(sail_kani::tools::Stage, PathBuf), String> {
+    use sail_kani::tools::{Stage, Tools};
+    let runtime = root.join("original-0.68.0-linux-x86_64");
+    let (bundle, rust) = (runtime.join("bundle"), runtime.join("rust"));
+    let stage_path = root.join("stage-0.68.0-linux-x86_64");
+    let manifest = root.join("stage-0.68.0-linux-x86_64.manifest.json");
+    if let Ok(stage) = Stage::open(&stage_path, &bundle, &rust, &manifest) {
+        return Ok((stage, manifest));
+    }
+    let tools = Tools::authenticate(&bundle, &rust)
+        .map_err(|error| format!("{error}; run `sail engine install --backend kani`"))?;
+    let stage = if std::fs::symlink_metadata(&stage_path).is_ok() {
+        tools.inspect_stage(&stage_path)
+    } else {
+        tools.stage(&stage_path)
+    }
+    .map_err(|error| error.to_string())?;
+    stage.seal(&manifest).map_err(|error| error.to_string())?;
+    Ok((stage, manifest))
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
+    use sail_kani::execution::{Check, Jobs, Request, Target};
     use std::sync::{Arc, atomic::AtomicBool};
     use std::time::Duration;
     let project = options
@@ -118,55 +182,184 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
     // Project and prepared dependencies are ordinary local inputs, not an
     // authenticated source closure. No receipt/currentness/cache path is called.
     let root = crate::kani_setup::root()?;
-    let runtime = root.join("original-0.68.0-linux-x86_64");
-    let tools =
-        sail_kani::tools::Tools::authenticate(&runtime.join("bundle"), &runtime.join("rust"))
-            .map_err(|error| format!("{error}; run `sail engine install --backend kani`"))?;
-    let stage_path = root.join("stage-0.68.0-linux-x86_64");
-    let stage = if std::fs::symlink_metadata(&stage_path).is_ok() {
-        tools.inspect_stage(&stage_path)
-    } else {
-        tools.stage(&stage_path)
-    }
-    .map_err(|error| error.to_string())?;
-    let attempt = crate::kani_setup::private_attempt(&root)?;
     let cancel = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&cancel);
     ctrlc::set_handler(move || signal.store(true, std::sync::atomic::Ordering::SeqCst))
         .map_err(|error| format!("cannot install cancellation handler: {error}"))?;
-    let capture = sail_kani::execution::run(
+    let (stage, manifest) = stage(&root)?;
+    let targets = root.join("targets");
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        match std::fs::DirBuilder::new().mode(0o700).create(&targets) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("kept targets: {error}")),
+        }
+    }
+    let limit = Duration::from_millis(options.timeout_ms);
+    let target = Target::acquire(
+        &targets,
+        &project,
+        &sail_kani::tools::identity(),
+        limit,
+        &cancel,
+    )
+    .map_err(|error| error.to_string())?;
+    let attempt = crate::kani_setup::private_attempt(&root)?;
+    let jobs = if options.single() {
+        None
+    } else {
+        Some(
+            options
+                .jobs
+                .and_then(std::num::NonZeroU32::new)
+                .map_or(Jobs::Default, Jobs::Count),
+        )
+    };
+    let request = Request {
+        project: &project,
+        cargo_home: &cargo_home,
+        harnesses: &options.harnesses,
+        unwind: options.unwind,
+        jobs,
+        process_limit: limit,
+    };
+    let check = Check::Opened(&manifest);
+    if options.single() {
+        let capture = sail_kani::execution::run(
+            &stage,
+            check,
+            &target,
+            &request,
+            &attempt.join("capture"),
+            &cancel,
+        )
+        .map_err(|error| error.to_string())?;
+        let success = capture.observation.outcome() == sail_kani::Outcome::BoundedSuccess;
+        if options.json {
+            let result = serde_json::json!({
+                "kind": "sail-kani-bounded-result", "version": 1, "backend": "kani",
+                "experimental": true, "harness": options.harnesses[0], "unwind": options.unwind,
+                "observation": capture.observation, "capture": capture.directory,
+                "input_closure_authenticated": false, "proof_authority": false,
+                "currentness_authority": false, "cache_reused": false,
+            });
+            serde_json::to_writer(&mut *out, &result).map_err(|error| error.to_string())?;
+            writeln!(out).map_err(|error| error.to_string())?;
+        } else {
+            let unwind = options.unwind.map_or_else(
+                || "bounds as declared".to_owned(),
+                |unwind| format!("unwind {unwind}"),
+            );
+            writeln!(out, "experimental kani: {} for {} ({unwind})\nOriginal captures: {}\nNo reusable proof or source-currentness authority.", outcome_name(capture.observation.outcome()), options.harnesses[0], capture.directory.display()).map_err(|error| error.to_string())?;
+        }
+        return Ok(u8::from(!success));
+    }
+    let batch = sail_kani::execution::run_batch(
         &stage,
-        &sail_kani::execution::Request {
-            project: &project,
-            cargo_home: &cargo_home,
-            harness: &options.harness,
-            unwind: options.unwind,
-            process_limit: Duration::from_millis(options.timeout_ms),
-        },
+        check,
+        &target,
+        &request,
         &attempt.join("capture"),
         &cancel,
     )
     .map_err(|error| error.to_string())?;
-    let success = capture.observation.outcome() == sail_kani::Outcome::BoundedSuccess;
+    report(options, &batch, target.directory(), out)
+}
+
+/// Print a batch and choose its exit: 0 when every harness is a bounded
+/// success, 2 when any harness has no admitted observation, otherwise 1.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn report(
+    options: &Options,
+    batch: &sail_kani::execution::Batch,
+    target: &std::path::Path,
+    out: &mut dyn Write,
+) -> Result<u8, String> {
+    let mut counts = std::collections::BTreeMap::from([
+        ("bounded_success", 0_usize),
+        ("counterexample", 0),
+        ("bound_insufficient", 0),
+        ("refused", 0),
+    ]);
+    let mut harnesses = Vec::new();
+    for checked in &batch.harnesses {
+        let harness = &checked.decoded;
+        let evidence = harness
+            .bounded_evidence(options.unwind)
+            .map_err(|error| error.to_string())?;
+        let outcome = harness
+            .observation
+            .as_ref()
+            .ok()
+            .map(|observation| outcome_name(observation.outcome()));
+        *counts.entry(outcome.unwrap_or("refused")).or_insert(0) += 1;
+        harnesses.push(serde_json::json!({
+            "harness": harness.name,
+            "outcome": outcome,
+            "native_status": harness.native_status,
+            "native_exit_status": harness.native_exit_status,
+            "duration_ms": harness.duration_ms,
+            "attributes": checked.attributes,
+            "observation": harness.observation.as_ref().ok(),
+            "refusal": harness.observation.as_ref().err().map(ToString::to_string),
+            "evidence": evidence,
+        }));
+    }
+    let code = if counts["refused"] > 0 {
+        2
+    } else {
+        u8::from(counts["bounded_success"] != batch.harnesses.len())
+    };
     if options.json {
+        let selection = if options.harnesses.is_empty() {
+            serde_json::json!("all")
+        } else {
+            serde_json::json!(options.harnesses)
+        };
         let result = serde_json::json!({
-            "kind": "sail-kani-bounded-result", "version": 1, "backend": "kani",
-            "experimental": true, "harness": options.harness, "unwind": options.unwind,
-            "observation": capture.observation, "capture": capture.directory,
+            "kind": "sail-kani-bounded-batch", "version": 1, "backend": "kani",
+            "experimental": true, "selection": selection, "unwind": options.unwind,
+            "jobs": options.jobs.map_or_else(|| serde_json::json!("default"), |jobs| serde_json::json!(jobs)),
+            "counts": counts, "harnesses": harnesses,
+            "capture": batch.directory, "target": target,
+            "discovered_from": batch.discovered.files,
             "input_closure_authenticated": false, "proof_authority": false,
             "currentness_authority": false, "cache_reused": false,
         });
         serde_json::to_writer(&mut *out, &result).map_err(|error| error.to_string())?;
         writeln!(out).map_err(|error| error.to_string())?;
     } else {
-        let outcome = match capture.observation.outcome() {
-            sail_kani::Outcome::BoundedSuccess => "bounded_success",
-            sail_kani::Outcome::Counterexample => "counterexample",
-            sail_kani::Outcome::BoundInsufficient => "bound_insufficient",
-        };
-        writeln!(out, "experimental kani: {outcome} for {} (unwind {})\nOriginal captures: {}\nNo reusable proof or source-currentness authority.", options.harness, options.unwind, capture.directory.display()).map_err(|error| error.to_string())?;
+        for checked in &batch.harnesses {
+            let harness = &checked.decoded;
+            match &harness.observation {
+                Ok(observation) => writeln!(
+                    out,
+                    "experimental kani: {} for {}",
+                    outcome_name(observation.outcome()),
+                    harness.name
+                ),
+                Err(error) => writeln!(
+                    out,
+                    "experimental kani: no admitted result for {} (native {}): {error}",
+                    harness.name, harness.native_status
+                ),
+            }
+            .map_err(|error| error.to_string())?;
+        }
+        writeln!(
+            out,
+            "{} harnesses: {} bounded_success, {} counterexample, {} bound_insufficient, {} without an admitted result\nOriginal captures: {}\nNo reusable proof or source-currentness authority.",
+            batch.harnesses.len(),
+            counts["bounded_success"],
+            counts["counterexample"],
+            counts["bound_insufficient"],
+            counts["refused"],
+            batch.directory.display()
+        )
+        .map_err(|error| error.to_string())?;
     }
-    Ok(u8::from(!success))
+    Ok(code)
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
@@ -185,13 +378,17 @@ mod tests {
         let valid = "--backend kani --harness pilot::proof --unwind 6 --cargo-home prepared";
         let result = parse(&args(valid));
         assert!(result.is_ok(), "{result:?}");
+        assert!(result.is_ok_and(|options| options.single()));
         for suffix in [
             " --unwind 8",
+            " --harness pilot::proof",
             " --output xml",
             " --background",
             " -- --engine interactive",
             " --timeout-ms 0",
-            " --timeout-ms 600001",
+            " --timeout-ms 86400001",
+            " --jobs 0",
+            " --jobs x",
         ] {
             assert!(
                 parse(&args(&format!("{valid}{suffix}"))).is_err(),
@@ -199,9 +396,9 @@ mod tests {
             );
         }
         for text in [
-            "--backend kani",
             "--backend other --harness pilot::proof --unwind 6",
             "--backend kani --harness pilot::proof --unwind 0",
+            "--backend kani --harness -x",
         ] {
             assert!(parse(&args(text)).is_err(), "{text}");
         }
@@ -214,5 +411,29 @@ mod tests {
         assert!(requested(&args(valid)));
         assert!(!requested(&args("-- --backend kani")));
         assert!(requested(&args("--backend=kani")));
+    }
+
+    #[test]
+    fn batch_selection_jobs_and_optional_unwind() -> Result<(), String> {
+        let all = parse(&args("--backend kani --cargo-home prepared"))?;
+        assert!(all.harnesses.is_empty() && !all.single());
+        assert_eq!(
+            (all.unwind, all.jobs, all.timeout_ms),
+            (None, None, 600_000)
+        );
+        let several = parse(&args(
+            "--backend kani --harness a::p --harness b::q --jobs 8 --cargo-home prepared",
+        ))?;
+        assert_eq!(several.harnesses, ["a::p", "b::q"]);
+        assert_eq!(several.jobs, Some(8));
+        assert!(!several.single());
+        let one_parallel = parse(&args(
+            "--backend kani --harness a::p --jobs 2 --cargo-home prepared",
+        ))?;
+        assert!(!one_parallel.single());
+        let unbounded = parse(&args("--backend kani --harness a::p --cargo-home prepared"))?;
+        assert!(unbounded.single() && unbounded.unwind.is_none());
+        assert!(parse(&args("--backend kani --timeout-ms 86400000 --cargo-home p")).is_ok());
+        Ok(())
     }
 }

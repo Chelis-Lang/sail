@@ -6,6 +6,7 @@ semantic versioning once the API is published.
 ## Unreleased
 
 - Prepare explicit experimental Kani setup and fresh bounded CLI checks on native Linux x86-64 ([guide](docs/kani.md)). Unadvertised and uncached; Mac and release qualification remain pending.
+- Run experimental Kani checks over every harness or a selection in one original driver with `-j`, on a kept per-project target and a metadata-checked tool manifest (ADR 0186). Unadvertised; the forced `--unwind` is gone.
 
 - Prepare an uncached bounded original-Kani-driver runner for native Linux development; source closure and reusable backend receipts remain pending.
 

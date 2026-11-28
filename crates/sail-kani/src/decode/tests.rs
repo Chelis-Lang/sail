@@ -276,3 +276,154 @@ fn independent_review_inventory_error_and_duplicate_key_failures_refuse() -> Res
     assert!(parsed(&lost, 0, text).is_err());
     Ok(())
 }
+
+const OTHER: &str = "pilot::kissat";
+
+fn push(list: &mut Value, item: Value) {
+    if let Some(list) = list.as_array_mut() {
+        list.push(item);
+    }
+}
+
+/// Two harnesses in one export: HARNESS succeeds, OTHER uses an unadmitted
+/// solver (or fails, per `failure`).
+fn batch_export(other_status: &str, other_exit_status: &str) -> Value {
+    let mut value = export();
+    let mut metadata = value["harness_metadata"][0].clone();
+    metadata["pretty_name"] = json!(OTHER);
+    push(&mut value["harness_metadata"], metadata);
+    let mut cbmc = value["cbmc"][0].clone();
+    cbmc["harness_id"] = json!(OTHER);
+    cbmc["configuration"]["solver"] = json!("kissat");
+    push(&mut value["cbmc"], cbmc);
+    let errors = if other_status == "Success" {
+        json!({"harness_id":OTHER,"has_errors":false})
+    } else {
+        json!({"harness_id":OTHER,"has_errors":true,"error_type":"verification_failure","failed_properties_type":"Other","exit_status":other_exit_status})
+    };
+    push(&mut value["error_details"], errors);
+    let mut properties = value["property_details"][0].clone();
+    properties["harness_id"] = json!(OTHER);
+    push(&mut value["property_details"], properties);
+    let mut result = value["verification_results"]["results"][0].clone();
+    result["harness_id"] = json!(OTHER);
+    result["status"] = json!(other_status);
+    result["duration_ms"] = json!(1234);
+    if other_status != "Success" {
+        result["checks"] = json!([]);
+    }
+    push(&mut value["verification_results"]["results"], result);
+    let failed = u64::from(other_status != "Success");
+    value["verification_results"]["summary"] = json!({"total_harnesses":2,"executed":2,"status":"completed","successful":2 - failed,"failed":failed});
+    value
+}
+
+fn batch(
+    value: &Value,
+    selected: Option<&[String]>,
+    exit: i32,
+    text: &[u8],
+) -> Result<Vec<crate::Harness>, crate::Error> {
+    let bytes = serde_json::to_vec(value).map_err(|error| crate::refuse(error.to_string()))?;
+    crate::decode_batch(selected, exit, text, &bytes, crate::MAX_CAPTURE_BYTES)
+}
+
+#[test]
+fn batch_admits_each_harness_on_its_own() -> Result<(), crate::Error> {
+    let text = b"Thread 0: \nVERIFICATION:- SUCCESSFUL\nThread 1: \nVERIFICATION:- SUCCESSFUL\n";
+    let harnesses = batch(&batch_export("Success", ""), None, 0, text)?;
+    assert_eq!(harnesses.len(), 2);
+    let [handwritten, kissat] = harnesses.as_slice() else {
+        return Err(crate::refuse("expected two harnesses"));
+    };
+    assert_eq!(handwritten.name, HARNESS);
+    assert_eq!(
+        handwritten
+            .observation
+            .as_ref()
+            .map(crate::Observation::outcome),
+        Ok(Outcome::BoundedSuccess)
+    );
+    // Native success with an unadmitted solver is a refusal, never a success.
+    assert_eq!(kissat.native_status, "Success");
+    assert!(kissat.observation.is_err());
+    let record = kissat.bounded_evidence(None)?;
+    assert_eq!(record.outcome, sail_api::bounded::Outcome::Unsupported);
+    assert_eq!(record.tier, None);
+    assert_eq!(record.cost.wall_ms, Some(1234));
+    let admitted = handwritten.bounded_evidence(Some(6))?;
+    assert_eq!(
+        admitted.bounds[0].kind,
+        sail_api::bounded::BoundKind::Unwind
+    );
+    assert_eq!(admitted.bounds[0].value, 6);
+    let selected = [HARNESS.to_owned(), OTHER.to_owned()];
+    assert!(batch(&batch_export("Success", ""), Some(&selected), 0, text).is_ok());
+    assert!(batch(&batch_export("Success", ""), Some(&selected[..1]), 0, text).is_err());
+    Ok(())
+}
+
+#[test]
+fn batch_timeout_and_out_of_memory_are_never_success() -> Result<(), crate::Error> {
+    let text = b"VERIFICATION:- SUCCESSFUL\nCBMC failed\nVERIFICATION:- FAILED\n";
+    for (status, outcome) in [
+        ("timeout", sail_api::bounded::Outcome::Timeout),
+        ("out_of_memory", sail_api::bounded::Outcome::OutOfMemory),
+        ("exit_code_137", sail_api::bounded::Outcome::Crash),
+    ] {
+        let harnesses = batch(&batch_export("Failure", status), None, 1, text)?;
+        let other = harnesses
+            .iter()
+            .find(|harness| harness.name == OTHER)
+            .ok_or_else(|| crate::refuse("missing harness"))?;
+        assert!(other.observation.is_err());
+        let record = other.bounded_evidence(None)?;
+        assert_eq!(record.outcome, outcome);
+        assert!(!record.outcome.completed() || record.tier.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn batch_run_level_contradictions_refuse_every_harness() -> Result<(), crate::Error> {
+    let ok = b"VERIFICATION:- SUCCESSFUL\nVERIFICATION:- SUCCESSFUL\n";
+    let original = batch_export("Success", "");
+    assert!(batch(&original, None, 0, ok).is_ok());
+    // Wrong exit, missing or extra textual verdicts.
+    assert!(batch(&original, None, 1, ok).is_err());
+    assert!(batch(&original, None, 0, b"VERIFICATION:- SUCCESSFUL\n").is_err());
+    assert!(
+        batch(
+            &original,
+            None,
+            0,
+            b"VERIFICATION:- SUCCESSFUL\nVERIFICATION:- FAILED\n"
+        )
+        .is_err()
+    );
+    // Summary, inventory and fail-fast contradictions.
+    for (path, value) in [
+        ("/verification_results/summary/total_harnesses", json!(3)),
+        ("/verification_results/summary/successful", json!(1)),
+        (
+            "/verification_results/summary/status",
+            json!("completed_with_fail_fast"),
+        ),
+        ("/property_details/1/harness_id", json!(HARNESS)),
+        ("/harness_metadata/1/pretty_name", json!(HARNESS)),
+        ("/verification_results/results/1/status", json!("Error")),
+    ] {
+        let mut changed = original.clone();
+        let field = changed
+            .pointer_mut(path)
+            .ok_or_else(|| crate::refuse(path))?;
+        *field = value;
+        assert!(batch(&changed, None, 0, ok).is_err(), "accepted {path}");
+    }
+    let mut dropped = original.clone();
+    if let Some(list) = dropped["cbmc"].as_array_mut() {
+        list.pop();
+    }
+    assert!(batch(&dropped, None, 0, ok).is_err());
+    Ok(())
+}

@@ -11,12 +11,12 @@ use sha2::Digest as _;
 /// This creates no process, proof, source closure or reusable backend result.
 #[derive(Debug)]
 pub struct Stage {
-    root: PathBuf,
-    original: PathBuf,
-    rust: PathBuf,
+    pub(super) root: PathBuf,
+    pub(super) original: PathBuf,
+    pub(super) rust: PathBuf,
 }
 
-fn expected() -> Result<BTreeMap<String, Payload>, Error> {
+pub(super) fn expected() -> Result<BTreeMap<String, Payload>, Error> {
     let pin: serde_json::Value = serde_json::from_str(include_str!(
         "../../resources/engine/kani/bundle-linux.json"
     ))
