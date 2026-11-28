@@ -6,6 +6,8 @@
 #![forbid(unsafe_code)]
 
 mod decode;
+#[cfg(unix)]
+pub mod discovery;
 mod evidence;
 mod strict_json;
 
@@ -16,6 +18,8 @@ pub mod execution;
 pub mod tools;
 
 use std::collections::BTreeMap;
+
+pub use decode::Harness;
 
 use sail_api::assurance::EvidenceTier;
 use serde::Serialize;
@@ -116,4 +120,21 @@ pub fn decode(
     export: &[u8],
 ) -> Result<Observation, Error> {
     decode::decode(harness, exit, stdout, export)
+}
+
+/// Decode a multi-harness run of the same producer: the run-level records
+/// must all agree, then each harness is admitted or refused on its own.
+/// `selected` is the exact requested set, or `None` for every harness.
+///
+/// # Errors
+/// `SAIL6301` when the producer, summary, exit, textual verdict counts or
+/// harness inventory disagree; no harness result is admitted then.
+pub fn decode_batch(
+    selected: Option<&[String]>,
+    exit: i32,
+    stdout: &[u8],
+    export: &[u8],
+    max_bytes: usize,
+) -> Result<Vec<Harness>, Error> {
+    decode::decode_batch(selected, exit, stdout, export, max_bytes)
 }

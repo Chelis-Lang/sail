@@ -1,0 +1,213 @@
+//! Harness discovery from the codegen's own `kani-metadata.json` files.
+//!
+//! `cargo kani list` in 0.68.0 refuses Cargo arguments and ignores project
+//! metadata flags (S2), so it cannot enumerate harnesses. The compiler writes
+//! one `<crate>-<hash>.kani-metadata.json` beside each crate's GOTO files,
+//! listing every proof harness with the attributes the export omits.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::{Error, refuse};
+
+const MAX_METADATA_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_DIRECTORY_ENTRIES: usize = 200_000;
+
+/// Codegen attributes of one discovered harness.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Attributes {
+    /// `#[kani::unwind(N)]`, when the harness declares one.
+    pub unwind: Option<u64>,
+    /// `kani::solver(...)`, as the compiler recorded it.
+    pub solver: Option<Value>,
+    /// Number of `#[kani::stub]` attributes.
+    pub stubs: usize,
+}
+
+/// Every proof harness the codegen of this run recorded, by exact name.
+#[derive(Debug, Default, Serialize)]
+pub struct Discovered {
+    /// Harnesses with their codegen attributes.
+    pub harnesses: BTreeMap<String, Attributes>,
+    /// The metadata files they came from.
+    pub files: Vec<PathBuf>,
+}
+
+fn read(path: &Path) -> Result<Value, Error> {
+    let fd = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::NONBLOCK
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|error| refuse(error.to_string()))?;
+    let file = std::fs::File::from(fd);
+    let metadata = file.metadata().map_err(|error| refuse(error.to_string()))?;
+    if !metadata.is_file() || metadata.len() > MAX_METADATA_BYTES {
+        return Err(refuse("unsupported or excessive codegen metadata"));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_METADATA_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| refuse(error.to_string()))?;
+    crate::strict_json::parse(&bytes)
+}
+
+/// Discover the harnesses of one run from the metadata files beside the GOTO
+/// files its export names. Only files under `target` are read. A metadata
+/// file belongs to this run when one of its harnesses has a GOTO path the
+/// export names; stale files of earlier builds in the same directory carry
+/// other paths and are ignored.
+///
+/// With `complete`, every harness in those files must be one the export
+/// reports, so a run over all harnesses cannot silently drop one.
+///
+/// # Errors
+/// `SAIL6313` when a GOTO path lies outside the target, a harness has no
+/// metadata or two records, or the inventories disagree.
+pub fn discover(
+    target: &Path,
+    goto_files: &BTreeMap<String, String>,
+    complete: bool,
+) -> Result<Discovered, Error> {
+    let target = target
+        .canonicalize()
+        .map_err(|error| discovery(error.to_string()))?;
+    let mut directories = BTreeSet::new();
+    let mut wanted = BTreeMap::new();
+    for (harness, goto) in goto_files {
+        let path = PathBuf::from(goto);
+        let directory = path
+            .parent()
+            .ok_or_else(|| discovery("GOTO path has no directory"))?
+            .canonicalize()
+            .map_err(|error| discovery(error.to_string()))?;
+        if !directory.starts_with(&target) {
+            return Err(discovery("GOTO path lies outside the kept target"));
+        }
+        let goto = directory.join(
+            path.file_name()
+                .ok_or_else(|| discovery("GOTO path has no name"))?,
+        );
+        directories.insert(directory);
+        wanted.insert(goto, harness.as_str());
+    }
+    let mut found = Discovered::default();
+    for directory in directories {
+        let mut entries = 0_usize;
+        for entry in std::fs::read_dir(&directory).map_err(|error| discovery(error.to_string()))? {
+            entries += 1;
+            if entries > MAX_DIRECTORY_ENTRIES {
+                return Err(discovery("codegen directory exceeds its entry bound"));
+            }
+            let path = entry.map_err(|error| discovery(error.to_string()))?.path();
+            if !path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".kani-metadata.json"))
+            {
+                continue;
+            }
+            let document = read(&path).map_err(|error| discovery(error.to_string()))?;
+            let harnesses = document["proof_harnesses"]
+                .as_array()
+                .ok_or_else(|| discovery("codegen metadata lacks proof harnesses"))?;
+            let ours = harnesses.iter().any(|harness| {
+                harness["goto_file"]
+                    .as_str()
+                    .is_some_and(|goto| wanted.contains_key(&directory.join(goto_name(goto))))
+            });
+            if !ours {
+                continue;
+            }
+            for harness in harnesses {
+                let name = harness["pretty_name"]
+                    .as_str()
+                    .ok_or_else(|| discovery("codegen harness lacks its name"))?;
+                let attributes = &harness["attributes"];
+                let record = Attributes {
+                    unwind: attributes["unwind_value"].as_u64(),
+                    solver: Some(attributes["solver"].clone()).filter(|value| !value.is_null()),
+                    stubs: attributes["stubs"].as_array().map_or(0, Vec::len),
+                };
+                if found.harnesses.insert(name.to_owned(), record).is_some() {
+                    return Err(discovery("a harness has two codegen records"));
+                }
+            }
+            found.files.push(path);
+        }
+    }
+    let reported: BTreeSet<&str> = goto_files.keys().map(String::as_str).collect();
+    let discovered: BTreeSet<&str> = found.harnesses.keys().map(String::as_str).collect();
+    if !reported.is_subset(&discovered) {
+        return Err(discovery("a reported harness has no codegen metadata"));
+    }
+    if complete && reported != discovered {
+        return Err(discovery(
+            "codegen metadata lists a harness the run did not report",
+        ));
+    }
+    Ok(found)
+}
+
+fn goto_name(goto: &str) -> &str {
+    goto.rsplit('/').next().unwrap_or(goto)
+}
+
+fn discovery(reason: impl std::fmt::Display) -> Error {
+    refuse(format!("SAIL6313: harness discovery: {reason}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    #[test]
+    fn metadata_of_this_run_lists_every_harness_and_stale_files_are_ignored()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("sail-kani-discovery-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let deps = root.join("kani/x86_64-unknown-linux-gnu/debug/deps");
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&deps)?;
+        let goto = |hash: &str, name: &str| format!("{}/pilot-{hash}__{name}.out", deps.display());
+        let record = |hash: &str, name: &str, unwind: Option<u64>| {
+            json!({"pretty_name": name, "goto_file": goto(hash, name),
+                "attributes": {"unwind_value": unwind, "solver": null, "stubs": []}})
+        };
+        std::fs::write(
+            deps.join("pilot-a.kani-metadata.json"),
+            serde_json::to_vec(&json!({"proof_harnesses": [
+                record("a", "h::one", Some(6)), record("a", "h::two", None)]}))?,
+        )?;
+        std::fs::write(
+            deps.join("pilot-old.kani-metadata.json"),
+            serde_json::to_vec(&json!({"proof_harnesses": [record("old", "h::gone", None)]}))?,
+        )?;
+        let both = BTreeMap::from([
+            ("h::one".to_owned(), goto("a", "h::one")),
+            ("h::two".to_owned(), goto("a", "h::two")),
+        ]);
+        let found = discover(&root, &both, true)?;
+        assert_eq!(found.harnesses.len(), 2);
+        assert_eq!(found.harnesses["h::one"].unwind, Some(6));
+        assert_eq!(found.files.len(), 1);
+        let one = BTreeMap::from([("h::one".to_owned(), goto("a", "h::one"))]);
+        assert!(discover(&root, &one, true).is_err());
+        assert!(discover(&root, &one, false).is_ok());
+        let outside = BTreeMap::from([("h::one".to_owned(), "/tmp/elsewhere/x.out".to_owned())]);
+        assert!(discover(&root, &outside, false).is_err());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+}
