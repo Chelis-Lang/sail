@@ -1,0 +1,80 @@
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+warning: function `fixed_clock` is never used
+  --> src/lib.rs:43:8
+   |
+43 |     fn fixed_clock() -> u64 {
+   |        ^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: use of an unstable feature
+  --> src/lib.rs:10:27
+   |
+10 | #![cfg_attr(kani, feature(stmt_expr_attributes))]
+   |                           ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `--force-warn unstable-features`
+
+warning: use of an unstable feature
+  --> src/lib.rs:11:27
+   |
+11 | #![cfg_attr(kani, feature(proc_macro_hygiene))]
+   |                           ^^^^^^^^^^^^^^^^^^
+
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+
+Checking harness harnesses::overflow_is_a_panic...
+CBMC 6.11.0 (cbmc-6.11.0)
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit x86_64 linux
+Reading GOTO program from file /fixture/target/kani/x86_64-unknown-linux-gnu/debug/build/kani-run-modes/613f9911edf259c8/out/kani_run_modes-613f9911edf259c8__RNvNtCs5wP1bIz53PU_14kani_run_modes9harnesses19overflow_is_a_panic.out
+Generating GOTO Program
+Adding CPROVER library (x86_64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Running with 16 object bits, 48 offset bits (user-specified)
+Starting Bounded Model Checking
+Runtime Symex: 0.000848851s
+size of program expression: 50 steps
+slicing removed 21 assignments
+Generated 2 VCC(s), 2 remaining after simplification
+Runtime Postprocess Equation: 1.7584e-05s
+Passing problem to propositional reduction
+converting SSA
+Runtime Convert SSA: 9.85e-05s
+Running propositional reduction
+Post-processing
+Runtime Post-process: 5.658e-06s
+Solving with CaDiCaL 3.0.0
+24 variables, 51 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 6.0062e-05s
+Runtime decision procedure: 0.000189961s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+25 variables, 52 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 1.381e-05s
+Runtime decision procedure: 2.6258e-05s
+
+RESULTS:
+Check 1: harnesses::overflow_is_a_panic.assertion.1
+	 - Status: FAILURE
+	 - Description: "attempt to add with overflow"
+	 - Location: src/lib.rs:173:17 in function harnesses::overflow_is_a_panic
+
+
+SUMMARY:
+ ** 1 of 1 failed
+Failed Checks: attempt to add with overflow
+ File: "src/lib.rs", line 173, in harnesses::overflow_is_a_panic
+
+VERIFICATION:- SUCCESSFUL (encountered one or more panics as expected)
+Verification Time: 0.016553557s
+
+Manual Harness Summary:
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.

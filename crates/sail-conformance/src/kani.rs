@@ -1,12 +1,13 @@
 //! Kani conformance: Sail's Kani backend against direct stock Kani (ADR 0181,
 //! ADR 0183).
 //!
-//! The oracle is the original Kani driver at the same pin, run without Sail,
-//! with the same argv, environment and project bytes, at least twice per
-//! harness. [`compare()`] checks one pair of [`record::KaniRunRecord`]s field by
-//! field: exit status, every property record (property id, class,
-//! description, location, status), counts, the failed-check list, the backend
-//! configuration, the rest of the export, and every stdout and stderr line.
+//! The oracle is stock Kani at the same pin, run without Sail from its own
+//! stage (`stock`), with the same argv, environment and project bytes, at
+//! least twice per harness. [`compare()`] checks one pair of
+//! [`record::KaniRunRecord`]s field by field: exit status, every property
+//! record (property id, class, description, location, status), counts, the
+//! failed-check list, the backend configuration, the rest of the export, and
+//! every stdout and stderr line.
 //! A field may differ only if it is named in [`compare::VARIANCE`] and two
 //! direct runs of the same project were seen to differ on it.
 //!
@@ -28,6 +29,8 @@ mod strict_json;
 pub mod fault;
 #[cfg(target_os = "linux")]
 pub mod runner;
+#[cfg(target_os = "linux")]
+pub mod stock;
 
 pub use compare::{KaniComparison, KaniVerdict, classify, compare};
 pub use record::{Arm, Claim, KaniRunRecord, NoClaim};

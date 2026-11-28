@@ -3,6 +3,7 @@
 - **Status:** accepted; bounded Linux decoder qualified, executor and backend qualification pending
 - **Date:** 2026-11-13
 - **Extends:** [ADR 0109](0109-oyster-retired-v030-scope.md)
+- **Amended by:** [ADR 0184](0184-kani-run-modes.md) (run modes and mixed failures are admitted)
 
 ## Context
 

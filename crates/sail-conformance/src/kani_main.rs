@@ -5,7 +5,9 @@ pub(crate) const USAGE: &str = "usage:
   sail-conformance kani run   [--tier fast|standard] [--project NAME]... [--filter SUBSTR]
                               [--rounds N] [--direct-runs N] [--jobs N] [--out DIR]
                               [--cache DIR] [--sail PATH] [--timeout-ms N] [--keep-targets]
-                              [--corpus PATH]
+                              [--corpus PATH] [--stock-runtime DIR]
+  sail-conformance kani rejudge [--tier fast|standard] [--project NAME]... [--rounds N]
+                              --out DIR
   sail-conformance kani fault [--fixture DIR] [--memory-max SIZE] [--out DIR]
                               [--sail PATH] [--corpus PATH]
 
@@ -13,6 +15,9 @@ pub(crate) const USAGE: &str = "usage:
          run without Sail at least twice per harness (default 2), on the
          pinned corpus. Exits 0 when no harness is `different` or an
          infrastructure error, 1 otherwise, 2 on usage or setup errors.
+  rejudge judges the records a `run` kept under DIR again with this binary's
+         comparison, without running anything, and writes rejudged-report.json
+         and rejudged-summary.md there. Exits as `run`.
   fault  runs the fault arm on the fixture crate (default
          corpus/kani/fault-fixture; memory cap default
          1536M). Exits 0 when the control row matches direct Kani and no fault
@@ -21,6 +26,10 @@ pub(crate) const USAGE: &str = "usage:
   --cache DIR   project checkouts and the prepared Cargo home
                 (default $SAIL_CACHE_DIR/kani-corpus, else ~/.cache/sail/kani-corpus)
   --sail PATH   the `sail` binary (default: next to this binary)
+  --stock-runtime DIR
+                stock Kani, the oracle, as `ci/kani-fetch.py --bundle-pin
+                engine/kani/bundle-linux.json` installs it
+                (default $SAIL_CACHE_DIR/kani-stock-0.68.0-linux-x86_64)
   Linux x86-64 only.";
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -47,6 +56,7 @@ mod imp {
         out: PathBuf,
         cache: Option<PathBuf>,
         sail: Option<PathBuf>,
+        stock_runtime: Option<PathBuf>,
         timeout_ms: u64,
         keep_targets: bool,
         memory_max: String,
@@ -67,6 +77,7 @@ mod imp {
             out: PathBuf::from("kani-conformance-out"),
             cache: None,
             sail: None,
+            stock_runtime: None,
             timeout_ms: 600_000,
             keep_targets: false,
             memory_max: "1536M".into(),
@@ -90,6 +101,7 @@ mod imp {
                 "--out" => a.out = value()?.into(),
                 "--cache" => a.cache = Some(value()?.into()),
                 "--sail" => a.sail = Some(value()?.into()),
+                "--stock-runtime" => a.stock_runtime = Some(value()?.into()),
                 "--timeout-ms" => {
                     a.timeout_ms = value()?.parse().map_err(|e| format!("--timeout-ms: {e}"))?;
                 }
@@ -117,20 +129,31 @@ mod imp {
                 .map_err(|e| e.to_string())?
                 .with_file_name("sail"),
         };
-        let stage_path = kani_root.join(sail_conformance::kani::stage_name());
-        if !stage_path.exists() {
+        let sail_stage = kani_root.join(sail_conformance::kani::stage_name());
+        if !sail_stage.exists() {
             bootstrap_stage(&sail, &cache)?;
         }
-        let stage = stage_path.canonicalize().map_err(|e| {
+        let rust = std::fs::read_link(sail_stage.join("toolchain")).map_err(|e| {
             format!("Sail's Kani stage: {e}; run `sail engine install --backend kani` first")
         })?;
+        let stock_runtime = a
+            .stock_runtime
+            .clone()
+            .unwrap_or_else(|| cache.join("kani-stock-0.68.0-linux-x86_64"));
+        let corpus_cache = a.cache.clone().unwrap_or_else(|| cache.join("kani-corpus"));
+        let stage = sail_conformance::kani::stock::stage(
+            &repo_root(&a.corpus).join("engine/kani/bundle-linux.json"),
+            &stock_runtime,
+            &rust,
+            &corpus_cache.join("stock-stage-0.68.0-linux-x86_64"),
+        )
+        .map_err(|e| e.to_string())?;
         let mut environment = BTreeMap::new();
         for key in ["HOME", "PATH", "SAIL_CACHE_DIR", "XDG_CACHE_HOME"] {
             if let Ok(v) = std::env::var(key) {
                 environment.insert(key.to_owned(), v);
             }
         }
-        let corpus_cache = a.cache.clone().unwrap_or_else(|| cache.join("kani-corpus"));
         std::fs::create_dir_all(&corpus_cache).map_err(|e| e.to_string())?;
         Ok((
             Direct {
@@ -216,6 +239,28 @@ mod imp {
                     ExitCode::from(1)
                 })
             }
+            "rejudge" => {
+                let options = Options {
+                    corpus: a.corpus.clone(),
+                    repo_root: repo_root(&a.corpus),
+                    tier: a.tier,
+                    projects: a.projects.clone(),
+                    filter: None,
+                    rounds: a.rounds,
+                    direct_runs: a.direct_runs,
+                    jobs: a.jobs,
+                    cache: corpus_cache,
+                    out: a.out.clone(),
+                    keep_targets: a.keep_targets,
+                };
+                let report = runner::rejudge(&options).map_err(|e| e.to_string())?;
+                print!("{}", runner::summary(&report));
+                Ok(if report.passed() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(1)
+                })
+            }
             "fault" => fault_arm(&a, &direct, &cli, &sail_cache),
             _ => Err(super::USAGE.to_owned()),
         }
@@ -237,11 +282,12 @@ mod imp {
             name: "kani-fault".into(),
             url: String::new(),
             commit: String::new(),
+            path: None,
             package: ".".into(),
             tier: Tier::Fast,
             license: "Apache-2.0".into(),
             ci_args: Vec::new(),
-            default_unwind: 1,
+            default_unwind: Some(1),
             lock: None,
             lock_sha256: None,
             host_requires: Vec::new(),

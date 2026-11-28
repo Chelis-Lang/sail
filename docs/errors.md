@@ -283,5 +283,6 @@ or reuse a receipt. A fresh owned target is required before retrying.
 | `SAIL6320` | Kani conformance corpus file is unreadable or malformed, or a selected project is unknown or in another tier (contributor tool, ADR 0183) | Fix `corpus/kani-corpus.toml` or the selection; no conformance result was produced |
 | `SAIL6321` | Kani conformance could not prepare a project: checkout, lock file, dependency fetch or harness discovery failed | Read the message; a project the shared argv cannot build is reported as blocked, not compared |
 | `SAIL6322` | Kani conformance could not run an arm: a directory, process or capture was missing | Infrastructure error, never a conformance result; rerun after fixing the host |
+| `SAIL6330` | An experimental Kani pass-through option, unstable feature, solver or value is not admitted (ADR 0184) | Use the options listed in the [Kani guide](kani.md); a project's own `[package.metadata.kani]` features need no option. No run started |
 
 - `SAIL6306`: experimental Kani CLI/setup refusal; use exact harness names, a prepared Cargo home and the pinned native Linux x86-64 runtime.

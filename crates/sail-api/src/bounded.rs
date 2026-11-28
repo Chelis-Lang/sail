@@ -207,6 +207,26 @@ pub enum AssumptionKind {
     StateConstraint,
 }
 
+/// A native check mode the result was produced under, beyond plain
+/// assertions over every execution (ADR 0184). Each one changes what the
+/// outcome means, so a consumer must read it with the outcome.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "mode", content = "target")]
+pub enum RunMode {
+    /// The harness is expected to panic: success means some execution
+    /// panicked and every failure was a panic (Kani's `should_panic`).
+    ExpectedPanic,
+    /// Cover properties were checked; their statuses (`Satisfied`,
+    /// `Unsatisfiable`, `Unreachable`) are results, not failures.
+    Cover,
+    /// The named function's contract is checked (Kani's `proof_for_contract`).
+    ProofForContract(String),
+    /// Functions were replaced by stubs, each listed as an assumption.
+    Stubbing,
+    /// Loops were abstracted by their invariants (loop contracts).
+    LoopContracts,
+}
+
 /// One named assumption.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -294,6 +314,9 @@ pub struct Parts {
     pub sufficiency: Sufficiency,
     /// What the result takes on trust.
     pub assumptions: Vec<Assumption>,
+    /// Native check modes beyond plain assertions; empty for a plain run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<RunMode>,
     /// Check counts keyed by the tool's own status names.
     pub checks: BTreeMap<String, u64>,
     /// The counterexample, when the producer retained one.
@@ -395,15 +418,20 @@ impl Claim {
     }
 }
 
-/// The three outcomes the `sail-kani` decoder admits (ADR 0128).
+/// The outcomes the `sail-kani` decoder admits (ADR 0128, ADR 0184).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KaniOutcome {
-    /// Every selected check succeeds.
+    /// Kani reports success: every check succeeds, or for a `should_panic`
+    /// harness every failure is a panic.
     BoundedSuccess,
-    /// A non-unwinding property fails.
+    /// A non-unwinding check fails.
     Counterexample,
     /// Only unwinding checks fail.
     BoundInsufficient,
+    /// A `should_panic` harness never panics within the bounds: Kani reports
+    /// failure with no failed check. It refutes the expectation, with no
+    /// execution to show.
+    ExpectedPanicMissing,
 }
 
 /// Maps a decoded Kani outcome. The decoder does not see whether unwinding
@@ -416,7 +444,7 @@ pub const fn kani_claim(native: KaniOutcome) -> Claim {
             Strength::Bounded,
             Sufficiency::NotEstablished,
         ),
-        KaniOutcome::Counterexample => Claim::tiered(
+        KaniOutcome::Counterexample | KaniOutcome::ExpectedPanicMissing => Claim::tiered(
             Outcome::Counterexample,
             Strength::Bounded,
             Sufficiency::NotEstablished,
