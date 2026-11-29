@@ -20,8 +20,10 @@
 #
 # SAIL_PERF_MARKET=spot makes `up` request a one-time spot instance (recorded
 # as market=spot); a refused spot request is an ordinary failed `up`.
-# SAIL_PERF_SSH_CONFIG names the ssh config file for every connection (for
-# example /dev/null to ignore an unreadable system config).
+# SAIL_PERF_SSH_CONFIG names the ssh config file (ssh -F) for every ssh and
+# rsync connection, for example /dev/null to ignore an unreadable config. `up`
+# records it with the lane, so later subcommands use it without the variable;
+# a set variable always takes precedence.
 #
 # `up` launches in AWS_REGION (default us-east-1) and records that region
 # before it creates anything. Every other subcommand uses the lane's recorded
@@ -38,7 +40,7 @@ ttl="${SAIL_PERF_TTL_MIN:-480}"
 market="${SAIL_PERF_MARKET:-on-demand}"
 aws_ec2() { aws ec2 --region "$region" "$@"; }
 
-usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 require_lane() {
   [ -n "${1:-}" ] || usage
@@ -49,7 +51,7 @@ host_of() {
   local f="$state_dir/$1.env"
   [ -f "$f" ] || { echo "no host for lane $1 (run: $0 up $1)" >&2; exit 1; }
   # An interrupted `up` records only what it had created, so start from empty.
-  id='' sg='' key='' addr=''
+  id='' sg='' key='' addr='' ssh_config=''
   # shellcheck disable=SC1090
   . "$f"
 }
@@ -60,11 +62,30 @@ reachable_host_of() {
   [ -n "$addr" ] || { echo "lane $1 has no reachable host (run: $0 down $1)" >&2; exit 1; }
 }
 
-ssh_opts() {
-  [ -z "${SAIL_PERF_SSH_CONFIG:-}" ] || printf -- '-F %s ' "$SAIL_PERF_SSH_CONFIG"
-  echo -i "$state_dir/$1.pem" -o StrictHostKeyChecking=accept-new \
-    -o UserKnownHostsFile="$state_dir/$1.known_hosts" -o ServerAliveInterval=30 \
-    -o ConnectTimeout=10
+# Sets ssh_args to the options of every connection to LANE: the config file
+# from SAIL_PERF_SSH_CONFIG, else the one the lane recorded, then its key and
+# known-hosts file.
+ssh_config=''
+ssh_args=()
+set_ssh_args() {
+  local config="${SAIL_PERF_SSH_CONFIG:-$ssh_config}"
+  ssh_args=()
+  [ -z "$config" ] || ssh_args+=(-F "$config")
+  ssh_args+=(-i "$state_dir/$1.pem" -o StrictHostKeyChecking=accept-new
+    -o "UserKnownHostsFile=$state_dir/$1.known_hosts" -o ServerAliveInterval=30
+    -o ConnectTimeout=10)
+}
+
+# The ssh command line for rsync's -e and the sync helper: each argument in
+# single quotes, which both split on.
+ssh_command() {
+  local arg command=ssh
+  set_ssh_args "$1"
+  for arg in "${ssh_args[@]}"; do
+    case "$arg" in *"'"*) echo "ssh option contains a single quote: $arg" >&2; exit 2 ;; esac
+    command+=" '$arg'"
+  done
+  printf '%s\n' "$command"
 }
 
 # Runs when `up` exits. Nothing is deleted once an instance ID is recorded:
@@ -116,6 +137,8 @@ cmd_up() {
   if ! (set -o noclobber; printf 'region=%s\ntype=%s\narch=%s\nmarket=%s\n' "$region" "$type" "$arch" "$market" >"$env") 2>/dev/null; then
     echo "lane $lane already up" >&2; exit 1
   fi
+  # Later subcommands connect with the same ssh config as this one.
+  [ -z "${SAIL_PERF_SSH_CONFIG:-}" ] || printf 'ssh_config=%q\n' "$SAIL_PERF_SSH_CONFIG" >>"$env"
   # The lane is expanded now: the function's locals are gone when the trap runs.
   # shellcheck disable=SC2064
   trap "up_exit $lane" EXIT
@@ -158,15 +181,19 @@ EOF
     --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
   echo "addr=$addr" >>"$env"
   echo "waiting for $lane ($id, $type, $addr) to finish provisioning..." >&2
+  local last=''
+  set_ssh_args "$lane"
   for _ in $(seq 1 90); do
-    # shellcheck disable=SC2046
-    if ssh $(ssh_opts "$lane") "ubuntu@$addr" test -f /var/lib/sail-perf-ready 2>/dev/null; then
+    if last=$(ssh "${ssh_args[@]}" "ubuntu@$addr" test -f /var/lib/sail-perf-ready 2>&1 </dev/null); then
       trap - EXIT
       echo "$lane ready: $id $addr (self-terminates in ${ttl} min)"; return 0
     fi
     sleep 10
   done
-  echo "$lane did not become ready" >&2; exit 1
+  echo "$lane did not become ready; the last ssh check said: ${last:-nothing}" >&2
+  [ -n "${SAIL_PERF_SSH_CONFIG:-}" ] \
+    || echo "if ssh cannot read its config here, set SAIL_PERF_SSH_CONFIG=/dev/null" >&2
+  exit 1
 }
 
 cmd_sync() {
@@ -175,27 +202,27 @@ cmd_sync() {
   # builds standalone metadata instead of copying a linked .git pointer.
   python3 "$(dirname "${BASH_SOURCE[0]}")/sync-native-checkout.py" \
     --source "$PWD" --destination "ubuntu@$addr" \
-    --ssh-command "ssh $(ssh_opts "$1")"
+    --ssh-command "$(ssh_command "$1")"
 }
 
 cmd_run() {
   require_lane "${1:-}"; local lane="$1"; shift; reachable_host_of "$lane"
   local remote
   remote="cd ~/sail && $(printf '%q ' "$@")"
-  # shellcheck disable=SC2046
-  ssh $(ssh_opts "$lane") "ubuntu@$addr" "bash -lc $(printf '%q' "$remote")" </dev/null
+  set_ssh_args "$lane"
+  ssh "${ssh_args[@]}" "ubuntu@$addr" "bash -lc $(printf '%q' "$remote")" </dev/null
 }
 
 cmd_ssh() {
   require_lane "${1:-}"; local lane="$1"; shift; reachable_host_of "$lane"
-  # shellcheck disable=SC2046
-  exec ssh $(ssh_opts "$lane") "ubuntu@$addr" "$@"
+  set_ssh_args "$lane"
+  exec ssh "${ssh_args[@]}" "ubuntu@$addr" "$@"
 }
 
 cmd_extend() {
   require_lane "${1:-}"; reachable_host_of "$1"
-  # shellcheck disable=SC2046
-  ssh $(ssh_opts "$1") "ubuntu@$addr" "sudo shutdown -c; sudo shutdown -h +${2:?minutes}"
+  set_ssh_args "$1"
+  ssh "${ssh_args[@]}" "ubuntu@$addr" "sudo shutdown -c; sudo shutdown -h +${2:?minutes}"
 }
 
 cmd_allow() {

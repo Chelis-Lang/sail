@@ -107,7 +107,7 @@ release_build() {
 }
 
 # The binaries every e2e phase uses, relative to target/release.
-e2e_binaries=(sail sail-z3 sail-conformance sail-conformance-tee examples/check_output examples/check_mcp)
+e2e_binaries=(sail sail-z3 sail-kani-supervise sail-conformance sail-conformance-tee examples/check_output examples/check_mcp)
 
 e2e_build() {
   release_build -p sail-conformance --bins --example check_output --example check_mcp

@@ -369,7 +369,9 @@ def verify(root):
     assert index['schema'] == 1 and index['files'] == inventory(root)
     found = directories(root)
     assert index['directories'] == found, layout_mismatch(index['directories'], found)
-    assert set(index['files']).issuperset({'bin/sail', 'bin/sail-z3'})
+    # `sail kani` runs CBMC through the supervisor beside sail (ADR 0182).
+    assert set(index['files']).issuperset({'bin/sail', 'bin/sail-z3', 'bin/sail-kani-supervise'}), \
+        'a release ships bin/sail, bin/sail-z3 and bin/sail-kani-supervise'
     # Only the internal temporal-enabled variant (ADR 0083) has the native
     # worker, and then always with its exact installation manifest.
     worker_files = {'bin/sail-runtime-worker', 'bin/sail-runtime-worker.json'}
