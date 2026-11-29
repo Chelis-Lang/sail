@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write as _;
+use std::os::unix::process::CommandExt as _;
 #[cfg(test)]
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
@@ -167,6 +168,7 @@ pub(super) fn isolated(input: impl Into<Stdio>) -> Result<Output, String> {
     let program = std::env::current_exe()
         .map_err(|error| format!("cannot locate the output parser: {error}"))?;
     let response = Command::new(program)
+        .arg0(super::BINARY)
         .arg("parse-cbmc-output")
         .stdin(input)
         .stderr(Stdio::null())
