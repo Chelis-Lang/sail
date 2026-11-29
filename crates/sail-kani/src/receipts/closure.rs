@@ -70,10 +70,15 @@ pub(super) fn observe(probe: Probe, path: &Path) -> String {
 }
 
 fn file_digest(path: &Path) -> String {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ABSENT.into(),
-        Err(error) => return format!("unreadable:{}", error.kind()),
+    use rustix::fs::{Mode, OFlags};
+    let file = match rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    ) {
+        Ok(file) => std::fs::File::from(file),
+        Err(rustix::io::Errno::NOENT) => return ABSENT.into(),
+        Err(error) => return format!("unreadable:{error}"),
     };
     let Ok(metadata) = file.metadata() else {
         return "unreadable".into();
@@ -83,13 +88,21 @@ fn file_digest(path: &Path) -> String {
     }
     let mut digest = Sha256::new();
     let mut reader = file.take(MAX_FILE_BYTES + 1);
-    if std::io::copy(&mut reader, &mut digest).is_err() {
-        return "unreadable".into();
+    match std::io::copy(&mut reader, &mut digest) {
+        Ok(bytes) if bytes == metadata.len() => {}
+        Ok(_) => return "unsupported".into(),
+        Err(_) => return "unreadable".into(),
     }
     format!("sha256:{:x}", digest.finalize())
 }
 
 fn directory_digest(path: &Path, complete: bool) -> String {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.is_dir() => return "unsupported".into(),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ABSENT.into(),
+        Err(error) => return format!("unreadable:{}", error.kind()),
+    }
     let entries = match std::fs::read_dir(path) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ABSENT.into(),

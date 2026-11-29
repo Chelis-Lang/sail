@@ -267,6 +267,12 @@ fn declared_directory_covers_new_non_rust_inputs() -> Result {
     assert!(current());
     write(&assets.join("new.txt"), "new")?;
     assert!(!current());
+    std::fs::remove_file(assets.join("new.txt"))?;
+    assert!(current());
+    let replacement = assets.with_file_name("replacement");
+    std::fs::rename(&assets, &replacement)?;
+    std::os::unix::fs::symlink(replacement, &assets)?;
+    assert!(!current());
     Ok(())
 }
 
