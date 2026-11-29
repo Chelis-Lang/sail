@@ -141,6 +141,7 @@ fn stored(key: &str, stdout: &[u8]) -> Sample {
             stderr_sha256: sha256(stderr),
             created_unix_ms: 1,
             cbmc_ms: 1500,
+            checks_sha256: None,
             peak_bytes: 64 << 20,
             memory: Memory::Cgroup,
         },

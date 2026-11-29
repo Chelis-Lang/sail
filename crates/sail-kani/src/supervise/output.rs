@@ -12,8 +12,9 @@ use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-use serde::de::{Deserializer, SeqAccess, Visitor};
+use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 /// Observed standard output of one `cbmc` process.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -41,6 +42,9 @@ pub struct Output {
     pub results: Option<u64>,
     /// Results by CBMC status.
     pub statuses: BTreeMap<String, u64>,
+    /// Exact property, description and status multiset plus completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks_sha256: Option<String>,
     /// Results Kani 0.68.0 shows by default: all but reachability checks,
     /// successful sanity checks and the pointer arithmetic and pointer
     /// primitive classes (`cbmc_property_renderer.rs`).
@@ -52,49 +56,56 @@ pub struct Output {
 }
 
 #[derive(Deserialize)]
-struct Element {
+struct Element<D> {
     #[serde(rename = "cProverStatus")]
     status: Option<String>,
     #[serde(rename = "messageType")]
     message_type: Option<String>,
     #[serde(rename = "messageText")]
     message_text: Option<serde_json::Value>,
-    result: Option<Vec<Property>>,
+    result: Option<Vec<Property<D>>>,
 }
 
 #[derive(Deserialize)]
-struct Property {
-    property: String,
+struct Property<D> {
+    #[serde(rename = "property")]
+    id: String,
+    description: Option<D>,
     status: String,
 }
 
-#[derive(Default)]
-pub(super) struct Summary {
+struct Summary<D> {
     statuses: Vec<String>,
-    results: Vec<Vec<Property>>,
+    results: Vec<Vec<Property<D>>>,
     errors: Vec<String>,
     elements: u64,
     status_last: bool,
 }
 
-impl<'de> Deserialize<'de> for Summary {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_seq(SummaryVisitor)
+impl<'de, D: Deserialize<'de>> Deserialize<'de> for Summary<D> {
+    fn deserialize<S: Deserializer<'de>>(deserializer: S) -> Result<Self, S::Error> {
+        deserializer.deserialize_seq(SummaryVisitor(std::marker::PhantomData))
     }
 }
 
-struct SummaryVisitor;
+struct SummaryVisitor<D>(std::marker::PhantomData<D>);
 
-impl<'de> Visitor<'de> for SummaryVisitor {
-    type Value = Summary;
+impl<'de, D: Deserialize<'de>> Visitor<'de> for SummaryVisitor<D> {
+    type Value = Summary<D>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("CBMC's JSON-UI array")
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Summary, A::Error> {
-        let mut summary = Summary::default();
-        while let Some(element) = seq.next_element::<Element>()? {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut summary = Summary {
+            statuses: Vec::new(),
+            results: Vec::new(),
+            errors: Vec::new(),
+            elements: 0,
+            status_last: false,
+        };
+        while let Some(element) = seq.next_element::<Element<D>>()? {
             summary.elements += 1;
             summary.status_last = false;
             if let Some(status) = element.status {
@@ -138,8 +149,8 @@ fn class(property: &str) -> &str {
     }
 }
 
-fn hidden(property: &Property) -> bool {
-    let class = class(&property.property);
+fn hidden<D>(property: &Property<D>) -> bool {
+    let class = class(&property.id);
     class == "reachability_check"
         || (class == "sanity_check" && property.status == "SUCCESS")
         || class.contains("pointer_arithmetic")
@@ -147,16 +158,16 @@ fn hidden(property: &Property) -> bool {
 }
 
 /// The result of parsing one `cbmc` output stream.
-pub(super) struct Parsed(Result<Summary, String>);
+struct Parsed<D>(Result<Summary<D>, String>);
 
 /// Parse a whole `cbmc --json-ui` stream: one JSON array and nothing after it.
-pub(super) fn parse(reader: impl std::io::Read) -> Parsed {
+fn parse<D: serde::de::DeserializeOwned>(reader: impl std::io::Read) -> Parsed<D> {
     parse_json(serde_json::Deserializer::from_reader(reader))
 }
 
-fn parse_json<'de, R: serde_json::de::Read<'de>>(
+fn parse_json<'de, R: serde_json::de::Read<'de>, D: Deserialize<'de>>(
     mut deserializer: serde_json::Deserializer<R>,
-) -> Parsed {
+) -> Parsed<D> {
     Parsed(
         Summary::deserialize(&mut deserializer)
             .and_then(|summary| {
@@ -171,7 +182,11 @@ const SUMMARY_LIMIT: usize = 64 * 1024;
 const SMALL_CAPTURE_LIMIT: usize = 32 * 1024 * 1024;
 
 /// Analyse captured CBMC output in a separate instance of the supervisor.
-pub(super) fn isolated(input: impl Into<Stdio>, deadline: Instant) -> Result<Output, String> {
+pub(super) fn isolated(
+    input: impl Into<Stdio>,
+    deadline: Instant,
+    detailed: bool,
+) -> Result<Output, String> {
     if Instant::now() >= deadline {
         return Err("the output parser reached its deadline".into());
     }
@@ -179,7 +194,11 @@ pub(super) fn isolated(input: impl Into<Stdio>, deadline: Instant) -> Result<Out
         .map_err(|error| format!("cannot locate the output parser: {error}"))?;
     let mut worker = Command::new(program)
         .arg0(super::BINARY)
-        .arg("parse-cbmc-output")
+        .arg(if detailed {
+            "parse-cbmc-checks"
+        } else {
+            "parse-cbmc-output"
+        })
         .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -236,7 +255,7 @@ fn stop(worker: &mut std::process::Child) {
 }
 
 /// Process stdin and report a bounded observation on stdout.
-pub(super) fn worker() -> ExitCode {
+pub(super) fn worker(detailed: bool) -> ExitCode {
     #[cfg(target_os = "linux")]
     if std::fs::write("/proc/self/oom_score_adj", "1000").is_err() {
         return ExitCode::FAILURE;
@@ -247,7 +266,7 @@ pub(super) fn worker() -> ExitCode {
         ..Output::default()
     };
     let stdin = std::io::stdin();
-    let input = stdin.lock();
+    let mut input = stdin.lock();
     let small_size = rustix::fs::fstat(&stdin)
         .ok()
         .filter(|stat| {
@@ -256,11 +275,11 @@ pub(super) fn worker() -> ExitCode {
         .and_then(|stat| usize::try_from(stat.st_size).ok())
         .filter(|size| *size <= SMALL_CAPTURE_LIMIT);
     let mut bytes = Vec::new();
-    let parsed = if small_size.is_some_and(|size| bytes.try_reserve_exact(size + 1).is_ok()) {
+    let buffer = if small_size.is_some_and(|size| bytes.try_reserve_exact(size + 1).is_ok()) {
         // A capture is complete before the worker opens it. Cap even a file
         // that grows after fstat. Borrowing the bytes is faster than serde's
         // reader path and the whole allocation lives in the worker.
-        if input
+        if (&mut input)
             .take((SMALL_CAPTURE_LIMIT + 1) as u64)
             .read_to_end(&mut bytes)
             .is_err()
@@ -268,11 +287,23 @@ pub(super) fn worker() -> ExitCode {
         {
             return ExitCode::FAILURE;
         }
-        parse_json(serde_json::Deserializer::from_slice(&bytes))
+        Some(bytes.as_slice())
     } else {
-        parse(input)
+        None
     };
-    output.apply(parsed);
+    if detailed {
+        let parsed = buffer.map_or_else(
+            || parse(input),
+            |bytes| parse_json(serde_json::Deserializer::from_slice(bytes)),
+        );
+        output.apply(parsed, fingerprint);
+    } else {
+        let parsed = buffer.map_or_else(
+            || parse::<IgnoredAny>(input),
+            |bytes| parse_json(serde_json::Deserializer::from_slice(bytes)),
+        );
+        output.apply(parsed, |_, _| None);
+    }
     if let Ok(bytes) = serde_json::to_vec(&output)
         && bytes.len() <= SUMMARY_LIMIT
         && std::io::stdout().lock().write_all(&bytes).is_ok()
@@ -289,7 +320,7 @@ impl Output {
         match std::fs::File::open(path) {
             Ok(file) => {
                 let parsed = parse(std::io::BufReader::with_capacity(1 << 16, file));
-                self.apply(parsed);
+                self.apply(parsed, |_: &[Property<IgnoredAny>], _| None);
             }
             Err(error) => self
                 .problems
@@ -298,7 +329,11 @@ impl Output {
     }
 
     /// Record a parse of the stream.
-    pub(super) fn apply(&mut self, parsed: Parsed) {
+    fn apply<D>(
+        &mut self,
+        parsed: Parsed<D>,
+        checks: impl FnOnce(&[Property<D>], &str) -> Option<String>,
+    ) {
         let summary = match parsed.0 {
             Ok(summary) => summary,
             Err(problem) => {
@@ -318,6 +353,9 @@ impl Output {
                 *statuses.entry(result.status.clone()).or_insert(0) += 1;
             }
             self.statuses = statuses;
+            if let [status] = summary.statuses.as_slice() {
+                self.checks_sha256 = checks(results, status);
+            }
             self.shown = Some(results.iter().filter(|result| !hidden(result)).count() as u64);
         }
         if summary.statuses.len() != 1 || !summary.status_last {
@@ -336,6 +374,48 @@ impl Output {
         }
         self.complete = self.problems.is_empty() && self.forwarded && self.ended;
     }
+}
+
+fn fingerprint(results: &[Property<serde_json::Value>], completion: &str) -> Option<String> {
+    let mut entries = results
+        .iter()
+        .map(|result| {
+            if result.id.is_empty()
+                || !matches!(
+                    result.status.as_str(),
+                    "SUCCESS"
+                        | "FAILURE"
+                        | "UNKNOWN"
+                        | "UNREACHABLE"
+                        | "UNDETERMINED"
+                        | "SATISFIED"
+                        | "UNSATISFIABLE"
+                        | "COVERED"
+                        | "UNCOVERED"
+                )
+            {
+                return None;
+            }
+            Some((
+                result.id.as_str(),
+                result.description.as_ref()?.as_str()?,
+                result.status.as_str(),
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    entries.sort_unstable();
+    let mut digest = Sha256::new();
+    let mut field = |text: &str| {
+        digest.update((text.len() as u64).to_le_bytes());
+        digest.update(text);
+    };
+    field(completion);
+    for (property, description, status) in entries {
+        field(property);
+        field(description);
+        field(status);
+    }
+    Some(format!("{:x}", digest.finalize()))
 }
 
 #[cfg(test)]
@@ -373,6 +453,35 @@ mod tests {
   {"cProverStatus": "success"}
 ]
 "#;
+
+    #[test]
+    fn check_fingerprint_preserves_descriptions_status_and_multiplicity() {
+        let capture = |checks| {
+            let text = format!(r#"[{{"result":[{checks}]}},{{"cProverStatus":"failure"}}]"#);
+            let mut output = Output {
+                forwarded: true,
+                ended: true,
+                ..Output::default()
+            };
+            output.apply(parse(text.as_bytes()), fingerprint);
+            output.checks_sha256
+        };
+        let a = r#"{"property":"a","description":"desc","status":"FAILURE"}"#;
+        let b = r#"{"property":"b","description":"other","status":"SUCCESS"}"#;
+        let original = capture(format!("{a},{b}"));
+        assert!(original.is_some());
+        assert_eq!(original, capture(format!("{b},{a}")));
+        assert!(capture(format!("{a},{}", b.replace("SUCCESS", "ERROR"))).is_none());
+        assert_ne!(original, capture(format!("{a},{b},{b}")));
+        assert_ne!(
+            original,
+            capture(format!("{a},{}", b.replace("other", "different")))
+        );
+        assert_ne!(
+            original,
+            capture(format!("{a},{}", b.replace("SUCCESS", "FAILURE")))
+        );
+    }
 
     #[test]
     fn complete_output_is_counted_with_kanis_display_filter() {

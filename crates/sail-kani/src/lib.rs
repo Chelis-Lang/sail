@@ -26,6 +26,16 @@ use std::collections::BTreeMap;
 
 pub use decode::Harness;
 
+/// Selects how the pinned Kani backend chooses a SAT solver.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SolverPolicy {
+    /// Use Kani's ordinary solver precedence.
+    #[default]
+    Original,
+    /// Use matching completed measurements to choose among pinned SAT solvers.
+    RememberedBest,
+}
+
 use sail_api::assurance::EvidenceTier;
 use serde::Serialize;
 
@@ -77,7 +87,7 @@ pub struct Mode {
     /// Kani 0.68.0 does not check termination, even with `loop_decreases`
     /// (the run-modes fixture's `loop_wrong_decreases` reproduces it).
     pub loop_contracts: bool,
-    /// The SAT solver CBMC ran, as the export reports it.
+    /// The SAT solver CBMC ran, as established by the export and supervision.
     pub solver: String,
     /// The version an external solver reported; built-in solvers have none.
     pub solver_version: Option<String>,

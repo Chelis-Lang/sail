@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -78,6 +79,48 @@ fn read(path: &Path) -> Result<Value, Error> {
         .read_to_end(&mut bytes)
         .map_err(|error| refuse(error.to_string()))?;
     crate::strict_json::parse(&bytes)
+}
+
+/// Kani calls the linked and instrumented GOTO model `.out`, while the
+/// compiler metadata often names the precursor `.symtab.out`.
+pub(crate) fn instrumented(goto_file: &Path) -> PathBuf {
+    let text = goto_file.to_string_lossy();
+    text.strip_suffix(".symtab.out").map_or_else(
+        || goto_file.to_path_buf(),
+        |stem| PathBuf::from(format!("{stem}.out")),
+    )
+}
+
+/// Find one matching codegen record before CBMC runs. Missing, malformed
+/// or ambiguous metadata leaves the driver's original choice in effect.
+pub(crate) fn is_unpinned(goto: &Path, deadline: Instant) -> bool {
+    fn find(goto: &Path, deadline: Instant) -> Option<bool> {
+        let name = goto.file_name()?.to_str()?;
+        let mut unpinned = None;
+        for (index, entry) in std::fs::read_dir(goto.parent()?).ok()?.enumerate() {
+            if index >= MAX_DIRECTORY_ENTRIES || Instant::now() >= deadline {
+                return None;
+            }
+            let path = entry.ok()?.path();
+            if !path.file_name()?.to_str()?.ends_with(".kani-metadata.json") {
+                continue;
+            }
+            let document = read(&path).ok()?;
+            for harness in document["proof_harnesses"].as_array()? {
+                let Some(file) = harness["goto_file"].as_str() else {
+                    continue;
+                };
+                if instrumented(Path::new(file)).file_name()?.to_str()? == name {
+                    if unpinned.is_some() {
+                        return None;
+                    }
+                    unpinned = Some(harness.get("attributes")?.get("solver")?.is_null());
+                }
+            }
+        }
+        unpinned
+    }
+    find(goto, deadline) == Some(true) && Instant::now() < deadline
 }
 
 /// Discover the harnesses of one run from the metadata files beside the GOTO

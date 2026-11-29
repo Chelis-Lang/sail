@@ -113,6 +113,17 @@ counts these as no-claim downgrades under
 [ADR 0181](decisions/0181-kani-parity-and-outcomes.md)
 ([record](validation/kani-supervision.md)).
 
+### Kani remembered-best SAT solver (opt-in)
+
+`--solver-policy remembered-best` can use a different pinned SAT solver for an
+unpinned harness when prior matching clean runs agree per check
+([ADR 0192](decisions/0192-kani-remembered-best.md)). The actual CBMC argv,
+solver provenance, and measurement keys are retained. Solver-specific raw
+logs, timings and traces can differ. A per-check disagreement suppresses the
+bounded result. The opt-in policy has disjoint result-store keys and uses
+no closure receipts. Native qualification is
+[pending](validation/kani-solver-selection.md).
+
 ## Accepted default-mode progress ordering
 
 Owner decision, 2026-10-21: complete standalone `note: verifying module ...`

@@ -30,6 +30,7 @@ struct Options {
     unwind: Option<u32>,
     jobs: Option<u32>,
     arguments: Vec<sail_kani::arguments::Argument>,
+    solver_policy: sail_kani::SolverPolicy,
     timeout_ms: u64,
     memory_max: Option<u64>,
     harness_memory_max: Option<u64>,
@@ -59,7 +60,7 @@ fn pass_through<'a>(
     if !takes_value
         && !matches!(
             flag,
-            "--all-features" | "--no-default-features" | "--workspace"
+            "--all-features" | "--no-default-features" | "--workspace" | "--randomize-layout"
         )
     {
         return Ok(false);
@@ -133,6 +134,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 | "--memory-max"
                 | "--harness-memory-max"
                 | "--store-max"
+                | "--solver-policy"
                 | "--output"
         ) {
             return Err(format!("unsupported Kani option `{flag}`"));
@@ -178,6 +180,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         ["--memory-max", "--harness-memory-max"].map(|name| size(&values, name));
     let (memory_max, harness_memory_max) = (memory_max?, harness_memory_max?);
     let store_max = store_max(no_store, values.get("--store-max").copied())?;
+    let solver_policy = solver_policy(values.get("--solver-policy").copied())?;
     let json = match values.get("--output") {
         None => false,
         Some(&"json") => true,
@@ -196,6 +199,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         unwind,
         jobs,
         arguments,
+        solver_policy,
         timeout_ms,
         memory_max,
         harness_memory_max,
@@ -203,6 +207,14 @@ fn parse(args: &[String]) -> Result<Options, String> {
         json,
         receipts,
     })
+}
+
+fn solver_policy(value: Option<&str>) -> Result<sail_kani::SolverPolicy, String> {
+    match value {
+        None => Ok(sail_kani::SolverPolicy::Original),
+        Some("remembered-best") => Ok(sail_kani::SolverPolicy::RememberedBest),
+        _ => Err("SAIL6380: expected --solver-policy remembered-best".into()),
+    }
 }
 
 fn reuse_control(flag: &str, no_store: &mut bool, receipts: &mut bool) -> Result<bool, String> {
@@ -379,6 +391,7 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
         unwind: options.unwind,
         jobs,
         arguments: &options.arguments,
+        solver_policy: options.solver_policy,
         process_limit: limit,
         supervisor: sail_kani::execution::Supervisor {
             binary: &supervisor,
@@ -436,7 +449,7 @@ fn receipts(
     Option<sail_kani::receipts::Store>,
     Option<sail_kani::receipts::Status>,
 ) {
-    if !options.receipts {
+    if !options.receipts || options.solver_policy != sail_kani::SolverPolicy::Original {
         return (None, None);
     }
     match sail_kani::receipts::Store::open(root) {
@@ -553,7 +566,7 @@ fn report(
                 checked
                     .attributes
                     .as_ref()
-                    .map(|attributes| solver(&options.arguments, attributes, observation.mode()))
+                    .map(|attributes| solver(&options.arguments, attributes, observation.mode(), checked.supervision.solver_choice()))
             }),
             "observation": checked.admitted(),
             "refusal": checked.refusal(),
@@ -567,7 +580,8 @@ fn report(
         u8::from(counts["bounded_success"] != batch.harnesses.len())
     };
     if options.json {
-        let result = batch_document(options, batch, target, &counts, &harnesses);
+        let mut result = batch_document(options, batch, target, &counts, &harnesses);
+        label_solver_policy(&mut result, options.solver_policy);
         serde_json::to_writer(&mut *out, &result).map_err(|error| error.to_string())?;
         writeln!(out).map_err(|error| error.to_string())?;
     } else {
@@ -589,6 +603,10 @@ fn report(
                 ),
             }
             .map_err(|error| error.to_string())?;
+            if let Some(choice) = checked.supervision.solver_choice() {
+                writeln!(out, "  SAT solver {} (remembered-best)", choice.name)
+                    .map_err(|error| error.to_string())?;
+            }
         }
         write!(
             out,
@@ -626,12 +644,12 @@ fn single(
         .bounded_evidence(options.unwind)
         .map_err(|error| error.to_string())?;
     if options.json {
-        let result = serde_json::json!({
+        let mut result = serde_json::json!({
             "kind": "sail-kani-bounded-result", "version": 1, "backend": "kani",
             "experimental": true, "harness": options.harnesses[0], "unwind": options.unwind,
             "arguments": options.arguments,
             "observation": capture.observation, "attributes": capture.attributes,
-            "solver": solver(&options.arguments, &capture.attributes, capture.observation.mode()),
+            "solver": solver(&options.arguments, &capture.attributes, capture.observation.mode(), capture.supervision.solver_choice()),
             "evidence_tier": evidence_tier(&evidence),
             "evidence": evidence, "capture": capture.directory,
             "supervision": capture.supervision, "memory_supervision": capture.cgroup,
@@ -641,6 +659,7 @@ fn single(
             "cache_reused": capture.receipt.hit() || capture.store.replayed > 0,
             "receipt": capture.receipt,
         });
+        label_solver_policy(&mut result, options.solver_policy);
         serde_json::to_writer(&mut *out, &result).map_err(|error| error.to_string())?;
         writeln!(out).map_err(|error| error.to_string())?;
     } else {
@@ -648,6 +667,10 @@ fn single(
             || "bounds as declared".to_owned(),
             |unwind| format!("unwind {unwind}"),
         );
+        if let Some(choice) = capture.supervision.solver_choice() {
+            writeln!(out, "SAT solver {} (remembered-best)", choice.name)
+                .map_err(|error| error.to_string())?;
+        }
         writeln!(
             out,
             "experimental kani: {} for {} ({unwind})\n{}{}Original captures: {}\n{}",
@@ -661,6 +684,13 @@ fn single(
         .map_err(|error| error.to_string())?;
     }
     Ok(u8::from(!success))
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn label_solver_policy(result: &mut serde_json::Value, policy: sail_kani::SolverPolicy) {
+    if policy == sail_kani::SolverPolicy::RememberedBest {
+        result["solver_policy"] = serde_json::json!("remembered-best");
+    }
 }
 
 /// The last line of a text report: what the results may be used for.
@@ -683,11 +713,14 @@ fn solver(
     arguments: &[sail_kani::arguments::Argument],
     attributes: &sail_kani::Attributes,
     mode: &sail_kani::Mode,
+    choice: Option<&sail_kani::supervise::SolverChoice>,
 ) -> serde_json::Value {
     let argued = arguments
         .iter()
         .any(|argument| matches!(argument, sail_kani::arguments::Argument::Solver(_)));
-    let source = if argued {
+    let source = if choice.is_some() {
+        "remembered_best"
+    } else if argued {
         "argument"
     } else if attributes.solver.is_some() {
         "annotation"
@@ -695,11 +728,15 @@ fn solver(
         "tool_default"
     };
     let binary = (mode.solver == "kissat").then_some("bin/kissat");
-    serde_json::json!({
+    let mut solver = serde_json::json!({
         "name": mode.solver, "version": mode.solver_version, "source": source,
         "binary": binary,
         "binary_sha256": binary.and_then(sail_kani::tools::bundle_file_sha256),
-    })
+    });
+    if let Some(choice) = choice {
+        solver["selection"] = serde_json::json!(choice);
+    }
+    solver
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
@@ -818,6 +855,25 @@ mod tests {
         ))?;
         assert!(!both_off.receipts);
         assert_eq!(both_off.store_max, None);
+        Ok(())
+    }
+
+    #[test]
+    fn remembered_best_is_explicit_and_can_record_an_explicit_solver() -> Result<(), String> {
+        let original = parse(&args("--backend kani --cargo-home p"))?;
+        assert_eq!(original.solver_policy, sail_kani::SolverPolicy::Original);
+        let training = parse(&args(
+            "--backend kani --cargo-home p --solver-policy remembered-best --solver minisat",
+        ))?;
+        assert_eq!(
+            training.solver_policy,
+            sail_kani::SolverPolicy::RememberedBest
+        );
+        assert_eq!(
+            training.arguments,
+            [sail_kani::arguments::Argument::Solver("minisat".into())]
+        );
+        assert!(parse(&args("--backend kani --cargo-home p --solver-policy race")).is_err());
         Ok(())
     }
 

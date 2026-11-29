@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use sail_api::bounded::{Evidence, Integrity, Outcome, Parts, Provenance, Sufficiency};
 use serde::Serialize;
 
+use crate::discovery::instrumented;
+
 use super::{Cgroup, Memory, Prior, Record, read_cgroup, read_json, records};
 
 /// Every evidence record of one run.
@@ -43,6 +45,9 @@ pub enum Verdict {
         /// (ADR 0188): its peak and time are the stored run's.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         replayed: bool,
+        /// Authenticated actual solver when the opt-in policy chose one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        solver_choice: Option<super::SolverChoice>,
     },
     /// No claim can be made, for these reasons.
     NoClaim {
@@ -58,6 +63,15 @@ impl Verdict {
     #[must_use]
     pub fn clean(&self) -> bool {
         matches!(self, Self::Clean { .. })
+    }
+
+    /// The solver selected by the remembered-best policy, on clean completion.
+    #[must_use]
+    pub fn solver_choice(&self) -> Option<&super::SolverChoice> {
+        match self {
+            Self::Clean { solver_choice, .. } => solver_choice.as_ref(),
+            Self::NoClaim { .. } => None,
+        }
     }
 
     /// Whether the harness's clean `cbmc` run was replayed from the store.
@@ -326,6 +340,11 @@ impl Supervision {
         };
         if cbmc.finished {
             findings.output(cbmc, shown);
+            if !super::selection::checks_agree(cbmc) {
+                findings
+                    .reasons
+                    .push("SAIL6381: actual CBMC checks differ from the prior measurement".into());
+            }
         }
         let memory = cbmc.memory.unwrap_or(Memory::Unavailable);
         let replayed = cbmc.replayed();
@@ -342,6 +361,7 @@ impl Supervision {
             cbmc_ms,
             memory,
             replayed,
+            solver_choice: cbmc.solver_choice.clone(),
         })
     }
 
@@ -394,14 +414,6 @@ impl Supervision {
 /// The GOTO binary Kani instruments and passes to `cbmc` for a harness whose
 /// codegen metadata names its symbol table, `<stem>.symtab.out`: the driver
 /// links that table into `<stem>.out` first.
-fn instrumented(goto_file: &Path) -> PathBuf {
-    let text = goto_file.to_string_lossy();
-    text.strip_suffix(".symtab.out").map_or_else(
-        || goto_file.to_path_buf(),
-        |stem| PathBuf::from(format!("{stem}.out")),
-    )
-}
-
 /// The bounded-evidence record of one batch harness under supervision: an
 /// admitted result with clean evidence is marked supervised, with its peak
 /// memory; a no-claim verdict replaces any result with its own outcome.
@@ -432,6 +444,7 @@ pub fn supervised(evidence: Evidence, verdict: &Verdict) -> Result<Evidence, cra
         Verdict::Clean {
             peak_memory_bytes,
             replayed,
+            solver_choice,
             ..
         } => {
             if parts.outcome.completed() {
@@ -441,6 +454,16 @@ pub fn supervised(evidence: Evidence, verdict: &Verdict) -> Result<Evidence, cra
                 }
             }
             parts.cost.peak_memory_bytes = *peak_memory_bytes;
+            if let Some(choice) = solver_choice
+                && let Some(tool) = parts.tools.iter_mut().find(|tool| tool.name == choice.name)
+            {
+                let binary = if choice.name == "kissat" {
+                    "bin/kissat"
+                } else {
+                    "bin/cbmc"
+                };
+                tool.sha256 = crate::tools::bundle_file_sha256(binary);
+            }
         }
         Verdict::NoClaim { outcome, .. } => {
             parts.outcome = *outcome;

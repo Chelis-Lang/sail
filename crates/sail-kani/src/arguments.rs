@@ -53,6 +53,8 @@ pub enum Argument {
     NoDefaultFeatures,
     /// `--workspace`.
     Workspace,
+    /// `--randomize-layout`, Kani’s compiler layout option.
+    RandomizeLayout,
 }
 
 fn plain_value(value: &str) -> bool {
@@ -85,6 +87,7 @@ impl Argument {
             "--all-features" => Self::AllFeatures,
             "--no-default-features" => Self::NoDefaultFeatures,
             "--workspace" => Self::Workspace,
+            "--randomize-layout" => Self::RandomizeLayout,
             _ => {
                 return Err(refused(format!(
                     "Kani option `{flag}` is not passed through"
@@ -158,6 +161,7 @@ impl Argument {
             Self::AllFeatures => vec!["--all-features".into()],
             Self::NoDefaultFeatures => vec!["--no-default-features".into()],
             Self::Workspace => vec!["--workspace".into()],
+            Self::RandomizeLayout => vec!["--randomize-layout".into()],
         }
     }
 }

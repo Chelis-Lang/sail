@@ -84,6 +84,9 @@ pub struct Header {
     pub created_unix_ms: u64,
     /// The original run's CBMC wall time, milliseconds.
     pub cbmc_ms: u64,
+    /// Strict check fingerprint for a measured run in the opt-in namespace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks_sha256: Option<String>,
     /// The original run's peak memory.
     pub peak_bytes: u64,
     /// How the original run's memory was supervised.
@@ -251,6 +254,13 @@ pub(crate) fn bundle_kissat(bin: &Path, tool_path: Option<&OsStr>) -> Result<Str
         return Err("the tool path did not select the authenticated bundle Kissat".into());
     }
     Ok(format!("external-unique:kissat:{pinned}"))
+}
+
+/// The expected identity in an attested record. This does not inspect PATH.
+#[cfg(target_os = "linux")]
+pub(crate) fn pinned_kissat_identity() -> Option<String> {
+    crate::tools::bundle_file_sha256("bin/kissat")
+        .map(|digest| format!("external-unique:kissat:{digest}"))
 }
 
 fn file_sha256(path: &Path) -> Option<String> {
@@ -804,10 +814,13 @@ impl Header {
             stderr_bytes: stderr.len() as u64,
             stderr_sha256: sha256(stderr),
             created_unix_ms: super::unix_ms(),
-            cbmc_ms: record
-                .ended_unix_ms?
-                .saturating_sub(record.started_unix_ms)
-                .saturating_sub(record.admission_wait_ms),
+            cbmc_ms: record.measured_cbmc_ms.unwrap_or(
+                record
+                    .ended_unix_ms?
+                    .saturating_sub(record.started_unix_ms)
+                    .saturating_sub(record.admission_wait_ms),
+            ),
+            checks_sha256: output.checks_sha256.clone(),
             peak_bytes: record.memory_peak_bytes?,
             memory: record.memory?,
         })

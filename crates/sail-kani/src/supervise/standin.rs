@@ -12,7 +12,7 @@
 //! the harness no-claim. Once the real binary runs, the forwarding loop is
 //! plain reads and writes on the main thread; evidence is gathered beside it.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read as _, Seek as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::process::CommandExt as _;
@@ -24,8 +24,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::store::{self, Entry, Store};
 use super::{
-    Cgroup, Config, ENV_DIRECTORY, ENV_REAL_BIN, Memory, Output, RECORD_KIND, Record, StoreOutcome,
-    StoreUse, records, replace, unix_ms,
+    Cgroup, Config, ENV_DIRECTORY, ENV_REAL_BIN, Memory, Output, RECORD_KIND, Record, SolverPolicy,
+    StoreOutcome, StoreUse, records, replace, selection, unix_ms,
 };
 
 pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
@@ -57,10 +57,7 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
         version: 1,
         tool: tool.into(),
         pid: std::process::id(),
-        argv: args
-            .iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect(),
+        argv: copy_argv(args),
         goto_file: goto
             .canonicalize()
             .unwrap_or_else(|_| goto.clone())
@@ -70,12 +67,7 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
         supervised: true,
         ..Record::default()
     };
-    let mut digest = Sha256::new();
-    for arg in args {
-        digest.update(arg.as_encoded_bytes());
-        digest.update([0]);
-    }
-    record.argv_sha256 = format!("{:x}", digest.finalize());
+    record.argv_sha256 = argv_sha256(args);
     let path = records(&directory).join(format!("{tool}-{}.json", record.pid));
     match Session::prepare(tool, real.clone(), args, &directory, &path, record.clone()) {
         Ok(session) => session.run(),
@@ -89,6 +81,21 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
             exec(&real, tool, args)
         }
     }
+}
+
+fn copy_argv(args: &[OsString]) -> Vec<String> {
+    args.iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn argv_sha256(args: &[OsString]) -> String {
+    let mut digest = Sha256::new();
+    for arg in args {
+        digest.update(arg.as_encoded_bytes());
+        digest.update([0]);
+    }
+    format!("{:x}", digest.finalize())
 }
 
 fn exec(real: &Path, tool: &str, args: &[OsString]) -> ExitCode {
@@ -106,6 +113,7 @@ struct Session<'a> {
     program: PathBuf,
     real: PathBuf,
     args: &'a [OsString],
+    selected_args: Option<Vec<OsString>>,
     path: PathBuf,
     record: Record,
     config: Config,
@@ -190,12 +198,27 @@ fn plan(
             );
         }
     }
+    if let Some(choice) = &record.solver_choice
+        && choice.identity != solver
+    {
+        return Plan::Off("the selected solver identity changed before the run".into());
+    }
     let key = store::key(settings, args, goto, &solver);
     let store = match Store::open(settings) {
         Ok(store) => store,
         Err(reason) => return Plan::Off(format!("store unavailable: {reason}")),
     };
     let fits = |header: &store::Header| {
+        if config.solver_policy == Some(SolverPolicy::Measure)
+            && !selection::fresh(header, unix_ms())
+        {
+            return Err("the measurement is missing or too old".into());
+        }
+        if let Some(choice) = &record.solver_choice
+            && header.checks_sha256.as_deref() != Some(&choice.checks_sha256)
+        {
+            return Err("stored checks differ from the measured checks".into());
+        }
         let remaining = u64::try_from(
             deadline
                 .saturating_duration_since(Instant::now())
@@ -216,8 +239,8 @@ fn plan(
             reason: None,
         };
     };
-    let candidate =
-        cached_output(&mut entry, deadline).and_then(|output| fits(&entry.header).map(|()| output));
+    let candidate = cached_output(&mut entry, deadline, config.solver_policy.is_some())
+        .and_then(|output| fits(&entry.header).map(|()| output));
     match candidate {
         Ok(output) => Plan::Hit {
             key,
@@ -233,12 +256,12 @@ fn plan(
 }
 
 /// Validate the already authenticated bytes without risking the forwarder.
-fn cached_output(entry: &mut Entry, deadline: Instant) -> Result<Output, String> {
+fn cached_output(entry: &mut Entry, deadline: Instant, detailed: bool) -> Result<Output, String> {
     let input = entry
         .stdout
         .try_clone()
         .map_err(|error| error.to_string())?;
-    let mut output = super::output::isolated(input, deadline)?;
+    let mut output = super::output::isolated(input, deadline, detailed)?;
     entry.stdout.rewind().map_err(|error| error.to_string())?;
     if !output.complete
         || !matches!(
@@ -247,6 +270,9 @@ fn cached_output(entry: &mut Entry, deadline: Instant) -> Result<Output, String>
         )
     {
         return Err("stored CBMC output and exit do not agree".into());
+    }
+    if detailed && output.checks_sha256 != entry.header.checks_sha256 {
+        return Err("stored per-check fingerprint does not match the bytes".into());
     }
     output.bytes = entry.header.stdout_bytes;
     output.sha256.clone_from(&entry.header.stdout_sha256);
@@ -322,6 +348,86 @@ fn instant_of(unix: u64) -> Instant {
     Instant::now() + Duration::from_millis(unix.saturating_sub(now))
 }
 
+fn original_arguments(record: &mut Record, args: &[OsString]) {
+    if record.solver_choice.take().is_some() {
+        record.argv = copy_argv(args);
+        record.argv_sha256 = argv_sha256(args);
+    }
+}
+
+fn plan_solver(
+    args: &[OsString],
+    record: &mut Record,
+    choice: Option<(Vec<OsString>, super::SolverChoice)>,
+    mut plan: impl FnMut(&[OsString], &Record) -> Plan,
+) -> (Option<Vec<OsString>>, Plan) {
+    if let Some((chosen, choice)) = choice {
+        record.argv = copy_argv(&chosen);
+        record.argv_sha256 = argv_sha256(&chosen);
+        record.solver_choice = Some(choice);
+        let selected_plan = plan(&chosen, record);
+        if !matches!(selected_plan, Plan::Off(_)) {
+            return (Some(chosen), selected_plan);
+        }
+        original_arguments(record, args);
+    }
+    (None, plan(args, record))
+}
+
+fn plan_cbmc(
+    config: &Config,
+    args: &[OsString],
+    record: &mut Record,
+    real: &Path,
+    deadline: Instant,
+    memory_delegated: bool,
+) -> (Option<Vec<OsString>>, Plan) {
+    if memory_delegated && config.solver_policy == Some(SolverPolicy::Select) {
+        let choice = real
+            .parent()
+            .and_then(|bin| selection::choose(config, args, record, bin, deadline));
+        return plan_solver(args, record, choice, |args, record| {
+            plan(config, args, record, deadline, memory_delegated)
+        });
+    }
+    (None, plan(config, args, record, deadline, memory_delegated))
+}
+
+fn check_selected_binding(
+    record: &mut Record,
+    args: &[OsString],
+    real: &Path,
+    path: Option<&OsStr>,
+) {
+    let Some(choice) = record.solver_choice.as_ref() else {
+        return;
+    };
+    let solver = real
+        .parent()
+        .and_then(|bin| selection::pinned_solver(&choice.name, args, bin, path));
+    let error = if solver.as_deref() != Some(choice.identity.as_str())
+        || record.argv_sha256 != argv_sha256(args)
+    {
+        "the selected solver identity or argv changed during the run"
+    } else {
+        let digest = store::argument_goto(args)
+            .ok()
+            .flatten()
+            .filter(|input| {
+                std::fs::symlink_metadata(input).is_ok_and(|metadata| metadata.is_file())
+            })
+            .and_then(|input| input.canonicalize().ok())
+            .filter(|input| input == Path::new(&record.goto_file))
+            .and_then(|input| hash(&input));
+        if digest.is_some() && digest == record.goto_sha256 {
+            return;
+        }
+        "the selected solver's positional GOTO input changed during the run"
+    };
+    record.supervised = false;
+    record.unsupervised.push(format!("SAIL6381: {error}"));
+}
+
 impl<'a> Session<'a> {
     /// Every step before the real binary starts. An error here means the
     /// real binary runs unsupervised.
@@ -349,16 +455,18 @@ impl<'a> Session<'a> {
             program = PathBuf::from(substitute);
             record.fault_substituted = true;
         }
-        let plan = if tool == "cbmc" {
-            plan(
+        let memory_delegated = matches!(cgroup, Cgroup::Delegated { .. });
+        let (selected_args, plan) = if tool == "cbmc" {
+            plan_cbmc(
                 &config,
                 args,
-                &record,
+                &mut record,
+                &real,
                 deadline,
-                matches!(cgroup, Cgroup::Delegated { .. }),
+                memory_delegated,
             )
         } else {
-            Plan::Off(String::new())
+            (None, Plan::Off(String::new()))
         };
         if let Plan::Hit { entry, .. } = &plan {
             // A replay starts no process: no leaf and no memory admission.
@@ -368,6 +476,7 @@ impl<'a> Session<'a> {
                 program,
                 real,
                 args,
+                selected_args,
                 path: path.to_path_buf(),
                 record,
                 config,
@@ -407,6 +516,7 @@ impl<'a> Session<'a> {
             program,
             real,
             args,
+            selected_args,
             path: path.to_path_buf(),
             record,
             config,
@@ -445,11 +555,15 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    fn actual_args(&self) -> &[OsString] {
+        self.selected_args.as_deref().unwrap_or(self.args)
+    }
+
     fn command(&self, stderr: Stdio) -> Command {
         let mut command = Command::new(&self.program);
         command
             .arg0(self.tool)
-            .args(self.args)
+            .args(self.actual_args())
             .stdin(Stdio::inherit())
             .stderr(stderr)
             .stdout(if self.tool == "cbmc" {
@@ -516,10 +630,12 @@ impl<'a> Session<'a> {
             || (Stdio::inherit(), None),
             |(writer, relay)| (Stdio::from(writer), Some(relay)),
         );
+        let started = Instant::now();
         let mut child = match self.spawn(stderr) {
             Ok(child) => child,
             Err(error) => {
                 self.record.supervised = false;
+                original_arguments(&mut self.record, self.args);
                 self.record
                     .unsupervised
                     .push(format!("cannot start {}: {error}", self.program.display()));
@@ -540,29 +656,44 @@ impl<'a> Session<'a> {
         };
         let monitor = std::thread::Builder::new()
             .name("watch".into())
-            .spawn(move || observer.watch(child));
+            .spawn(move || (observer.watch(child), started.elapsed()));
         let forwarded = stdout.map(|stdout| forward(stdout, &self.path.with_extension("stdout")));
         let joined = match monitor {
             Ok(handle) => handle.join().ok(),
             Err(_) => None,
         };
-        let Some(watched) = joined else {
+        let Some((watched, elapsed)) = joined else {
             self.record.supervised = false;
             self.record
                 .unsupervised
                 .push("the process could not be watched".into());
             return self.finish(None, None);
         };
+        if self.tool == "cbmc" && self.config.solver_policy.is_some() {
+            self.record.measured_cbmc_ms = u64::try_from(elapsed.as_millis()).ok();
+        }
         self.record.deadline_fired = watched.deadline_fired;
         self.record.leftover_processes = watched.leftovers;
         self.record.memory_peak_bytes = watched.peak;
         let (output, captured) = forwarded.map_or((None, None), |forwarded| {
-            let (output, captured) = forwarded.analyse(self.deadline, collect);
+            let detailed = self.config.capture_checks || self.config.solver_policy.is_some();
+            let (output, captured) = forwarded.analyse(self.deadline, collect, detailed);
             (Some(output), captured)
         });
         let errors = errors.and_then(|relay| relay.join().ok().flatten());
         self.record.output = output;
         self.finish(watched.status, captured.zip(errors))
+    }
+
+    fn check_selected_binding(&mut self) {
+        if let Some(args) = &self.selected_args {
+            check_selected_binding(
+                &mut self.record,
+                args,
+                &self.real,
+                std::env::var_os("PATH").as_deref(),
+            );
+        }
     }
 
     /// Replay a stored run: its exact standard output and error bytes and
@@ -615,6 +746,7 @@ impl<'a> Session<'a> {
             stored_unix_ms: Some(header.created_unix_ms),
             stored_cbmc_ms: Some(header.cbmc_ms),
         });
+        self.check_selected_binding();
         let _ = store(&self.path, &finished(self.record.clone()));
         ExitCode::from(u8::try_from(header.exit_code & 0xff).unwrap_or(1))
     }
@@ -639,14 +771,28 @@ impl<'a> Session<'a> {
                 let kept = captured
                     .ok_or_else(|| "the output was not captured whole".to_owned())
                     .and_then(|(stdout, stderr)| {
-                        let goto_now = hash(Path::new(&self.record.goto_file));
+                        if !selection::checks_agree(&self.record) {
+                            return Err(
+                                "actual CBMC checks differ from the prior measurement".into()
+                            );
+                        }
+                        // Selected bindings were rechecked independently of capture.
+                        let goto_now = if self.record.solver_choice.is_some() {
+                            self.record.goto_sha256.clone()
+                        } else {
+                            hash(Path::new(&self.record.goto_file))
+                        };
                         storable(&self.record, goto_now.as_deref())?;
                         let settings =
                             self.config.store.as_ref().ok_or("store settings missing")?;
-                        let solver = store::solver(self.args, std::env::var_os("PATH").as_deref())?;
+                        let args = self.actual_args();
+                        let solver = self.record.solver_choice.as_ref().map_or_else(
+                            || store::solver(args, std::env::var_os("PATH").as_deref()),
+                            |choice| Ok(choice.identity.clone()),
+                        )?;
                         if store::key(
                             settings,
-                            self.args,
+                            args,
                             goto_now.as_deref().unwrap_or_default(),
                             &solver,
                         ) != key
@@ -655,6 +801,13 @@ impl<'a> Session<'a> {
                         }
                         let header = store::Header::completed(key.clone(), &self.record, &stderr)
                             .ok_or("stored process observation was incomplete")?;
+                        if self.config.solver_policy == Some(SolverPolicy::Measure)
+                            && !selection::fresh(&header, unix_ms())
+                        {
+                            return Err(
+                                "a complete nonzero CBMC measurement was not observed".into()
+                            );
+                        }
                         store.put(&header, stdout, stderr.as_slice(), self.deadline)
                     });
                 Some(match kept {
@@ -697,6 +850,9 @@ impl<'a> Session<'a> {
         self.record.exit_code = status.and_then(|status| status.code());
         self.record.signal = status.and_then(|status| status.signal());
         self.record.ended_unix_ms = Some(unix_ms());
+        if status.is_some() {
+            self.check_selected_binding();
+        }
         self.keep(captured);
         let _ = store(&self.path, &finished(self.record.clone()));
         match (self.record.exit_code, self.record.signal) {
@@ -779,14 +935,19 @@ fn forward(mut stdout: std::process::ChildStdout, path: &Path) -> Forwarded {
 impl Forwarded {
     /// Start the parser only after the observer has reaped the tool and
     /// cleaned up its descendants.
-    fn analyse(self, deadline: Instant, collect: bool) -> (Output, Option<std::fs::File>) {
+    fn analyse(
+        self,
+        deadline: Instant,
+        collect: bool,
+        detailed: bool,
+    ) -> (Output, Option<std::fs::File>) {
         let Self { mut output, copy } = self;
         let (evidence, kept) = if let Some(mut copy) = copy {
             let evidence = copy
                 .rewind()
                 .and_then(|()| copy.try_clone())
                 .map_err(|error| format!("cannot read the private output copy: {error}"))
-                .and_then(|file| super::output::isolated(file, deadline));
+                .and_then(|file| super::output::isolated(file, deadline, detailed));
             let kept =
                 if collect && output.ended && evidence.as_ref().is_ok_and(|parsed| parsed.complete)
                 {
@@ -1094,6 +1255,102 @@ mod tests {
         }
     }
 
+    fn minisat_choice() -> super::super::SolverChoice {
+        super::super::SolverChoice {
+            name: "minisat".into(),
+            identity: "builtin:default".into(),
+            measurement_key: "candidate".into(),
+            baseline_key: "baseline".into(),
+            checks_sha256: "checks".into(),
+        }
+    }
+
+    #[test]
+    fn a_refused_selection_replans_and_restores_the_ordinary_invocation() {
+        let original = ["--sat-solver", "cadical", "harness.out"].map(OsString::from);
+        let selected = vec![OsString::from("harness.out")];
+        let mut record = clean_run();
+        record.argv = copy_argv(&original);
+        record.argv_sha256 = argv_sha256(&original);
+        let mut tried = Vec::new();
+        let (chosen, plan) = plan_solver(
+            &original,
+            &mut record,
+            Some((selected.clone(), minisat_choice())),
+            |args, record| {
+                tried.push(args.to_vec());
+                assert_eq!(record.argv, copy_argv(args));
+                assert_eq!(record.argv_sha256, argv_sha256(args));
+                let expected = if args == selected {
+                    assert_eq!(record.solver_choice.as_ref(), Some(&minisat_choice()));
+                    "selected route refused"
+                } else {
+                    assert_eq!(record.solver_choice, None);
+                    "ordinary plan"
+                };
+                Plan::Off(expected.into())
+            },
+        );
+        assert_eq!(tried, [selected, original.to_vec()]);
+        assert!(chosen.is_none());
+        assert!(matches!(plan, Plan::Off(reason) if reason == "ordinary plan"));
+        assert_eq!(record.argv, copy_argv(&original));
+        assert_eq!(record.argv_sha256, argv_sha256(&original));
+        assert_eq!(record.solver_choice, None);
+    }
+
+    #[test]
+    fn selected_completion_refuses_route_or_goto_drift_without_touching_output()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "sail-kani-selection-binding-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root)?;
+        let input = root.join("harness.out");
+        std::fs::write(&input, b"original program")?;
+        let args = [OsString::from("--json-ui"), input.as_os_str().into()];
+        let real = root.join("bin/cbmc");
+        let original = Record {
+            argv: copy_argv(&args),
+            argv_sha256: argv_sha256(&args),
+            goto_file: input.canonicalize()?.to_string_lossy().into_owned(),
+            goto_sha256: hash(&input),
+            solver_choice: Some(minisat_choice()),
+            ..clean_run()
+        };
+        assert!(original.goto_sha256.is_some());
+
+        let mut checked = original.clone();
+        check_selected_binding(&mut checked, &args, &real, None);
+        assert!(checked.supervised);
+
+        let mut drifted = original.clone();
+        let changed = ["--sat-solver".into(), "cadical".into(), args[1].clone()];
+        check_selected_binding(&mut drifted, &changed, &real, None);
+        assert_eq!(
+            drifted.unsupervised,
+            ["SAIL6381: the selected solver identity or argv changed during the run"]
+        );
+        assert!(!drifted.supervised);
+        assert_eq!(drifted.exit_code, original.exit_code);
+        assert_eq!(drifted.output, original.output);
+
+        std::fs::write(&input, b"changed program")?;
+        let mut drifted = original.clone();
+        check_selected_binding(&mut drifted, &args, &real, None);
+        assert_eq!(
+            drifted.unsupervised,
+            ["SAIL6381: the selected solver's positional GOTO input changed during the run"]
+        );
+        assert!(!drifted.supervised);
+        assert!(storable(&drifted, drifted.goto_sha256.as_deref()).is_err());
+        assert_eq!(drifted.exit_code, original.exit_code);
+        assert_eq!(drifted.output, original.output);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
     #[test]
     fn only_a_clean_completed_run_is_stored() {
         assert_eq!(storable(&clean_run(), Some("g")), Ok(()));
@@ -1148,6 +1405,8 @@ mod tests {
             headroom_percent: 115,
             priors: std::collections::BTreeMap::new(),
             fault_substitute: None,
+            solver_policy: None,
+            capture_checks: false,
             store: None,
         };
         let args = [OsString::from("--json-ui")];
