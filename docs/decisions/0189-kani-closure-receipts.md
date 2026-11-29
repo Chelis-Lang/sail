@@ -39,6 +39,9 @@ that the original request and its entire admitted input closure are current.
 - On missing or invalid evidence, run live. Keep up to eight complete
   receipts per request so a source revert can reuse its own receipt. Provide
   `--no-receipts` and `SAIL_KANI_RECEIPTS=off` as controls.
+  Publication uses an atomic rename. Recovered state is regenerable and may
+  be lost on machine interruption. Every recovered blob must match its
+  recorded byte length and digest before replay.
 
 ## Consequences
 

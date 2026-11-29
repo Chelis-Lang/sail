@@ -50,6 +50,21 @@ of timing.
   `eb5c95b48cbdb611c4bc72dec193b5ca50ac11964fcf8d390b8ef5d89001f7de`.
   The replacement uses private Cargo fingerprint invalidation with the
   original driver environment and requires fresh native evidence.
+- **2026-11-29, `d17bb21c`:** the restored-mtime control correctly
+  produced a fresh counterexample after an edit, then replayed the original
+  success after a revert. Two build-script runs produced bounded successes
+  and correctly declined receipts. The reused arrayvec target failed its
+  hit gate because an inactive old Cargo unit named the same source.
+  Partial evidence is in `2026-11-29-kani-receipts-prior-unit-failure.tar.gz`,
+  SHA-256 `85ea5b8e58f7df49724ba734c12a24ae094cfe14247952ded7d55d0f8c553ed9`.
+- **2026-11-29, `ea4d959d`:** selecting units from observed harness codegen
+  restored strict arrayvec replay equality on the kept target. All five
+  unchanged runs hit in 0.05–0.06 s, and the revert hit in 0.06 s.
+  The miss gate still failed at +14.02% (6.02 s with receipts, 5.28 s without).
+  Capture timestamps place approximately 0.20 s of extra work after driver
+  exit, while driver wall varied from 5.21 to 5.93 s. Raw timings govern the
+  gate. Evidence is in `2026-11-29-kani-receipts-observed-unit-gate.tar.gz`,
+  SHA-256 `15e5b37d7942e04a81a4f9a2c08f8c85e5cb996eaebba581bb50b0b52a420912`.
 
 Current support for declared build-script inputs and compiler prerequisites
 is defined in [ADR 0189](../decisions/0189-kani-closure-receipts.md). Until

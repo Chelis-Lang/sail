@@ -135,8 +135,9 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .mode(0o600)
         .open(path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
+    // This is regenerable state. A machine interruption may lose an entry;
+    // every recovered capture still has to match its stored length and hash.
     file.write_all(bytes)
-        .and_then(|()| file.sync_all())
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
