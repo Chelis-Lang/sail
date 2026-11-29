@@ -98,6 +98,8 @@ scripts/perf-host.sh run LANE git status --short
 
 For an already approved Mac host, use `scripts/perf-host-mac.sh sync LANE`;
 its `ec2-user` transport and host allocation policy are unchanged.
+`SAIL_PERF_SSH_CONFIG` passes an alternate SSH config file to the Mac helper,
+including paths containing spaces.
 
 Sync freezes the actual tracked/untracked working files, committed HEAD and
 staged entries, then installs standalone Git metadata on the host. Dirty inputs
