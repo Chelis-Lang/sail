@@ -333,9 +333,9 @@ impl<'a> CheckLocation<'a> {
                 {
                     fields.remove("id");
                     if let Some(Value::String(description)) = fields.get_mut("description")
-                        && let Some(marker) = description.find(VTABLE_CHECK)
+                        && description.starts_with(VTABLE_CHECK)
                     {
-                        description.truncate(marker + VTABLE_CHECK.len());
+                        description.truncate(VTABLE_CHECK.len());
                     }
                 }
                 check.to_string()

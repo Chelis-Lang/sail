@@ -116,6 +116,17 @@ fn check_order_position_ids_stage_paths_and_vtable_text_can_vary() -> Result<(),
 }
 
 #[test]
+fn ordinary_descriptions_containing_the_vtable_phrase_remain_exact() {
+    let mut stock = check(1, "assertion", "Success");
+    stock["description"] = json!("assertion mentioning Correct CBMC vtable size: original");
+    let mut fork = stock.clone();
+    fork["description"] = json!("assertion mentioning Correct CBMC vtable size: changed");
+    let (stock, claim) = fixture(&[stock], 0, false);
+    let (fork, _) = fixture(&[fork], 0, false);
+    assert!(audit(&stock, &fork, &claim, 0).is_err());
+}
+
+#[test]
 fn fails_for_truncated_duplicate_malformed_and_changed_check_inventories() {
     let (stock, claim) = fixture(
         &[

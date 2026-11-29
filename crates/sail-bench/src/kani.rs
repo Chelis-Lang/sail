@@ -110,6 +110,8 @@ pub struct Setup<'a> {
     pub jobs: usize,
     /// Commits for history replay.
     pub commits: usize,
+    /// Optional directory of frozen per-commit lockfiles.
+    pub history_locks: Option<&'a Path>,
 }
 
 fn median(samples: &[f64]) -> Option<f64> {
@@ -283,13 +285,14 @@ fn scratch(cache: &Path, name: &str) -> Result<(PathBuf, Slot), String> {
 pub fn main(args: &[String]) -> Result<(), String> {
     let usage = "usage: sail-bench kani cold|warm|edit|history-replay|ci-rerun --project NAME
        [--rounds N] [--jobs N] [--commits N] [--out FILE] [--corpus PATH] [--cache DIR]
-       [--sail PATH] [--stock-runtime PATH] [--host TEXT]";
+       [--sail PATH] [--stock-runtime PATH] [--history-locks PATH] [--host TEXT]";
     let mut it = args.iter();
     let arm: Arm = it.next().ok_or(usage)?.parse()?;
     let (mut project, mut rounds, mut jobs, mut commits) = (None, 3, 8, 10);
     let mut out = PathBuf::from("kani-bench.json");
     let mut corpus = PathBuf::from("corpus/kani-corpus.toml");
     let (mut cache, mut sail, mut stock_runtime) = (None, None, None);
+    let mut history_locks = None;
     let mut host = String::from("unspecified");
     while let Some(flag) = it.next() {
         let mut value = || {
@@ -308,6 +311,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
             "--cache" => cache = Some(PathBuf::from(value()?)),
             "--sail" => sail = Some(PathBuf::from(value()?)),
             "--stock-runtime" => stock_runtime = Some(PathBuf::from(value()?)),
+            "--history-locks" => history_locks = Some(PathBuf::from(value()?)),
             "--host" => host = value()?,
             _ => return Err(format!("unknown option {flag}\n{usage}")),
         }
@@ -346,6 +350,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
             rounds,
             jobs,
             commits,
+            history_locks: history_locks.as_deref(),
         },
     )?;
     for r in &rows {

@@ -381,7 +381,10 @@ sail-bench kani history-replay --project s2n-quic-core --jobs 8 --commits 60 --o
 different comment to `src/lib.rs` in a private checkout before each pair.
 `history-replay` keeps each arm's target across an unmeasured seed and the
 requested first-parent commits. It prepares each commit's dependencies
-before timing and retains the actual lockfile with the sample. Use
+before timing and retains the actual lockfile with the sample. When a
+commit has no tracked or corpus lock, the pinned Cargo generates one
+before either arm runs. To reuse recorded inputs, set `--history-locks
+DIR` with a `DIR/<commit>/Cargo.lock` for each untracked revision. Use
 `--stock-runtime PATH` to select an existing copy of the pinned stock runtime.
 The `ci-rerun` stock arm measures a fresh checkout and target. Its Sail
 row awaits the signed CI tier.

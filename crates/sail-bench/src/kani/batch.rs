@@ -116,7 +116,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         .map_err(|error| error.to_string())?;
         fs::write(
             smoke.join("src/lib.rs"),
-            "#[kani::proof]\nfn proof() { assert!(true); }\n",
+            "#[kani::proof]\nfn proof() { let value: u8 = kani::any(); assert!(value.wrapping_add(1) != value); }\n",
         )
         .map_err(|error| error.to_string())?;
         let result = execute(
@@ -151,8 +151,12 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     fn stock(&self, package: &Path, directory: &Path) -> Result<Capture, String> {
-        for name in ["home", "tmp", "target"] {
-            fs::create_dir_all(self.direct_target.join(name)).map_err(|error| error.to_string())?;
+        for path in [
+            directory.join("home"),
+            directory.join("tmp"),
+            self.direct_target.join("target"),
+        ] {
+            fs::create_dir_all(path).map_err(|error| error.to_string())?;
         }
         let mut command = Command::new(self.setup.direct.stage.join("bin/kani-driver"));
         command.args([
@@ -175,7 +179,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             .envs(
                 self.setup
                     .direct
-                    .environment(&self.direct_target, &self.setup.slot.cargo_home),
+                    .environment(directory, &self.setup.slot.cargo_home),
             );
         execute(&mut command, directory, self.setup.direct.deadline)
     }
@@ -327,36 +331,14 @@ fn history(runner: &Runner<'_, '_>, direct: &mut Row, sail: &mut Row) -> Result<
             .strip_prefix(&root)
             .map_err(|error| error.to_string())?,
     );
-    let original_lock = workspace_root(setup.package).join("Cargo.lock");
     for (index, commit) in list.lines().rev().enumerate() {
-        git(
-            &checkout,
-            &["checkout", "-q", "--force", "--detach", commit],
-        )?;
-        let lock = workspace_root(&package).join("Cargo.lock");
         let evidence = setup.scratch.join("samples").join(commit);
         fs::create_dir_all(&evidence).map_err(|error| error.to_string())?;
-        let prepared = if commit == setup.project.commit && setup.project.lock.is_some() {
-            fs::copy(&original_lock, &lock)
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        } else {
-            let relative = lock
-                .strip_prefix(&checkout)
-                .map_err(|error| error.to_string())?;
-            let relative = relative
-                .to_str()
-                .ok_or("history Cargo lock path is not UTF-8")?;
-            if git(&checkout, &["ls-files", "--error-unmatch", relative]).is_err() && lock.is_file()
-            {
-                fs::remove_file(&lock).map_err(|error| error.to_string())?;
-            }
-            Ok(())
-        }
-        .and_then(|()| {
-            prepare_cargo_home(setup.direct, &package, &setup.slot.cargo_home)
-                .map_err(|error| error.to_string())
-        });
+        let prepared = git(
+            &checkout,
+            &["checkout", "-q", "--force", "--detach", commit],
+        )
+        .and_then(|_| prepare_history(runner, &checkout, &package, commit, &evidence));
         if let Err(error) = prepared {
             let note = format!("dependencies not fetched: {error}");
             fs::write(evidence.join("parity"), &note).map_err(|error| error.to_string())?;
@@ -369,7 +351,6 @@ fn history(runner: &Runner<'_, '_>, direct: &mut Row, sail: &mut Row) -> Result<
             sample(sail, commit, 0.0, note, false);
             continue;
         }
-        fs::copy(&lock, evidence.join("Cargo.lock")).map_err(|error| error.to_string())?;
         let rows = (index != 0).then_some((&mut *direct, &mut *sail));
         let passed = runner.pair(&package, commit, index % 2 == 0, rows)?;
         if index == 0 {
@@ -378,6 +359,100 @@ fn history(runner: &Runner<'_, '_>, direct: &mut Row, sail: &mut Row) -> Result<
         }
     }
     Ok(())
+}
+
+fn prepare_history(
+    runner: &Runner<'_, '_>,
+    checkout: &Path,
+    package: &Path,
+    commit: &str,
+    evidence: &Path,
+) -> Result<(), String> {
+    let setup = runner.setup;
+    let lock = workspace_root(package).join("Cargo.lock");
+    let relative = lock
+        .strip_prefix(checkout)
+        .map_err(|error| error.to_string())?;
+    let relative = relative
+        .to_str()
+        .ok_or("history Cargo lock path is not UTF-8")?;
+    let tracked = !git(checkout, &["ls-files", "--", relative])?.is_empty();
+    let frozen = setup
+        .history_locks
+        .map(|root| root.join(commit).join("Cargo.lock"));
+    let recorded = (commit == setup.project.commit && setup.project.lock.is_some())
+        .then(|| workspace_root(setup.package).join("Cargo.lock"));
+    let supplied = frozen.as_ref().filter(|path| path.exists());
+    if let (Some(supplied), Some(recorded)) = (supplied, &recorded)
+        && fs::read(supplied).map_err(|error| error.to_string())?
+            != fs::read(recorded).map_err(|error| error.to_string())?
+    {
+        return Err(format!(
+            "{} differs from the corpus pin",
+            supplied.display()
+        ));
+    }
+
+    let source = if tracked {
+        if let Some(supplied) = supplied.or(recorded.as_ref())
+            && fs::read(supplied).map_err(|error| error.to_string())?
+                != fs::read(&lock).map_err(|error| error.to_string())?
+        {
+            return Err(format!(
+                "{} differs from the tracked lock",
+                supplied.display()
+            ));
+        }
+        "tracked"
+    } else {
+        if lock.exists() {
+            fs::remove_file(&lock).map_err(|error| error.to_string())?;
+        }
+        if let Some(source) = supplied.or(recorded.as_ref()) {
+            fs::copy(source, &lock).map_err(|error| format!("{}: {error}", source.display()))?;
+            if supplied.is_some() {
+                "frozen"
+            } else {
+                "corpus pin"
+            }
+        } else {
+            if let Some(path) = frozen {
+                return Err(format!("missing frozen Cargo lock at {}", path.display()));
+            }
+            generate_lock(runner, package, evidence)?;
+            "generated"
+        }
+    };
+    fs::copy(&lock, evidence.join("Cargo.lock")).map_err(|error| error.to_string())?;
+    fs::write(evidence.join("lock-source"), source).map_err(|error| error.to_string())?;
+    prepare_cargo_home(setup.direct, package, &setup.slot.cargo_home)
+        .map_err(|error| error.to_string())
+}
+
+fn generate_lock(runner: &Runner<'_, '_>, package: &Path, evidence: &Path) -> Result<(), String> {
+    let setup = runner.setup;
+    let mut environment = setup.direct.environment(evidence, &setup.slot.cargo_home);
+    environment.remove("CARGO_NET_OFFLINE");
+    environment.remove("TMPDIR");
+    environment.insert(
+        "HOME".into(),
+        setup.slot.cargo_home.to_string_lossy().into_owned(),
+    );
+    let result = execute(
+        Command::new(setup.direct.stage.join("toolchain/bin/cargo"))
+            .args(["generate-lockfile", "--manifest-path"])
+            .arg(package.join("Cargo.toml"))
+            .current_dir(package)
+            .env_clear()
+            .envs(environment),
+        &evidence.join("generate-lockfile"),
+        Duration::from_mins(30),
+    )?;
+    if result.exit == Some(0) {
+        Ok(())
+    } else {
+        Err(format!("cargo generate-lockfile: {}", result.stderr.trim()))
+    }
 }
 
 fn ci_rerun(runner: &Runner<'_, '_>, direct: &mut Row) -> Result<(), String> {
