@@ -970,6 +970,14 @@ mod tests {
         let header: serde_json::Value =
             serde_json::from_slice(data.get(..nl).unwrap_or_default()).unwrap_or_default();
         let reply = data.get(nl + 1..).unwrap_or_default();
+        // Produced independently from the existing v2 signed entry format.
+        assert_eq!(
+            header["signature"].as_str(),
+            Some(concat!(
+                "5e3e7aef8f5e9b7a207c5a2639b6d2e878d252287c291f46d96eae719b600a32",
+                "6f50de40e8bf38d0f4f1303d76d2397f6820dd5e3c0259a7cc95db9e9a680b01",
+            )),
+        );
         let edits: &[(&str, serde_json::Value)] = &[
             ("command", "get-model".into()),
             ("mode", "opt-in".into()),

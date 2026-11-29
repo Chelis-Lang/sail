@@ -147,6 +147,9 @@ The ADR 0009 policy (`unknown_servable`) moves from the shim into
 
 ### Dependency: `ed25519-dalek`
 
+[ADR 0194](0194-patched-curve25519-for-cache-signatures.md) supersedes the
+version selection described here.
+
 `ed25519-dalek` 2.2 (BSD-3-Clause), a new dependency of `sail-cache` only.
 - It is the standard pure-Rust Ed25519, from the dalek-cryptography
   project, widely used and reviewed across the Rust ecosystem. Writing our

@@ -165,3 +165,4 @@ Use [the template](0000-template.md) for a new decision.
 - [0186: One Kani driver per batch, a kept target and sealed tool identity](0186-kani-batch-executor.md) (accepted; batch mode, per-harness decoding, discovery from codegen metadata, kept per-project target, metadata-checked tool manifest; amends 0154 and 0156)
 - [0187: Sail runs a Kani fork with deterministic GOTO output](0187-kani-deterministic-output-fork.md) (accepted; ADR 0039 rules; fork bundle is the runtime, stock Kani 0.68.0 the oracle; one masked sanity-check description)
 - [0191: Perf fleets with detached, resumable jobs](0191-perf-fleet.md) (accepted; `scripts/perf-fleet.py` on `perf-host.sh` lanes: cgroup per job, spot fleets, per-item resume, quiet bare-metal profile; no budget alarm because the IAM user cannot create one)
+- [0194: Require the patched Curve25519 backend for cache signatures](0194-patched-curve25519-for-cache-signatures.md) (accepted; RUSTSEC-2026-0620)
