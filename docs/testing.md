@@ -162,7 +162,6 @@ connection, including `up`'s readiness check, for shells whose ssh config is
 unreadable (agent sandboxes). `up` records the setting with the lane, so later
 `sync`, `run`, `ssh` and `extend` calls use it without the variable; a set
 variable takes precedence. When `up` times out it prints the last ssh error.
-`scripts/perf-host-mac.sh` honours the variable too.
 
 `python3 scripts/test-perf-host-sync.py` exercises real Git and rsync with local
 SSH transport. `python3 scripts/test-perf-host-up.py` and

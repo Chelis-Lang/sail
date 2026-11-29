@@ -44,7 +44,9 @@ package retains the `sail` executable and installs `sail-solve-z3`,
 `sail-runtime-worker` and `sail-kani-supervise` beside it. Contributor tools
 remain unpublished. Release archives ship the same binaries in `bin/`:
 `scripts/release.sh` refuses a stage without `sail-kani-supervise`, and
-`scripts/release-shipped.py verify` refuses an index that lacks it.
+`scripts/release-shipped.py verify` refuses an index that lacks it. The
+[Kani packaging record](validation/kani-packaging.md) covers the native smoke
+and inventory checks.
 
 `sail-dive` depends on D.I.V.E.'s `dive-api` and `dive-ir` at an exact version
 from crates.io ([ADR 0172](decisions/0172-native-temporal-in-main-workspace.md)),
