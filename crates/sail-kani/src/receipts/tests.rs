@@ -40,6 +40,13 @@ fn dep_info_inputs_include_every_rule_and_escaped_spaces() {
     );
     let inputs: Vec<&str> = info.inputs.iter().map(String::as_str).collect();
     assert_eq!(inputs, ["/abs/gen.rs", "src/lib.rs", "src/with space.rs"]);
+    assert_eq!(
+        info.environment
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["CARGO_PKG_NAME", "OPTIONAL"]
+    );
 }
 
 #[test]
@@ -311,6 +318,30 @@ fn unrelated_selections_of_the_observed_package_cannot_authorize_or_block_storag
         fixture.collect(Fixture::later()),
         Err(Refusal::Ineligible(_))
     ));
+    Ok(())
+}
+
+#[test]
+fn launch_scoped_environment_reads_are_not_receiptable() -> Result {
+    let fixture = Fixture::new()?;
+    let dep_info = fixture
+        .target
+        .join("kani/x86_64-unknown-linux-gnu/debug/build/pkg/aaaaaaaaaaaaaaaa/out/pkg-aaaa.d");
+    for name in ["HOME", "TMPDIR", "PATH", "UNBOUND"] {
+        write(
+            &dep_info,
+            &format!("pkg-aaaa.d: src/lib.rs\n# env-dep:{name}\n"),
+        )?;
+        assert!(matches!(
+            fixture.collect(Fixture::later()),
+            Err(Refusal::Ineligible(reason)) if reason.contains(name)
+        ));
+    }
+    write(
+        &dep_info,
+        "pkg-aaaa.d: src/lib.rs\n# env-dep:CARGO_PKG_NAME=pkg\n",
+    )?;
+    assert!(fixture.collect(Fixture::later()).is_ok());
     Ok(())
 }
 

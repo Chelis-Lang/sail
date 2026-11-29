@@ -25,7 +25,9 @@ that the original request and its entire admitted input closure are current.
   packages cannot establish receipt currentness. When a file changed after
   the invocation but its mtime
   could still make Cargo consider it fresh, invalidate that owned Cargo unit's
-  fingerprint before running the ordinary driver. Custom build
+  fingerprint before running the ordinary driver. Accept compiler
+  environment observations only for fixed request variables or Cargo
+  package identity established by the closure. Custom build
   scripts and native compiler plug-ins are ineligible without authenticated
   read observations. Cargo's declared build-script paths alone provide
   insufficient evidence of what a script read. An admitted future observer

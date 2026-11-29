@@ -145,14 +145,21 @@ pub(super) fn suffixed(name: &str, extension: &str) -> bool {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct DepInfo {
     pub(super) inputs: BTreeSet<String>,
+    pub(super) environment: BTreeSet<String>,
 }
 
 /// Parse rustc's Makefile-style dep-info: `output: input…` rules, then one
 /// `input:` rule per input, and `# env-dep:` comments. Spaces in paths are
-/// escaped as `\ `.
+/// escaped as `\ `. Rustc also records environment reads, including absent
+/// values observed by `option_env!`.
 pub(super) fn parse_dep_info(text: &str) -> DepInfo {
     let mut info = DepInfo::default();
     for line in text.lines() {
+        if let Some(read) = line.strip_prefix("# env-dep:") {
+            let name = read.split_once('=').map_or(read, |(name, _)| name);
+            info.environment.insert(name.to_owned());
+            continue;
+        }
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -461,6 +468,15 @@ impl Paths {
                 continue;
             }
             let info = parse_dep_info(&read_text(&dep_info)?);
+            if let Some(variable) = info
+                .environment
+                .iter()
+                .find(|name| !keyed_environment(name))
+            {
+                return Err(Refusal::Ineligible(format!(
+                    "compiler dep-info reads an environment variable outside the authenticated request: {variable}"
+                )));
+            }
             let (_, observed) = compiler_observation(&dep_info)?.ok_or_else(|| {
                 Refusal::Ineligible(format!(
                     "missing Cargo compiler observation: {}",
@@ -589,6 +605,32 @@ impl Paths {
         order(&mut entries, sources.workspace_root);
         Ok(entries)
     }
+}
+
+fn keyed_environment(name: &str) -> bool {
+    matches!(
+        name,
+        "CARGO_HOME"
+            | "CARGO_NET_OFFLINE"
+            | "LC_ALL"
+            | "CARGO_MANIFEST_DIR"
+            | "CARGO_MANIFEST_PATH"
+            | "CARGO_CRATE_NAME"
+            | "CARGO_PKG_AUTHORS"
+            | "CARGO_PKG_DESCRIPTION"
+            | "CARGO_PKG_HOMEPAGE"
+            | "CARGO_PKG_LICENSE"
+            | "CARGO_PKG_LICENSE_FILE"
+            | "CARGO_PKG_NAME"
+            | "CARGO_PKG_README"
+            | "CARGO_PKG_REPOSITORY"
+            | "CARGO_PKG_RUST_VERSION"
+            | "CARGO_PKG_VERSION"
+            | "CARGO_PKG_VERSION_MAJOR"
+            | "CARGO_PKG_VERSION_MINOR"
+            | "CARGO_PKG_VERSION_PATCH"
+            | "CARGO_PKG_VERSION_PRE"
+    )
 }
 
 fn selected_dep_info(sources: &Sources<'_>) -> Result<BTreeSet<PathBuf>, Refusal> {
