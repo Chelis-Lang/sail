@@ -299,6 +299,7 @@ impl<'a> Session<'a> {
                 self.record
                     .unsupervised
                     .push(format!("cannot start {}: {error}", self.program.display()));
+                #[cfg(target_os = "linux")]
                 self.release_leaf();
                 let _ = store(&self.path, &finished(self.record.clone()));
                 return exec(&self.real, self.tool, self.args);
@@ -343,9 +344,6 @@ impl<'a> Session<'a> {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
-    fn release_leaf(&mut self) {}
-
     fn finish(mut self, status: Option<ExitStatus>) -> ExitCode {
         use std::os::unix::process::ExitStatusExt as _;
         #[cfg(target_os = "linux")]
@@ -356,6 +354,7 @@ impl<'a> Session<'a> {
             }
             self.record.memory_peak_bytes = leaf.peak();
         }
+        #[cfg(target_os = "linux")]
         self.release_leaf();
         self.ticket = None;
         self.record.exit_code = status.and_then(|status| status.code());
@@ -507,6 +506,13 @@ impl Exited {
 
     /// Return when the child has exited or `wait` has passed, whichever is
     /// first (or after at most 10 ms without a pidfd).
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(
+            clippy::unused_self,
+            reason = "the portable wait uses the same interface"
+        )
+    )]
     fn wait(&self, wait: Duration) {
         #[cfg(target_os = "linux")]
         if let Some(pidfd) = &self.pidfd {
@@ -547,6 +553,10 @@ impl Observer {
             .map(|path| super::cgroup::Leaf { path: path.clone() })
     }
 
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(clippy::unused_self, reason = "only Linux tracks a cgroup leaf")
+    )]
     fn kill(&self, child: &mut Child) {
         #[cfg(target_os = "linux")]
         if let Some(leaf) = self.leaf() {
@@ -598,6 +608,10 @@ impl Observer {
     }
 
     /// Count and kill processes the tool left behind.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(clippy::unused_self, reason = "only Linux tracks a cgroup leaf")
+    )]
     fn leftovers(&self) -> Option<u64> {
         #[cfg(target_os = "linux")]
         {
