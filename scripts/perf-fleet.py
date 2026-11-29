@@ -248,21 +248,35 @@ def quiet_script(freq_khz):
 # Quiet timing host (ADR 0191): SMT and turbo off, fixed frequency, background
 # services stopped. Jobs submitted with --quiet-pool run one at a time behind
 # a lock, bound to fixed CPUs and NUMA node 0, after a steal and busy check.
+rm -f /run/sail-fleet-quiet
 echo off >/sys/devices/system/cpu/smt/control
-[ ! -f /sys/devices/system/cpu/intel_pstate/no_turbo ] || echo 1 >/sys/devices/system/cpu/intel_pstate/no_turbo
-for c in /sys/devices/system/cpu/cpu[0-9]*/cpufreq; do
-  [ -d "$c" ] || continue
+echo 1 >/sys/devices/system/cpu/intel_pstate/no_turbo
+configured=0
+for cpu in /sys/devices/system/cpu/cpu[0-9]*; do
+  if [ -f "$cpu/online" ] && [ "$(cat "$cpu/online")" = 0 ]; then
+    continue
+  fi
+  c="$cpu/cpufreq"
+  [ -d "$c" ] || {{ echo "missing frequency policy for $cpu" >&2; exit 1; }}
   echo performance >"$c/scaling_governor"
-  echo {freq_khz} >"$c/scaling_max_freq"
-  echo {freq_khz} >"$c/scaling_min_freq"
+  if [ "$(cat "$c/scaling_min_freq")" -gt {freq_khz} ]; then
+    echo {freq_khz} >"$c/scaling_min_freq"
+    echo {freq_khz} >"$c/scaling_max_freq"
+  else
+    echo {freq_khz} >"$c/scaling_max_freq"
+    echo {freq_khz} >"$c/scaling_min_freq"
+  fi
+  [ "$(cat "$c/scaling_governor")" = performance ] &&
+    [ "$(cat "$c/scaling_min_freq")" = {freq_khz} ] &&
+    [ "$(cat "$c/scaling_max_freq")" = {freq_khz} ] || {{ echo "frequency policy not fixed for $cpu" >&2; exit 1; }}
+  configured=$((configured + 1))
 done
+[ "$configured" -gt 0 ] || {{ echo "no online CPU frequency policies configured" >&2; exit 1; }}
 systemctl stop snapd unattended-upgrades apt-daily.timer apt-daily-upgrade.timer fwupd-refresh.timer 2>/dev/null || true
 [ "$(cat /sys/devices/system/cpu/smt/active)" = 0 ] || {{ echo "SMT is still active" >&2; exit 1; }}
-turbo=$(cat /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null || echo unknown)
-freqs=$(cat /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_max_freq 2>/dev/null | sort -u | tr '\\n' ' ')
-[ "$freqs" = "{freq_khz} " ] || {{ echo "frequency not fixed: $freqs" >&2; exit 1; }}
+[ "$(cat /sys/devices/system/cpu/intel_pstate/no_turbo)" = 1 ] || {{ echo "turbo is still active" >&2; exit 1; }}
 touch /run/sail-fleet-quiet
-echo "quiet: smt=off no_turbo=$turbo max_freq_khz=$freqs cpus=$(nproc)"
+echo "quiet: smt=off no_turbo=1 min_freq_khz={freq_khz} max_freq_khz={freq_khz} cpus=$configured"
 '''
 
 

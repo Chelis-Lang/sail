@@ -81,7 +81,9 @@ in the host image. `down` also removes the lane's helper directory.
 - **Quiet pool.** `quiet LANE` configures a bare-metal lane (the type must
   contain `.metal`, such as `c7i.metal-24xl`): SMT off, turbo off, governor
   `performance`, min and max frequency fixed (default 2.4 GHz), background
-  timers stopped, then verified and marked in `/run/sail-fleet-quiet`.
+  timers stopped, then verified and marked in `/run/sail-fleet-quiet`. Some
+  kernels retain cpufreq entries for offline SMT siblings. Configure and
+  check online CPUs, and remove an existing marker before changing controls.
   `--quiet-pool` jobs refuse a host without the mark and run one at a time
   behind a lock. Before each one they require zero stolen CPU time over one
   second and at most two runnable tasks, and they bind to `--cpus` and NUMA
@@ -105,6 +107,6 @@ result went with the host; polls bound that loss. Writing results to S3 from
 the node would remove it but needs an instance profile and bucket policy the
 IAM user does not have. Revisit when the evidence bucket exists. A budget alarm
 needs `budgets:*` or `cloudwatch:PutMetricAlarm` on a separate administrative
-principal; that is an owner decision. The quiet profile is dry-run tested
-only. Its first real use on `c7i.metal-24xl` must record the verified `quiet`
-output with the timed rows.
+principal; that is an owner decision. Record the verified `quiet` output
+with timed rows. The first real `c7i.metal-24xl` setup and its initial
+failure are recorded in the [fleet qualification](../validation/perf-fleet.md).
