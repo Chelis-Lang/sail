@@ -64,9 +64,20 @@ it. Each supervised process gets its own leaf `<tool>-<pid>` with
 `memory.max` set to the per-harness limit, swap off and `memory.oom.group`,
 so a kill takes the whole tool process tree and is counted in that leaf's
 `memory.events`. `OOMPolicy=continue` keeps one kill from stopping the
-others. Sail probes delegation before the run; when it is unavailable (no
+others. Sail remembers a successful delegation probe in the kept target for
+the same boot, user session and launcher identities. Each run still
+requires its own delegation evidence. If actual scope setup or evidence
+recording fails, the launcher stops before the driver and Sail clears
+the remembered probe. When the availability probe fails (no
 user manager, no `systemd-run`, a container without delegation) Sail says so
 (`SAIL6342`) and supervises everything except memory.
+
+Sail forwards CBMC output before analysing a private copy in a separate
+process. Parser failure preserves the forwarded bytes and tool exit, and
+incomplete parser evidence prevents a claim. On Linux the observer waits
+on a pidfd when available, with wakeups
+for the deadline and memory sampling. The portable polling path covers
+other hosts and Linux systems without pidfds.
 
 **Defaults.** The run's budget is host memory less a reserve of a tenth or
 2 GiB, whichever is larger (`--memory-max SIZE` overrides it). Each CBMC

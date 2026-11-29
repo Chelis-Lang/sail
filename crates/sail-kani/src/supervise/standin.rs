@@ -13,7 +13,8 @@
 //! plain reads and writes on the main thread; evidence is gathered beside it.
 
 use std::ffi::OsString;
-use std::io::{Read as _, Write as _};
+use std::io::{Read as _, Seek as _, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
@@ -317,7 +318,7 @@ impl<'a> Session<'a> {
         let monitor = std::thread::Builder::new()
             .name("watch".into())
             .spawn(move || observer.watch(child));
-        let output = stdout.map(forward);
+        let output = stdout.map(|stdout| forward(stdout, &self.path.with_extension("stdout")));
         let joined = match monitor {
             Ok(handle) => handle.join().ok(),
             Err(_) => None,
@@ -386,56 +387,23 @@ fn mirror(signal: i32) -> ExitCode {
     ExitCode::from(u8::try_from((128 + signal) & 0xff).unwrap_or(1))
 }
 
-/// The stream's bytes, handed from the forwarding loop to the parser thread.
-struct Chunks {
-    receiver: std::sync::mpsc::Receiver<Vec<u8>>,
-    current: Vec<u8>,
-    at: usize,
-}
-
-impl std::io::Read for Chunks {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        while self.at == self.current.len() {
-            match self.receiver.recv() {
-                Ok(chunk) => {
-                    self.current = chunk;
-                    self.at = 0;
-                }
-                Err(_) => return Ok(0),
-            }
-        }
-        let count = buffer.len().min(self.current.len() - self.at);
-        buffer[..count].copy_from_slice(&self.current[self.at..self.at + count]);
-        self.at += count;
-        Ok(count)
-    }
-}
-
-/// Chunks the forwarding loop may run ahead of the parser (64 KiB each).
-const PARSE_BACKLOG: usize = 256;
-
-/// Copy the tool's output to the driver unchanged, with a digest, while a
-/// second thread parses the same bytes, so the parse is done when the stream
-/// ends. A failed write to the driver stops forwarding but not draining; a
-/// parser that stops early or cannot start only makes the evidence
-/// incomplete, never the forwarded stream.
-fn forward(mut stdout: std::process::ChildStdout) -> Output {
+/// Forward each byte before making a private copy for integrity evidence.
+fn forward(mut stdout: std::process::ChildStdout, path: &Path) -> Output {
     let mut output = Output {
         forwarded: true,
         ..Output::default()
     };
-    let (sender, receiver) = std::sync::mpsc::sync_channel::<Vec<u8>>(PARSE_BACKLOG);
-    let parser = std::thread::Builder::new()
-        .name("parse".into())
-        .spawn(move || {
-            super::output::parse(Chunks {
-                receiver,
-                current: Vec::new(),
-                at: 0,
-            })
+    let mut copy = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|file| {
+            std::fs::remove_file(path)?;
+            Ok(file)
         })
         .ok();
-    let mut sender = parser.as_ref().map(|_| sender);
     let mut sink = std::io::stdout().lock();
     let mut digest = Sha256::new();
     let mut buffer = vec![0_u8; 1 << 16];
@@ -455,24 +423,35 @@ fn forward(mut stdout: std::process::ChildStdout) -> Output {
         }
         digest.update(bytes);
         output.bytes += count as u64;
-        // A parser that stopped (malformed output) has dropped its receiver.
-        if sender
-            .as_ref()
-            .is_some_and(|sender| sender.send(bytes.to_vec()).is_err())
+        if copy
+            .as_mut()
+            .is_some_and(|file| file.write_all(bytes).is_err())
         {
-            sender = None;
+            copy = None;
         }
     }
-    drop(sender);
     output.sha256 = format!("{:x}", digest.finalize());
-    match parser.map(std::thread::JoinHandle::join) {
-        Some(Ok(parsed)) => output.apply(parsed),
-        Some(Err(_)) => output.problems.push("the output parser failed".into()),
-        None => output
-            .problems
-            .push("the output parser could not be started".into()),
+    let evidence = if let Some(mut copy) = copy {
+        copy.rewind()
+            .map_err(|error| format!("cannot read the private output copy: {error}"))
+            .and_then(|()| super::output::isolated(copy))
+    } else {
+        Err("the private output copy could not be written".to_owned())
+    };
+    match evidence {
+        Ok(parsed) => Output {
+            bytes: output.bytes,
+            sha256: output.sha256,
+            forwarded: output.forwarded,
+            ended: output.ended,
+            complete: parsed.complete && output.forwarded && output.ended,
+            ..parsed
+        },
+        Err(problem) => {
+            output.problems.push(problem);
+            output
+        }
     }
-    output
 }
 
 /// How often the observer samples a process's resident size.
@@ -650,53 +629,6 @@ impl Observer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn parsed_in_chunks(text: &[u8], size: usize) -> Output {
-        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
-        let parser = std::thread::spawn(move || {
-            super::super::output::parse(Chunks {
-                receiver,
-                current: Vec::new(),
-                at: 0,
-            })
-        });
-        for chunk in text.chunks(size) {
-            if sender.send(chunk.to_vec()).is_err() {
-                break;
-            }
-        }
-        drop(sender);
-        let mut output = Output {
-            forwarded: true,
-            ended: true,
-            ..Output::default()
-        };
-        match parser.join() {
-            Ok(parsed) => output.apply(parsed),
-            Err(_) => output.problems.push("parser panicked".into()),
-        }
-        output
-    }
-
-    const COMPLETE: &[u8] = br#"[{"program": "CBMC"}, {"result": [
-        {"property": "f.assertion.1", "status": "SUCCESS", "trace": [{"x": 1}]}]},
-        {"cProverStatus": "success"}]"#;
-
-    #[test]
-    fn the_stream_is_parsed_as_it_is_forwarded_whatever_the_chunking() {
-        for size in [1, 3, 17, COMPLETE.len()] {
-            let output = parsed_in_chunks(COMPLETE, size);
-            assert!(output.complete, "{size}: {output:?}");
-            assert_eq!(output.shown, Some(1));
-        }
-        // Malformed output stops the parser early; the sender sees it, and
-        // the evidence is incomplete.
-        let mut bad = COMPLETE.to_vec();
-        bad.extend_from_slice(b"[]");
-        assert!(!parsed_in_chunks(&bad, 5).complete);
-        assert!(!parsed_in_chunks(&COMPLETE[..40], 5).complete);
-        assert!(!parsed_in_chunks(b"", 5).complete);
-    }
 
     #[test]
     fn the_observer_wakes_when_the_child_exits() -> Result<(), Box<dyn std::error::Error>> {

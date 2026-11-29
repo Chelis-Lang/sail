@@ -3,6 +3,7 @@
 //! the real tool's; the evidence must show every fault.
 #![cfg(target_os = "linux")]
 
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
@@ -129,6 +130,72 @@ impl Drop for Run {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+#[test]
+fn the_scope_launcher_requires_delegation_evidence_before_starting_the_driver()
+-> Result<(), Box<dyn std::error::Error>> {
+    let run = setup("failed-scope", "exit 0", 30_000)?;
+    let absent = run.root.join("missing-supervision-directory");
+    let marker = run.root.join("driver-started");
+    let result = Command::new(env!("CARGO_BIN_EXE_sail-kani-supervise"))
+        .arg("launch")
+        .arg(&absent)
+        .args(["--", "/usr/bin/touch"])
+        .arg(&marker)
+        .output()?;
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("SAIL6341"));
+    assert!(
+        !marker.exists(),
+        "the driver ran without delegation evidence"
+    );
+    assert!(supervise::read_cgroup(&absent).is_none());
+    Ok(())
+}
+
+#[test]
+fn parser_allocation_failure_preserves_the_forwarded_bytes_and_tool_exit()
+-> Result<(), Box<dyn std::error::Error>> {
+    let run = setup("parser-memory", r#"cat "$COMPLETE"; exit 0"#, 60_000)?;
+    let input = run.root.join("complete.json");
+    let mut file = std::fs::File::create(&input)?;
+    file.write_all(br#"[{"messageText":""#)?;
+    let block = vec![b'x'; 1 << 20];
+    for _ in 0..70 {
+        file.write_all(&block)?;
+    }
+    file.write_all(br#""},{"result":[]},{"cProverStatus":"success"}]"#)?;
+    drop(file);
+
+    let tool = run.command("cbmc", true);
+    let result = Command::new("/bin/bash")
+        .args(["-c", "ulimit -c 0; ulimit -v 98304 && exec \"$@\"", "limit"])
+        .arg(tool.get_program())
+        .args(tool.get_args())
+        .env_clear()
+        .envs(
+            tool.get_envs()
+                .filter_map(|(key, value)| Some((key, value?))),
+        )
+        .output()?;
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(result.stderr.as_slice(), b"");
+    assert!(
+        result.stdout == std::fs::read(&input)?,
+        "forwarded bytes differ"
+    );
+    let record = run.one()?;
+    assert!(record.finished);
+    let output = record.output.ok_or("missing output observation")?;
+    assert!(output.forwarded && output.ended && !output.complete);
+    assert!(
+        output
+            .problems
+            .iter()
+            .any(|text| text.contains("the output parser failed"))
+    );
+    Ok(())
 }
 
 #[test]

@@ -214,6 +214,9 @@ pub fn main() -> std::process::ExitCode {
 
 fn subcommand(args: &[std::ffi::OsString]) -> std::process::ExitCode {
     let first = args.first().and_then(|arg| arg.to_str());
+    if first == Some("parse-cbmc-output") && args.len() == 1 {
+        return output::worker();
+    }
     #[cfg(target_os = "linux")]
     {
         match first {

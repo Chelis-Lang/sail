@@ -1,12 +1,14 @@
 //! What the stand-in saw of `cbmc --json-ui` standard output.
 //!
-//! The bytes are forwarded unchanged; a private copy is parsed afterwards,
-//! streaming, so large traces are skipped without being held.
+//! The bytes are forwarded unchanged. A separate process parses the private
+//! copy so a parser failure cannot interrupt forwarding or change tool exit.
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::Write as _;
 #[cfg(test)]
 use std::path::Path;
+use std::process::{Command, ExitCode, Stdio};
 
 use serde::de::{Deserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -158,6 +160,42 @@ pub(super) fn parse(reader: impl std::io::Read) -> Parsed {
     )
 }
 
+const SUMMARY_LIMIT: usize = 64 * 1024;
+
+/// Analyse captured CBMC output in a separate instance of the supervisor.
+pub(super) fn isolated(input: impl Into<Stdio>) -> Result<Output, String> {
+    let program = std::env::current_exe()
+        .map_err(|error| format!("cannot locate the output parser: {error}"))?;
+    let response = Command::new(program)
+        .arg("parse-cbmc-output")
+        .stdin(input)
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| format!("cannot start the output parser: {error}"))?;
+    if !response.status.success() || response.stdout.len() > SUMMARY_LIMIT {
+        return Err(format!("the output parser failed ({})", response.status));
+    }
+    serde_json::from_slice(&response.stdout)
+        .map_err(|error| format!("unreadable output parser summary: {error}"))
+}
+
+/// Process stdin and report a bounded observation on stdout.
+pub(super) fn worker() -> ExitCode {
+    let mut output = Output {
+        forwarded: true,
+        ended: true,
+        ..Output::default()
+    };
+    output.apply(parse(std::io::stdin().lock()));
+    if let Ok(bytes) = serde_json::to_vec(&output)
+        && bytes.len() <= SUMMARY_LIMIT
+        && std::io::stdout().lock().write_all(&bytes).is_ok()
+    {
+        return ExitCode::SUCCESS;
+    }
+    ExitCode::FAILURE
+}
+
 impl Output {
     /// Parse the private copy at `path` into this record.
     #[cfg(test)]
@@ -173,7 +211,7 @@ impl Output {
         }
     }
 
-    /// Record a parse of the stream, made while it was forwarded.
+    /// Record a parse of the stream.
     pub(super) fn apply(&mut self, parsed: Parsed) {
         let summary = match parsed.0 {
             Ok(summary) => summary,

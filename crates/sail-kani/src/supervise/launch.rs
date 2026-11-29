@@ -7,8 +7,9 @@
 //! the scope's children, records the scope, and replaces itself with the
 //! driver. `OOMPolicy=continue` keeps systemd from stopping the whole scope
 //! when one CBMC process is killed for memory (S6: the default policy lost
-//! every result). When delegation is not available, Sail records why and runs
-//! the driver directly; memory supervision is then reported unavailable.
+//! every result). When the availability probe fails, Sail records why and
+//! runs the driver directly with memory supervision unavailable. If an actual
+//! scope fails after a successful probe, the launcher stops before the driver.
 
 use std::ffi::OsString;
 use std::io::Write as _;
@@ -79,14 +80,19 @@ pub(super) fn launch(args: &[OsString]) -> ExitCode {
         return ExitCode::from(2);
     }
     let directory = Path::new(directory);
-    let state = match delegate() {
-        Ok(root) => Cgroup::Delegated {
+    let delegated = delegate().and_then(|root| {
+        let state = Cgroup::Delegated {
             root: root.to_string_lossy().into_owned(),
-        },
-        Err(reason) => Cgroup::Unavailable { reason },
-    };
-    // Supervision then sees no state and refuses to claim; the driver runs.
-    let _ = super::write_cgroup(directory, &state);
+        };
+        super::write_cgroup(directory, &state).map_err(|error| error.to_string())
+    });
+    if let Err(reason) = delegated {
+        let _ = writeln!(
+            std::io::stderr(),
+            "error[SAIL6341]: Kani integrity supervision setup: {reason}"
+        );
+        return ExitCode::from(2);
+    }
     let mut command = Command::new(driver);
     command.args(&args[3..]);
     for name in SESSION {

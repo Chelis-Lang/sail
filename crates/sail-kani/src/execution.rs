@@ -555,8 +555,8 @@ fn remember_delegation(target: &Target, key: Option<&str>) {
 /// The driver command: inside a delegated user scope when one can be made,
 /// otherwise directly, with the reason recorded. A delegation probe that
 /// worked before in the same boot and session is not repeated; if the scope
-/// then cannot be made, the launcher records no cgroup state, the run's
-/// harnesses are no claim, and the remembered probe is forgotten.
+/// then cannot be made, the launcher stops before starting the driver,
+/// and the remembered probe is forgotten.
 fn driver_command(
     stage: &Stage,
     target: &Target,
@@ -590,7 +590,7 @@ fn driver_command(
             .map_err(refuse)?;
             command.env_clear();
             crate::supervise::launch::session(&mut command);
-            Ok((command, known))
+            Ok((command, true))
         }
         Err(reason) => {
             crate::supervise::write_cgroup(&supervised.directory, &Cgroup::Unavailable { reason })
@@ -636,7 +636,7 @@ fn attempt(
     output(&directory.join("request.json"))?
         .write_all(&serde_json::to_vec_pretty(&invocation).map_err(refuse)?)
         .map_err(refuse)?;
-    let (mut command, remembered) = driver_command(stage, target, request, &supervised)?;
+    let (mut command, expects_delegation) = driver_command(stage, target, request, &supervised)?;
     command
         .args(&invocation.argv)
         .current_dir(&project)
@@ -651,7 +651,7 @@ fn attempt(
     // Whatever the driver's fate, the scope is emptied and the evidence kept.
     let scope_leftovers = crate::supervise::launch::clean(&supervised.directory);
     let supervision = Supervision::load(&supervised.directory);
-    if remembered && !matches!(supervision.cgroup(), Some(Cgroup::Delegated { .. })) {
+    if expects_delegation && !matches!(supervision.cgroup(), Some(Cgroup::Delegated { .. })) {
         remember_delegation(target, None);
     }
     let mut priors = read_priors(target);
