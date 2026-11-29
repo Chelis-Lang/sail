@@ -116,6 +116,14 @@ fn check_order_position_ids_stage_paths_and_vtable_text_can_vary() -> Result<(),
 }
 
 #[test]
+fn check_ids_must_bind_to_native_export_positions() {
+    let (stock, claim) = fixture(&[check(1, "assertion", "Success")], 0, false);
+    let mut fork = stock.clone();
+    fork["verification_results"]["results"][0]["checks"][0]["id"] = json!(987_654_321);
+    assert!(audit(&stock, &fork, &claim, 0).is_err());
+}
+
+#[test]
 fn ordinary_descriptions_containing_the_vtable_phrase_remain_exact() {
     let mut stock = check(1, "assertion", "Success");
     stock["description"] = json!("assertion mentioning Correct CBMC vtable size: original");

@@ -2,7 +2,7 @@
 //!
 //! The batch benchmark compares results after timing. The per-harness
 //! conformance runner separately checks argv, environment, and diagnostics.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::Value;
@@ -109,15 +109,17 @@ struct Harness<'a> {
 }
 
 fn check_statuses(checks: &[Value]) -> Result<BTreeMap<&str, usize>, String> {
-    let mut ids = BTreeSet::new();
     let mut counts = BTreeMap::new();
-    for check in checks {
-        let id = check["id"]
+    for (position, check) in checks.iter().enumerate() {
+        let id = position + 1;
+        if check["id"]
             .as_u64()
-            .filter(|id| *id != 0)
-            .ok_or("missing native check identity")?;
-        if !ids.insert(id) {
-            return Err(format!("duplicate native check identity {id}"));
+            .and_then(|value| usize::try_from(value).ok())
+            != Some(id)
+        {
+            return Err(format!(
+                "native check identity disagrees with export position {id}"
+            ));
         }
         let category = check["category"]
             .as_str()
