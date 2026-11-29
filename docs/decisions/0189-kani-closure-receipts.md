@@ -23,7 +23,8 @@ that the original request and its entire admitted input closure are current.
   declared directory binds every entry and file, including non-Rust files.
   Require known package roots, package-contained paths, regular inputs and
   compiler evidence for the project. Use the pinned Cargo's checksum
-  freshness for live runs. A build-script receipt also requires its declared
+  freshness for live runs and require the compiler's source observations.
+  A build-script receipt also requires its declared
   input timestamps to predate the recorded script output and its declared
   environment inputs to be bound. Reject native linkage and native
   compiler plug-ins for which Sail has no authenticated input observation.
@@ -43,4 +44,5 @@ Default Verus verification and its caches remain separate. Local receipt
 currentness applies to the admitted Kani closure, and the result remains
 bounded. Paths outside the model and compiler-loaded native code without
 observed reads run every time. The native acceptance gate still requires
-unchanged reruns within 1 s, miss overhead within 5% and exact per-check parity.
+unchanged reruns within 1 s, miss overhead within 5% and exact per-check
+parity. See the [qualification record](../validation/kani-receipts.md).

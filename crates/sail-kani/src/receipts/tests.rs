@@ -36,10 +36,12 @@ fn dep_info_inputs_include_every_rule_and_escaped_spaces() {
     let info = closure::parse_dep_info(
         "/t/out/a-1.d: src/lib.rs src/with\\ space.rs /abs/gen.rs\n\n\
          src/lib.rs:\nsrc/with\\ space.rs:\n/abs/gen.rs:\n\n\
-         # env-dep:CARGO_PKG_NAME=a\n# env-dep:OPTIONAL\n",
+         # env-dep:CARGO_PKG_NAME=a\n# env-dep:OPTIONAL\n\
+         # checksum:blake3=0000000000000000000000000000000000000000000000000000000000000000 file_len:32 src/with\\ space.rs\n",
     );
     let inputs: Vec<&str> = info.inputs.iter().map(String::as_str).collect();
     assert_eq!(inputs, ["/abs/gen.rs", "src/lib.rs", "src/with space.rs"]);
+    assert!(info.checksummed.contains("src/with space.rs"));
 }
 
 #[test]
@@ -121,8 +123,11 @@ impl Fixture {
         write(
             &unit.join("pkg/aaaa/out/pkg-aaaa.d"),
             &format!(
-                "{0}/pkg/aaaa/out/pkg-aaaa.d: src/lib.rs src/m.rs\n\nsrc/lib.rs:\nsrc/m.rs:\n",
-                unit.display()
+                "{}/pkg/aaaa/out/pkg-aaaa.d: src/lib.rs src/m.rs\n\nsrc/lib.rs:\nsrc/m.rs:\n\
+                 # checksum:blake3={1:064x} file_len:7 src/lib.rs\n\
+                 # checksum:blake3={1:064x} file_len:14 src/m.rs\n",
+                unit.display(),
+                0
             ),
         )?;
         write(
@@ -286,10 +291,15 @@ fn stale_build_script_observation_is_ineligible() -> Result {
     let fixture = Fixture::new()?;
     let path = fixture
         .cargo_home
-        .join("registry/src/index/dep-1.0.0/build.rs");
+        .join("registry/src/index/dep-1.0.0/asset.txt");
+    write(&path, "old")?;
+    write(
+        &fixture.target.join("kani/debug/build/dep/dddd/run/stdout"),
+        "cargo:rerun-if-changed=asset.txt\n",
+    )?;
     let before = std::fs::metadata(&path)?.modified()?;
     std::thread::sleep(Duration::from_millis(5));
-    write(&path, "fn main() { println!(\"changed\"); }")?;
+    write(&path, "new")?;
     std::fs::File::options()
         .write(true)
         .open(&path)?
@@ -297,6 +307,26 @@ fn stale_build_script_observation_is_ineligible() -> Result {
     assert!(matches!(
         fixture.collect(Fixture::later()),
         Err(Refusal::Ineligible(reason)) if reason.contains("newer than the build-script observation")
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_registry_edit_cannot_bind_old_compiler_output_to_fresh_bytes() -> Result {
+    let fixture = Fixture::new()?;
+    let path = fixture
+        .cargo_home
+        .join("registry/src/index/dep-1.0.0/src/lib.rs");
+    let before = std::fs::metadata(&path)?.modified()?;
+    std::thread::sleep(Duration::from_millis(5));
+    write(&path, "pub fn rejected() {}\n")?;
+    std::fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(before)?;
+    assert!(matches!(
+        fixture.collect(Fixture::later()),
+        Err(Refusal::Ineligible(reason)) if reason.contains("newer than its dep-info observation")
     ));
     Ok(())
 }

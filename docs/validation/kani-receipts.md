@@ -1,0 +1,45 @@
+# Kani local closure receipts
+
+Status: candidate under qualification. The unchanged-run gate for
+s2n-quic-core remains open. The project builds third-party proc macros
+whose input reads the pinned Kani runtime does not authenticate.
+
+## Scope and results
+
+The native lane `kani-receipts` uses Ubuntu 24.04 on an EC2
+`c7i.8xlarge` in `us-east-2a`. Sail uses the Kani fork release
+`sail-kani-0.68.0-2`, with stock Kani 0.68.0 as the conformance oracle.
+The receipt gate is at most 1 s for an unchanged rerun and at most 5%
+miss overhead. Verify per-check conformance and the fault cases independently
+of timing.
+
+- **2026-11-29, interrupted predecessor:** five arrayvec hits at 0.06 s and
+  five s2n-quic-core hits at 0.20–0.21 s. Strict comparison failed in both
+  runs because a replay omitted the recorded cleanup count. The candidate
+  also reused results from unobserved proc macros. The obsolete job stopped
+  during s2n-quic-core miss timing. Its partial logs and measurements are in
+  `2026-11-29-kani-receipts-predecessor.tar.gz`, SHA-256
+  `4320fcc43ac6b98c547854e2f3e477346876dc1762f790a7014655876cb0ad21`.
+- **2026-11-29, `e89ebe6b`:** arrayvec passed on the next candidate.
+  All five hits took 0.05–0.06 s, miss overhead was +3.62% (5.44 s with
+  receipts, 5.25 s without), and the revert hit in 0.06 s. Strict JSON
+  comparison agreed after accounting for the receipt provenance fields.
+  The s2n-quic-core fallback ran all 40 harnesses successfully in 248.73 s and
+  refused a receipt with `SAIL6361` on `bolero-generator-derive`. Subsequent
+  source changes required a new qualification run. Partial evidence is in
+  `2026-11-29-kani-receipts-e89ebe6b.tar.gz`, SHA-256
+  `02d8657da05b781c0f954ccc7cf8ff7797d830285832ee28d93d44a2a7af5357`.
+- **2026-11-29, `15f7ee72`:** arrayvec's five unchanged runs hit in 0.06 s
+  each. Miss overhead was +3.63% (5.42 s with receipts, 5.23 s without).
+  Reverting hit in 0.06 s, and the strict stored-versus-hit JSON comparison
+  passed. A single-harness control in a clean copy changed a previously
+  successful assertion without changing file size or mtime. It returned a
+  fresh counterexample, then replayed the original bounded success after
+  the revert. On a kept target with older batch dep-info, the first control
+  declined recording because the same source was newer than that dep-info.
+  That conservative refusal limits reuse across selections. The fast,
+  fault, and final s2n-quic-core runs are in progress.
+
+Current support for declared build-script inputs and compiler prerequisites
+is defined in [ADR 0189](../decisions/0189-kani-closure-receipts.md). Until
+Kani can authenticate proc-macro reads, these s2n-quic-core runs execute live.

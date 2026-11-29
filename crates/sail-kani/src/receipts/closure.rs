@@ -141,15 +141,30 @@ pub(super) fn suffixed(name: &str, extension: &str) -> bool {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct DepInfo {
     pub(super) inputs: BTreeSet<String>,
+    pub(super) checksummed: BTreeSet<String>,
 }
 
 /// Parse rustc's Makefile-style dep-info: `output: input…` rules, then one
 /// `input:` rule per input, and `# env-dep:` comments. Spaces in paths are
-/// escaped as `\ `. The driver's environment is fixed and keyed, so
-/// environment dependencies need no probe.
+/// escaped as `\ `. Keep the pinned compiler's source checksum observations.
 pub(super) fn parse_dep_info(text: &str) -> DepInfo {
     let mut info = DepInfo::default();
     for line in text.lines() {
+        if let Some(checksum) = line.strip_prefix("# checksum:blake3=") {
+            let mut fields = checksum.splitn(3, ' ');
+            if let (Some(hash), Some(size), Some(path)) =
+                (fields.next(), fields.next(), fields.next())
+                && hash.len() == 64
+                && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && size
+                    .strip_prefix("file_len:")
+                    .is_some_and(|len| len.parse::<u64>().is_ok())
+            {
+                let path = path.replace("\\ ", " ");
+                info.checksummed.insert(path);
+            }
+            continue;
+        }
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -387,6 +402,9 @@ impl Paths {
         let mut project_read = false;
         for dep_info in walk(sources.target, "out", |name| suffixed(name, "d"))? {
             let info = parse_dep_info(&read_text(&dep_info)?);
+            let observed = std::fs::metadata(&dep_info)
+                .and_then(|metadata| metadata.modified())
+                .map_err(|e| Refusal::Ineligible(format!("{}: {e}", dep_info.display())))?;
             // `build/<package>/<unit>/out/<file>.d`
             let package = dep_info
                 .ancestors()
@@ -398,7 +416,18 @@ impl Paths {
                 .is_some_and(|name| name.to_string_lossy().starts_with("build_script_"));
             for input in &info.inputs {
                 let path = absolute(input, sources.workspace_root);
+                // Cargo treats some registry sources as immutable and may skip
+                // their checksum. Do not bind a newer file to old compiler output.
+                if !path.starts_with(sources.target) {
+                    compiler_input_fresh(&path, observed)?;
+                }
                 if path.starts_with(sources.project) {
+                    if !info.checksummed.contains(input) {
+                        return Err(Refusal::Ineligible(format!(
+                            "compiler dep-info lacks a freshness checksum for {}",
+                            path.display()
+                        )));
+                    }
                     project_read = true;
                 }
                 if script && let Some(package) = &package {
@@ -601,6 +630,18 @@ impl Paths {
         order(&mut entries, sources.workspace_root);
         Ok(entries)
     }
+}
+
+fn compiler_input_fresh(path: &Path, observed: SystemTime) -> Result<(), Refusal> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|e| Refusal::Ineligible(format!("{}: {e}", path.display())))?;
+    if !metadata.is_file() || modified_or_changed_after(&metadata, observed) {
+        return Err(Refusal::Ineligible(format!(
+            "the compiler input {} is unsupported or newer than its dep-info observation",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Add every file and directory below `root` (a declared directory input).
