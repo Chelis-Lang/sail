@@ -14,6 +14,7 @@ mod fragility_join;
 mod health;
 mod help;
 mod jobs;
+mod kani_cache;
 mod kani_cli;
 mod kani_setup;
 mod managed_cli;

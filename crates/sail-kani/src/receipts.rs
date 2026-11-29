@@ -21,6 +21,7 @@
 
 mod closure;
 pub(crate) mod routes;
+mod signed;
 mod store;
 
 use std::io::Read as _;
@@ -52,7 +53,7 @@ impl std::error::Error for Error {}
 pub enum Status {
     /// Receipts were not requested.
     Off,
-    /// Results replayed from a local receipt: nothing in the input closure
+    /// Results replayed from a receipt: nothing in the input closure
     /// changed since the run that established it.
     Hit {
         /// The request key.
@@ -63,6 +64,9 @@ pub enum Status {
         original_capture: String,
         /// How many closure paths were checked.
         closure_paths: usize,
+        /// Trusted Ed25519 key ID for a signed CI hit.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signer: Option<String>,
     },
     /// The run ran and its results were stored as a receipt.
     Stored {
@@ -72,6 +76,9 @@ pub enum Status {
         receipt: String,
         /// How many closure paths it binds.
         closure_paths: usize,
+        /// Why the configured signed CI receipt was refused before running.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        replay_refused: Option<String>,
     },
     /// The run ran and nothing was stored, for this reason.
     NotStored {
@@ -100,6 +107,32 @@ impl Status {
     #[must_use]
     pub fn hit(&self) -> bool {
         matches!(self, Self::Hit { .. })
+    }
+
+    /// The Ed25519 key ID of a signed CI hit, when present.
+    #[must_use]
+    pub fn signer(&self) -> Option<&str> {
+        match self {
+            Self::Hit { signer, .. } => signer.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn capture_refusal(&self, reason: String) -> String {
+        if self.signer().is_some() {
+            format!("SAIL6371: Kani CI capture was refused: {reason}")
+        } else {
+            reason
+        }
+    }
+
+    pub(crate) fn provenance(&self) -> Option<sail_api::bounded::Provenance> {
+        if self.signer().is_some() {
+            Some(sail_api::bounded::Provenance::ReceiptShared)
+        } else {
+            self.hit()
+                .then_some(sail_api::bounded::Provenance::ReceiptLocal)
+        }
     }
 }
 
@@ -368,6 +401,9 @@ impl Hit {
                     "receipt": self.receipt.closure_sha256,
                     "capture": self.receipt.capture,
                 });
+                if let Some(signer) = self.status.signer() {
+                    value["replayed_from"]["signer"] = Value::String(signer.to_owned());
+                }
                 serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?
             } else {
                 bytes.clone()
@@ -480,22 +516,47 @@ impl Prepared<'_> {
                 continue;
             }
             let blobs = Store::blobs(&directory, &receipt).map_err(LookupError::Capture)?;
-            routes::validate_bundle(&blobs, &self.stage, &self.tool_path)
-                .map_err(LookupError::Capture)?;
-            self.refresh_target().map_err(LookupError::Target)?;
-            let status = Status::Hit {
+            return self.hit(receipt, blobs, None).map(Some);
+        }
+        let Some(ci) = &self.store.ci else {
+            return Ok(None);
+        };
+        let candidate = ci.candidate(&self.key).map_err(LookupError::Capture)?;
+        if !closure::current(&candidate.receipt.closure, &mut memo) {
+            return Err(LookupError::Capture(
+                "SAIL6372: Kani CI source closure differs".into(),
+            ));
+        }
+        self.hit(candidate.receipt, candidate.blobs, Some(candidate.signer))
+            .map(Some)
+    }
+
+    fn hit(
+        &self,
+        receipt: Receipt,
+        blobs: Vec<(String, Vec<u8>)>,
+        signer: Option<String>,
+    ) -> Result<Hit, LookupError> {
+        routes::validate_bundle(&blobs, &self.stage, &self.tool_path).map_err(|error| {
+            let reason = if signer.is_some() {
+                format!("SAIL6371: Kani CI solver route: {error}")
+            } else {
+                error
+            };
+            LookupError::Capture(reason)
+        })?;
+        self.refresh_target().map_err(LookupError::Target)?;
+        Ok(Hit {
+            status: Status::Hit {
                 key: self.key.clone(),
                 receipt: receipt.closure_sha256.clone(),
                 original_capture: receipt.capture.clone(),
                 closure_paths: receipt.closure.len(),
-            };
-            return Ok(Some(Hit {
-                status,
-                receipt,
-                blobs,
-            }));
-        }
-        Ok(None)
+                signer,
+            },
+            receipt,
+            blobs,
+        })
     }
 
     /// Bind the finished run's results to its closure. Call only when every
@@ -574,6 +635,7 @@ impl Prepared<'_> {
                 key: self.key.clone(),
                 receipt,
                 closure_paths,
+                replay_refused: None,
             },
             Err(reason) => Status::not_stored("SAIL6364", reason),
         }
@@ -600,6 +662,17 @@ pub(crate) fn refused_replay(status: Status, reason: String) -> Status {
         } => Status::NotStored {
             code,
             reason: why,
+            replay_refused: Some(reason),
+        },
+        Status::Stored {
+            key,
+            receipt,
+            closure_paths,
+            replay_refused: None,
+        } if reason.starts_with("SAIL637") => Status::Stored {
+            key,
+            receipt,
+            closure_paths,
             replay_refused: Some(reason),
         },
         other => other,

@@ -80,7 +80,7 @@ pub(super) fn valid_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
-fn hex(text: &str) -> bool {
+pub(super) fn hex(text: &str) -> bool {
     text.len() == 64
         && text
             .bytes()
@@ -147,6 +147,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[derive(Debug)]
 pub struct Store {
     root: PathBuf,
+    pub(super) ci: Option<super::signed::Configuration>,
 }
 
 impl Store {
@@ -161,7 +162,44 @@ impl Store {
         private(&base).map_err(fail)?;
         let root = base.join(NAMESPACE);
         private(&root).map_err(fail)?;
-        Ok(Self { root })
+        Ok(Self { root, ci: None })
+    }
+
+    /// Enable the explicitly configured signed CI reader. An unconfigured
+    /// caller keeps the ordinary local lookup path.
+    #[must_use]
+    pub fn with_ci_environment(mut self) -> Self {
+        self.ci = super::signed::Configuration::environment();
+        self
+    }
+
+    /// Sign one exact local receipt into a new CI bundle. CI hits are never
+    /// installed in this namespace and cannot be republished by this method.
+    ///
+    /// # Errors
+    /// The named local receipt is absent, damaged, or cannot be signed.
+    pub fn sign_ci(
+        &self,
+        request: &str,
+        closure: &str,
+        scope: &str,
+        secret: &Path,
+        destination: &Path,
+    ) -> Result<String, String> {
+        let parent = self
+            .directory(request)
+            .filter(|_| hex(closure))
+            .ok_or("invalid request or closure digest")?;
+        owned(&parent, true)?;
+        let directory = parent.join(closure);
+        let receipt = Self::read_document(
+            &directory,
+            request,
+            closure,
+            super::signed::MAX_HEADER as u64,
+        )
+        .ok_or("no admissible matching local Kani receipt")?;
+        super::signed::pack(receipt, &directory, scope, secret, destination)
     }
 
     fn directory(&self, key: &str) -> Option<PathBuf> {
@@ -192,23 +230,28 @@ impl Store {
             .take(KEPT * 8)
             .filter_map(|entry| {
                 let path = entry.path();
-                owned(&path, true).ok()?;
-                let bytes = read_bounded(&path.join(DOCUMENT), MAX_DOCUMENT_BYTES).ok()?;
-                let receipt: Receipt = serde_json::from_slice(&bytes).ok()?;
                 let name = entry.file_name();
-                (receipt.kind == KIND
-                    && receipt.version == VERSION
-                    && receipt.namespace == NAMESPACE
-                    && receipt.key == key
-                    && name.to_str() == Some(receipt.closure_sha256.as_str())
-                    && closure_sha256(&receipt.closure).ok()? == receipt.closure_sha256
-                    && receipt.files.len() <= MAX_BLOBS
-                    && receipt.files.iter().all(|blob| valid_name(&blob.name)))
-                .then_some((path, receipt))
+                let receipt = Self::read_document(&path, key, name.to_str()?, MAX_DOCUMENT_BYTES)?;
+                Some((path, receipt))
             })
             .collect();
         found.sort_by_key(|(_, receipt)| std::cmp::Reverse(receipt.created_unix_ms));
         found
+    }
+
+    fn read_document(path: &Path, key: &str, name: &str, bound: u64) -> Option<Receipt> {
+        owned(path, true).ok()?;
+        let bytes = read_bounded(&path.join(DOCUMENT), bound).ok()?;
+        let receipt: Receipt = serde_json::from_slice(&bytes).ok()?;
+        (receipt.kind == KIND
+            && receipt.version == VERSION
+            && receipt.namespace == NAMESPACE
+            && receipt.key == key
+            && name == receipt.closure_sha256
+            && closure_sha256(&receipt.closure).ok()? == receipt.closure_sha256
+            && receipt.files.len() <= MAX_BLOBS
+            && receipt.files.iter().all(|blob| valid_name(&blob.name)))
+        .then_some(receipt)
     }
 
     /// The stored capture files of one receipt, each checked against its
@@ -222,7 +265,8 @@ impl Store {
             .iter()
             .enumerate()
             .map(|(index, blob)| {
-                let bytes = read_bounded(&directory.join(format!("blob-{index}")), MAX_BLOB_BYTES)?;
+                let bound = blob.bytes.min(MAX_BLOB_BYTES);
+                let bytes = read_bounded(&directory.join(format!("blob-{index}")), bound)?;
                 if bytes.len() as u64 != blob.bytes || sha256(&bytes) != blob.sha256 {
                     return Err(format!("stored capture {} is damaged", blob.name));
                 }

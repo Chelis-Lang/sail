@@ -13,7 +13,7 @@ use super::{LookupError, Prepared, Status, file_sha256};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn directory() -> Result<PathBuf> {
+pub(super) fn directory() -> Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
         "sail-kani-receipts-{}-{}",
@@ -690,7 +690,7 @@ fn receipts_require_the_pinned_effective_cbmc_route() -> Result {
     Ok(())
 }
 
-fn receipt(
+pub(super) fn receipt(
     key: &str,
     closure: Vec<Entry>,
     created: u64,

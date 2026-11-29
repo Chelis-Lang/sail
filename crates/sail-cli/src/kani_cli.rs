@@ -334,8 +334,6 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
         .cargo_home
         .canonicalize()
         .map_err(|error| format!("Cargo home: {error}"))?;
-    // Project and prepared dependencies are ordinary local inputs, not an
-    // authenticated source closure. No receipt/currentness/cache path is called.
     let root = crate::kani_setup::root()?;
     let cancel = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&cancel);
@@ -441,7 +439,7 @@ fn receipts(
         return (None, None);
     }
     match sail_kani::receipts::Store::open(root) {
-        Ok(store) => (Some(store), None),
+        Ok(store) => (Some(store.with_ci_environment()), None),
         Err(error) => (
             None,
             Some(sail_kani::receipts::Status::NotStored {
@@ -664,11 +662,13 @@ fn single(
 
 /// The last line of a text report: what the results may be used for.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn authority(receipt: &sail_kani::receipts::Status) -> &'static str {
-    if receipt.hit() {
-        "Replayed from a local kani-v1 receipt: nothing in the input closure changed since the run that produced these results."
+fn authority(receipt: &sail_kani::receipts::Status) -> std::borrow::Cow<'static, str> {
+    if let Some(signer) = receipt.signer() {
+        format!("Replayed from a signed CI receipt for the exact request and source closure (signer {signer}).").into()
+    } else if receipt.hit() {
+        "Replayed from a local kani-v1 receipt: nothing in the input closure changed since the run that produced these results.".into()
     } else {
-        "No reusable proof or source-currentness authority."
+        "No reusable proof or source-currentness authority.".into()
     }
 }
 
