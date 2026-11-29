@@ -73,6 +73,7 @@ impl Observation {
             Outcome::Counterexample => KaniOutcome::Counterexample,
             Outcome::BoundInsufficient => KaniOutcome::BoundInsufficient,
             Outcome::ExpectedPanicMissing => KaniOutcome::ExpectedPanicMissing,
+            Outcome::Unsupported => KaniOutcome::Unsupported,
         });
         let object_bits = self.backend_configuration["object_bits"]
             .as_u64()

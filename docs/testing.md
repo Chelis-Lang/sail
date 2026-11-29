@@ -270,7 +270,15 @@ matrix header records additional project flags in `extra_verus_args_by_project`.
 CI builds the release binaries once, then runs nine independent jobs. Each
 job retains the existing ten-minute hard limit. The required `End to end`
 aggregate accepts only nine successful results: failure, cancellation and a
-skipped job all fail the aggregate.
+skipped job all fail the aggregate. The one exception is a pull request that
+changes only `docs/`, `book/` or top-level Markdown (`ci/change-scope.sh`,
+ADR 0195): then all nine phases must have been skipped.
+
+Hosted CI runs on ready pull requests only; a draft runs nothing and its
+`CI completion` fails until it is marked ready. Pushes to `main` run only the
+cache-saving jobs, and only when dependency, toolchain, corpus or image inputs
+change. `ci/test-completion.sh` (part of the workspace gate) checks the scope
+selection and both aggregates.
 
 | `ci/local.sh e2e PHASE` | Scope | Image |
 |---|---|---|
@@ -354,8 +362,9 @@ options. Parity and the named variance set are in
 [ADR 0181](decisions/0181-kani-parity-and-outcomes.md), the harness, fault arm
 and tiers in [ADR 0183](decisions/0183-kani-conformance-harness.md), and the
 results in the [validation record](validation/kani-conformance.md). Stock
-against the fork, the stage path, Cargo's build-directory hash, check order and
-the vtable-size description are mapped, and Sail's warm kept target may omit
+against the fork, the stage path, Cargo's build-directory hash, check order
+(with `Check N:` numbers and failed-check order), CBMC's solver rounds and the
+vtable-size description are mapped, and Sail's warm kept target may omit
 build output; see [ADR 0184](decisions/0184-kani-run-modes.md) and the
 [run-modes record](validation/kani-run-modes.md). Sail's integrity
 supervisor's three driver-environment entries are mapped too
@@ -366,7 +375,39 @@ waits for the others within its `--timeout-ms`; for the standard tier pass
 [supervision record](validation/kani-supervision.md#integrated-main-2026-11-28)
 did. A run that waits longer is no claim (`SAIL6312`) and counts against the
 harness.
-`sail-bench kani ARM --project NAME` runs the Kani benchmark arms.
+Run the batch benchmarks on a native Linux validation host after
+installing both the Sail Kani runtime and the pinned stock runtime
+described above.
+
+```sh
+sail-bench kani cold --project arrayvec-pilot --jobs 8 --rounds 3 --out cold.json
+sail-bench kani warm --project arrayvec-pilot --jobs 8 --rounds 3 --out warm.json
+sail-bench kani history-replay --project s2n-quic-core --jobs 8 --commits 60 --out history.json
+```
+
+`cold` clears both target and replay state before every measured pair.
+`warm` seeds both arms once and repeats the same request. `edit` appends a
+different comment to `src/lib.rs` in a private checkout before each pair.
+`history-replay` keeps each arm's target across an unmeasured seed and the
+requested first-parent commits. It prepares each commit's dependencies
+before timing and retains the actual lockfile with the sample. When a
+commit has no tracked or corpus lock, the pinned Cargo generates one
+before either arm runs. To reuse recorded inputs, set `--history-locks
+DIR` with a `DIR/<commit>/Cargo.lock` for each untracked revision. Use
+`--stock-runtime PATH` to select an existing copy of the pinned stock runtime.
+The `ci-rerun` stock arm measures a fresh checkout and target. Its Sail
+row awaits the signed CI tier.
+
+Both arms pass the project's recorded CI flags. Kani applies harness-specific
+unwind attributes and its ordinary batch defaults.
+
+Run order alternates after the seed. Each pair compares the batch exit,
+per-harness outcomes and the complete native check inventory under the
+named [stock/fork allowances](decisions/0187-kani-deterministic-output-fork.md).
+The report keeps refused and different samples, and marks a row failed if
+a sample or its seed fails. The private `evidence_directory` in the JSON
+report contains timings, unedited outputs and the parity verdicts. See
+[the native benchmark validation record](validation/kani-bench-batch.md).
 
 ## Mutation suite
 

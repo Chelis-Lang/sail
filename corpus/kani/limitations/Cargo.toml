@@ -1,0 +1,12 @@
+# Fixture for Kani tool limitations: reached unsupported constructs and
+# functions without a definition (ADR 0184); its own workspace.
+[package]
+name = "kani-limitations"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(kani)'] }

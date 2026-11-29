@@ -110,6 +110,12 @@ In PR mode:
 - Six checks are required (see Gates). Admins are not exempt.
 - Protection is applied by `cargo xtask protect-main`, which is idempotent.
 
+**Hosted CI runs once per merge-ready head** (ADR 0195). Iterate locally and
+open PRs as drafts: a draft runs no hosted jobs, and its `CI completion` fails
+until it is marked ready for review. Mark the PR ready once the local gate
+passes; avoid pushing again to a ready PR unless review or a red check needs
+it. Never use `workflow_dispatch` to exercise CI.
+
 **Keep `main` green.**
 - Run the full local gate (see Gates) before you push.
 - Never merge on red.
@@ -227,7 +233,13 @@ release-style checks belong in the local tiers below, never in CI.
 **Required on every PR** (branch protection): `No AI authorship markers`,
 `Workspace gate`, `Solver tests`, `End to end`, `Conformance`, `CI completion`.
 The completion guard runs even when another job fails and requires every
-gate, including image creation, to have succeeded. Branches must be current
+gate, including image creation, to have succeeded. A PR that changes only
+`docs/`, `book/` or top-level Markdown runs the authorship check, image,
+workspace gate and book; its solver, conformance and end-to-end phase jobs
+must be skipped and every other gate must succeed (ADR 0195). A push to `main`
+runs only when the rust-cache, corpus-cache or image inputs change, and then
+only the jobs that save caches: branch protection is strict, so the merged
+tree is the tested PR tree. Branches must be current
 with `main` before merging. The `End to end` check aggregates nine parallel
 phases and succeeds only when all complete successfully:
 - `legacy`: `sail new`, then `sail verify` vs `cargo verus verify` cold and
@@ -254,7 +266,7 @@ skips the phases, and a skipped phase fails the aggregate. `ci/local.sh e2e`
 builds, then runs every phase (all managed cases on one project) plus `extra` (`-- --output-json --time` and a
 `-p`/`--features` workspace, four cold builds, local-only);
 `ci/local.sh e2e PHASE` runs one phase (or `extra`) for diagnosis. No phase
-may be skipped to authorize a merge.
+may be skipped to authorize a merge of a change outside the documentation.
 Evidence directories and conformance reports are uploaded only when a job
 fails (managed phases also request upload on cancellation). A hard job timeout
 can prevent the upload step from running. See [testing](docs/testing.md) for

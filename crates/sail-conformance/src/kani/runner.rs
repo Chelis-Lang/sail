@@ -295,6 +295,7 @@ pub fn sail_claim(exit: Option<i32>, stdout: &str, stderr: &str, driver_stderr: 
         Some("counterexample") => Claim::Counterexample,
         Some("bound_insufficient") => Claim::BoundInsufficient,
         Some("expected_panic_missing") => Claim::ExpectedPanicMissing,
+        Some("unsupported") => Claim::NoClaim(NoClaim::Unsupported),
         _ => Claim::NoClaim(NoClaim::Refused),
     }
 }

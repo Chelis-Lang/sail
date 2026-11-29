@@ -86,6 +86,12 @@ fn kani_outcomes_map_and_round_trip() -> Result<(), String> {
             Some(Strength::Bounded),
             Sufficiency::NotEstablished,
         ),
+        (
+            KaniOutcome::Unsupported,
+            Outcome::Unsupported,
+            None,
+            Sufficiency::NotEstablished,
+        ),
     ];
     for (native, outcome, strength, sufficiency) in table {
         let claim = kani_claim(native);

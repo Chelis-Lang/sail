@@ -29,6 +29,13 @@ solver tests, every end-to-end phase and Verus fast PR conformance (33
 Same in each arm). The native archive is
 `2026-11-29-kani-w7-6833a68f-native.tar.gz`, SHA-256
 `4d7fdbb5bae9632b9703b48860c00f301d6e09ada20cc2b94664134c66ebbf17`.
+
+The branch after the benchmark merge passed the four pre-push phases
+again on native Linux `c7i.8xlarge` in `us-east-2c` at `fb129c42`.
+It passed 1,648 workspace tests, all 55 pinned-solver tests, every
+end-to-end phase and all 33 comparisons in each Verus fast PR arm.
+The archive SHA-256 is
+`f2efb7af0b2c03dd1266df93d6139274ba9a946d33d0266e223770adbbdc693e`.
 The revised admission code requires a fresh macOS host gate before push.
 
 ## Scope and results

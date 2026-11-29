@@ -20,6 +20,8 @@
 //! a batch executor replaces only that adapter. The fault arm (`fault`)
 //! installs a stand-in `cbmc` and requires that no fault ever yields a
 //! Sail success or a cached result.
+#[cfg(target_os = "linux")]
+pub mod batch;
 pub mod compare;
 pub mod corpus;
 pub mod record;

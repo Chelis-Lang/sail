@@ -14,11 +14,25 @@ sail engine status --backend kani
 Setup downloads the pinned Kani 0.68.0 bundle from Sail's fork,
 `Chelis-Lang/kani` release `sail-kani-0.68.0-2`, and six original Rust
 component archives. The fork writes the same checks as stock Kani 0.68.0 with
-byte-identical CBMC input across rebuilds; the one text difference is the
-description of Kani's internal "Correct CBMC vtable size" sanity check
-([ADR 0187](decisions/0187-kani-deterministic-output-fork.md)). Stock Kani is
-the conformance oracle. It checks their identities and all payload files without
-executing downloaded installers. A conflicting or corrupt installation refuses;
+byte-identical CBMC input across rebuilds. Every verdict and each check's
+status match, as do locations and descriptions apart from the two noted below.
+Its output differs from `cargo kani`
+in five ways ([ADR 0184](decisions/0184-kani-run-modes.md),
+[ADR 0187](decisions/0187-kani-deterministic-output-fork.md)):
+
+- checks come in another order, because the fork sorts the symbol table, so
+  the same check has a different `Check N:` number and export `id`, and the
+  summary lists failed checks in another order;
+- CBMC's solver-round lines (from `Running propositional reduction` to the
+  round's result and timings) differ in number and sizes;
+- the description of Kani's internal "Correct CBMC vtable size" sanity check;
+- the path of the tool stage, which appears in library check locations;
+- Cargo's build-directory hash for the harness crate.
+
+Stock Kani is the conformance oracle, and these are the only differences it
+admits ([divergences](divergences.md#kani-fork-output-differences)). Setup
+checks the payloads' identities and all their files without executing
+downloaded installers. A conflicting or corrupt installation refuses;
 setup never overwrites it. Allow approximately 2.1 GB for the original payloads,
 plus the private tool stage, one kept build target per project and each
 check's capture output.
@@ -130,9 +144,10 @@ crashes. The single-harness document carries it at the top level. Read `outcome`
 | Outcome | Meaning |
 |---|---|
 | `bounded_success` | Kani reports the harness successful within its bounds; for a `should_panic` harness, it panicked as expected |
-| `counterexample` | An original non-unwinding property fails within those bounds, alone or with other failures (an assertion and an unwinding check together is a counterexample), or a `should_panic` harness failed in a way other than a panic |
+| `counterexample` | An original non-unwinding property fails within those bounds, alone or with other failures (an assertion and an unwinding check together is a counterexample, as is an assertion beside a reached unsupported construct), or a `should_panic` harness failed in a way other than a panic or a Kani limitation |
 | `bound_insufficient` | Only unwinding checks fail; no property proof or refutation follows |
 | `expected_panic_missing` | A `should_panic` harness never panicked; Kani reports it failed |
+| `unsupported` | No claim. Kani reports the harness failed only because it reached something it cannot model: an unsupported construct (for example `Instant::now`, which calls the foreign function `clock_gettime`), a function without a definition or a failed Kani self-check, with every other failure an unwinding check or an expected panic. The exit status is 1, as with `cargo kani` |
 | `null` with a `refusal` | No admitted result: Kani reported a timeout, out of memory or tool error, or its records contradict each other. Never a success |
 
 `solver` names the SAT solver CBMC ran, its version where Kani reports one,

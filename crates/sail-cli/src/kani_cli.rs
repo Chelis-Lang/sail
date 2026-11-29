@@ -292,6 +292,7 @@ fn outcome_name(outcome: sail_kani::Outcome) -> &'static str {
         sail_kani::Outcome::Counterexample => "counterexample",
         sail_kani::Outcome::BoundInsufficient => "bound_insufficient",
         sail_kani::Outcome::ExpectedPanicMissing => "expected_panic_missing",
+        sail_kani::Outcome::Unsupported => "unsupported",
     }
 }
 
@@ -528,6 +529,7 @@ fn report(
         ("counterexample", 0),
         ("bound_insufficient", 0),
         ("expected_panic_missing", 0),
+        ("unsupported", 0),
         ("refused", 0),
     ]);
     let mut harnesses = Vec::new();
@@ -599,12 +601,13 @@ fn report(
         .map_err(|error| error.to_string())?;
         writeln!(
             out,
-            "{} harnesses: {} bounded_success, {} counterexample, {} bound_insufficient, {} expected_panic_missing, {} without an admitted result\nOriginal captures: {}\n{}",
+            "{} harnesses: {} bounded_success, {} counterexample, {} bound_insufficient, {} expected_panic_missing, {} unsupported, {} without an admitted result\nOriginal captures: {}\n{}",
             batch.harnesses.len(),
             counts["bounded_success"],
             counts["counterexample"],
             counts["bound_insufficient"],
             counts["expected_panic_missing"],
+            counts["unsupported"],
             counts["refused"],
             batch.directory.display(),
             authority(&batch.receipt)

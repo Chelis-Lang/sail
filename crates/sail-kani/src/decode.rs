@@ -135,6 +135,24 @@ fn failed_kind(failed: &[Value]) -> FailedKind {
     }
 }
 
+/// A failed check that records a limit of Kani itself, not a refuted
+/// property: a reached unsupported construct (class `unsupported_construct`,
+/// or Kani's own marker text, which its driver matches), a reached function
+/// with no definition (Kani rewrites CBMC's check to this text, class
+/// `assertion`), or a failed self-check of Kani's code generation (class
+/// `sanity_check`). Kani 0.68.0 treats the first two as fundamental failures
+/// that leave every other check undetermined. A user message that happens to
+/// read the same only loses the claim, never gains one.
+fn tool_limitation(check: &Value) -> bool {
+    let description = check["description"].as_str().unwrap_or_default();
+    matches!(
+        check["category"].as_str(),
+        Some("unsupported_construct" | "sanity_check")
+    ) || description.contains("is not currently supported by Kani")
+        || (description.starts_with("Function `")
+            && description.ends_with("` with missing definition is unreachable"))
+}
+
 /// The verdict forms Kani 0.68.0 prints, with a `should_panic` reason or not.
 fn known_verdict(verdict: &str) -> Option<bool> {
     let (head, reason) = match verdict.split_once(" (") {
@@ -393,7 +411,11 @@ fn admit(document: &Value, harness: &str) -> Result<Observation, Error> {
     Ok(Observation {
         harness: harness.into(),
         outcome,
-        evidence_tier: (outcome != Outcome::BoundInsufficient).then_some(EvidenceTier::Bounded),
+        evidence_tier: matches!(
+            outcome,
+            Outcome::BoundedSuccess | Outcome::Counterexample | Outcome::ExpectedPanicMissing
+        )
+        .then_some(EvidenceTier::Bounded),
         check_counts: counts,
         failed_checks: failed,
         cover_checks: covers,
@@ -606,6 +628,18 @@ fn outcome(
         )),
         _ if failed.iter().all(|check| check["category"] == "unwind") => {
             Ok(Outcome::BoundInsufficient)
+        }
+        // Kani reached something it cannot model and refuted nothing else:
+        // every other failure is an unwinding check or, for a `should_panic`
+        // harness, an expected panic. No claim (Kani still reports failure).
+        _ if failed.iter().any(tool_limitation)
+            && failed.iter().all(|check| {
+                tool_limitation(check)
+                    || check["category"] == "unwind"
+                    || (should_panic && check["category"] == "assertion")
+            }) =>
+        {
+            Ok(Outcome::Unsupported)
         }
         // A non-unwinding check failed: a counterexample, whatever else
         // failed with it or is undetermined because of it.

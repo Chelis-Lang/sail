@@ -7,6 +7,8 @@ semantic versioning once the API is published.
 
 - Update the shared-cache signature dependencies to address [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html). Existing signed entries remain compatible.
 
+- Experimental Kani checks report a harness that fails only because Kani reached something it cannot model (an unsupported construct such as `Instant::now`, a function without a definition, or a failed Kani self-check) as the no-claim outcome `unsupported` instead of `counterexample`. The exit status is unchanged ([ADR 0184](docs/decisions/0184-kani-run-modes.md)).
+
 - The macOS performance-host helper accepts an alternate SSH config through `SAIL_PERF_SSH_CONFIG`, including paths with spaces.
 
 - The experimental Kani runtime is now the pinned bundle of Sail's Kani fork (`Chelis-Lang/kani` release `sail-kani-0.68.0-2`), whose CBMC input is byte-identical across rebuilds, including contract harnesses that use `old()`; stock Kani 0.68.0 is the conformance oracle ([ADR 0187](docs/decisions/0187-kani-deterministic-output-fork.md)). Parallel experimental Kani batches start the harnesses longest first by their previous times. Run `sail engine install --backend kani` again to install it.

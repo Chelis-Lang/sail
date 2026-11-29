@@ -59,6 +59,20 @@ refuses as before (`SAIL6301`). Outcomes:
 - `bound_insufficient` when only unwinding checks fail.
 - `expected_panic_missing`, new, when a `should_panic` harness never panics
   (shared tier: a counterexample with no witness).
+- `unsupported` (added 2026-11-30), a no-claim outcome, when the failures
+  show only Kani's own limits: at least one failed check is a reached
+  unsupported construct (class `unsupported_construct`, or Kani's marker text
+  `is not currently supported by Kani`), a reached function without a
+  definition (Kani's rewritten text ``Function `f` with missing definition is
+  unreachable``, class `assertion`) or a failed self-check of Kani's code
+  generation (class `sanity_check`), and every other failure is an unwinding
+  check or, for a `should_panic` harness, a panic. Kani 0.68.0's driver treats
+  the first two as fundamental failures that make every other check
+  undetermined; none refutes a user property. Kani still reports the harness
+  failed, so the exit status and the driver's output are unchanged. A
+  limitation beside another failed property stays a counterexample: the
+  property fails on a path that never reached the limitation. The shared
+  record is untiered `unsupported`, never served from a receipt.
 
 Mixed failure categories are decoded exactly, never refused and never turned
 into success.

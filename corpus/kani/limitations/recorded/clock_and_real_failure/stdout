@@ -1,0 +1,412 @@
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+  |
+  = note: requested on the command line with `--force-warn unstable-features`
+
+warning: Found the following unsupported constructs:
+             - caller_location (1)
+             - foreign function (5)
+         
+         Verification will fail if one or more of these constructs is reachable.
+         See https://model-checking.github.io/kani/rust-feature-support.html for more details.
+
+warning: Kani currently does not support concurrency. The following constructs will be treated as sequential operations:
+             - atomic_load (3)
+             - atomic_store (3)
+         
+
+Checking harness harnesses::clock_and_real_failure...
+CBMC 6.11.0 (cbmc-6.11.0)
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit x86_64 linux
+Reading GOTO program from file /fixture/target/kani/x86_64-unknown-linux-gnu/debug/build/kani-limitations/89ea33ec9303efe2/out/kani_limitations-89ea33ec9303efe2__RNvNtCsclowzvL37ES_16kani_limitations9harnesses22clock_and_real_failure.out
+Generating GOTO Program
+Adding CPROVER library (x86_64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Running with 16 object bits, 48 offset bits (user-specified)
+Starting Bounded Model Checking
+aborting path on assume(false) at file /home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libc-0.2.189/src/unix/linux_like/mod.rs line 1905 column 5 function std::sys::pal::unix::time::Timespec::now thread 0
+Runtime Symex: 0.0388711s
+size of program expression: 3779 steps
+slicing removed 2019 assignments
+Generated 11 VCC(s), 3 remaining after simplification
+Runtime Postprocess Equation: 0.000810487s
+Passing problem to propositional reduction
+converting SSA
+Runtime Convert SSA: 0.00271344s
+Running propositional reduction
+Post-processing
+Runtime Post-process: 1.088e-05s
+Solving with CaDiCaL 3.0.0
+148 variables, 162 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 5.1617e-05s
+Runtime decision procedure: 0.00282892s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+149 variables, 163 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 1.4468e-05s
+Runtime decision procedure: 3.3223e-05s
+
+RESULTS:
+Check 1: std::panic::Location::<'_>::caller.unsupported_construct.1
+	 - Status: UNDETERMINED
+	 - Description: "caller_location is not currently supported by Kani. Please post your example at https://github.com/model-checking/kani/issues/374"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/panic/location.rs:181:9 in function std::panic::Location::<'_>::caller
+
+Check 2: std::num::NonZero::<usize>::new_unchecked.unreachable.1
+	 - Status: UNDETERMINED
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/num/nonzero.rs:406:15 in function std::num::NonZero::<usize>::new_unchecked
+
+Check 3: std::num::NonZero::<usize>::new_unchecked.unreachable.2
+	 - Status: UNDETERMINED
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/num/nonzero.rs:416:21 in function std::num::NonZero::<usize>::new_unchecked
+
+Check 4: std::result::Result::<i32, std::io::Error>::unwrap.unreachable.1
+	 - Status: UNDETERMINED
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:1230:15 in function std::result::Result::<i32, std::io::Error>::unwrap
+
+Check 5: std::result::unwrap_failed.assertion.1
+	 - Status: UNDETERMINED
+	 - Description: "This is a placeholder message; Kani doesn't support message formatted at runtime"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:1871:5 in function std::result::unwrap_failed
+
+Check 6: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.unreachable.1
+	 - Status: UNDETERMINED
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3997:15 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 7: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.assertion.1
+	 - Status: UNDETERMINED
+	 - Description: "This is a placeholder message; Kani doesn't support message formatted at runtime"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:4002:23 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 8: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.assertion.2
+	 - Status: UNDETERMINED
+	 - Description: "This is a placeholder message; Kani doesn't support message formatted at runtime"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:4001:24 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 9: std::fmt::Arguments::<'_>::from_str.assertion.1
+	 - Status: UNDETERMINED
+	 - Description: "attempt to shift left with overflow"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/fmt/mod.rs:820:38 in function std::fmt::Arguments::<'_>::from_str
+
+Check 10: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.unreachable.1
+	 - Status: UNDETERMINED
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3981:15 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 11: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.assertion.1
+	 - Status: UNDETERMINED
+	 - Description: "This is a placeholder message; Kani doesn't support message formatted at runtime"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3986:23 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 12: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.assertion.2
+	 - Status: UNDETERMINED
+	 - Description: "This is a placeholder message; Kani doesn't support message formatted at runtime"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3985:24 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 13: std::result::Result::<std::sys::pal::unix::time::Timespec, std::io::Error>::unwrap.unreachable.1
+	 - Status: UNDETERMINED
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:1230:15 in function std::result::Result::<std::sys::pal::unix::time::Timespec, std::io::Error>::unwrap
+
+Check 14: harnesses::clock_and_real_failure.assertion.1
+	 - Status: FAILURE
+	 - Description: ""x is seven""
+	 - Location: src/lib.rs:38:13 in function harnesses::clock_and_real_failure
+
+Check 15: core::io::error::repr::Repr::new_os.assertion.1
+	 - Status: UNDETERMINED
+	 - Description: "attempt to shift left with overflow"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/io/error/repr_bitpacked.rs:170:23 in function core::io::error::repr::Repr::new_os
+
+Check 16: std::sys::pal::unix::time::Timespec::now.unsupported_construct.1
+	 - Status: FAILURE
+	 - Description: "call to foreign "C" function `clock_gettime` is not currently supported by Kani. Please post your example at https://github.com/model-checking/kani/issues/2423"
+	 - Location: ../../../home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libc-0.2.189/src/unix/linux_like/mod.rs:1905:5 in function std::sys::pal::unix::time::Timespec::now
+
+Check 17: core::panicking::panic_nounwind_fmt::runtime.unsupported_construct.1
+	 - Status: UNDETERMINED
+	 - Description: "call to foreign "Rust" function `_RNvCskSgPeDzUGbv_7___rustc17rust_begin_unwind` is not currently supported by Kani. Please post your example at https://github.com/model-checking/kani/issues/new/choose"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/panicking.rs:110:17 in function core::panicking::panic_nounwind_fmt::runtime
+
+Check 18: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.1
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:4000:23 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 19: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.2
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:4000:23 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 20: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.3
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:4000:23 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 21: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.4
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:4000:23 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 22: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.5
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:4000:23 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 23: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.6
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:4000:23 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 24: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.7
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3999:24 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 25: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.8
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3999:24 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 26: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.9
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3999:24 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 27: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.10
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3999:24 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 28: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.11
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3999:24 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 29: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.12
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3999:24 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 30: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.13
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3998:24 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 31: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.14
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3998:24 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 32: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.15
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3998:24 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 33: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.16
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3998:24 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 34: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.17
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3998:24 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 35: std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>.pointer_dereference.18
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3998:24 in function std::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+
+Check 36: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.1
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3984:23 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 37: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.2
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3984:23 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 38: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.3
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3984:23 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 39: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.4
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3984:23 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 40: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.5
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3984:23 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 41: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.6
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3984:23 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 42: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.7
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3983:24 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 43: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.8
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3983:24 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 44: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.9
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3983:24 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 45: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.10
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3983:24 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 46: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.11
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3983:24 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 47: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.12
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3983:24 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 48: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.13
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3982:24 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 49: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.14
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3982:24 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 50: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.15
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3982:24 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 51: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.16
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3982:24 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 52: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.17
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3982:24 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 53: std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>.pointer_dereference.18
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/sync/atomic.rs:3982:24 in function std::sync::atomic::atomic_store::<*mut core::io::error::OsFunctions, false>
+
+Check 54: std::result::Result::<std::sys::pal::unix::time::Timespec, std::io::Error>::unwrap.pointer_dereference.1
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:1230:15 in function std::result::Result::<std::sys::pal::unix::time::Timespec, std::io::Error>::unwrap
+
+Check 55: std::sys::pal::unix::time::Timespec::new.pointer_dereference.1
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/pal/unix/time.rs:70:13 in function std::sys::pal::unix::time::Timespec::new
+
+Check 56: std::num::NonZero::<usize>::new_unchecked.pointer_dereference.1
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/num/nonzero.rs:406:15 in function std::num::NonZero::<usize>::new_unchecked
+
+Check 57: std::sys::io::error::unix::errno.pointer_dereference.1
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/io/error/unix.rs:56:14 in function std::sys::io::error::unix::errno
+
+Check 58: std::sys::io::error::unix::errno.pointer_dereference.2
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/io/error/unix.rs:56:14 in function std::sys::io::error::unix::errno
+
+Check 59: std::sys::io::error::unix::errno.pointer_dereference.3
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/io/error/unix.rs:56:14 in function std::sys::io::error::unix::errno
+
+Check 60: std::sys::io::error::unix::errno.pointer_dereference.4
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/io/error/unix.rs:56:14 in function std::sys::io::error::unix::errno
+
+Check 61: std::sys::io::error::unix::errno.pointer_dereference.5
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/io/error/unix.rs:56:14 in function std::sys::io::error::unix::errno
+
+Check 62: std::sys::io::error::unix::errno.pointer_dereference.6
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/io/error/unix.rs:56:14 in function std::sys::io::error::unix::errno
+
+Check 63: <i32 as std::sys::pal::unix::IsMinusOne>::is_minus_one.pointer_dereference.1
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/pal/unix/mod.rs:230:13 in function <i32 as std::sys::pal::unix::IsMinusOne>::is_minus_one
+
+Check 64: <i32 as std::sys::pal::unix::IsMinusOne>::is_minus_one.pointer_dereference.2
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/pal/unix/mod.rs:230:13 in function <i32 as std::sys::pal::unix::IsMinusOne>::is_minus_one
+
+Check 65: <i32 as std::sys::pal::unix::IsMinusOne>::is_minus_one.pointer_dereference.3
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/pal/unix/mod.rs:230:13 in function <i32 as std::sys::pal::unix::IsMinusOne>::is_minus_one
+
+Check 66: <i32 as std::sys::pal::unix::IsMinusOne>::is_minus_one.pointer_dereference.4
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/pal/unix/mod.rs:230:13 in function <i32 as std::sys::pal::unix::IsMinusOne>::is_minus_one
+
+Check 67: <i32 as std::sys::pal::unix::IsMinusOne>::is_minus_one.pointer_dereference.5
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/pal/unix/mod.rs:230:13 in function <i32 as std::sys::pal::unix::IsMinusOne>::is_minus_one
+
+Check 68: <i32 as std::sys::pal::unix::IsMinusOne>::is_minus_one.pointer_dereference.6
+	 - Status: UNDETERMINED
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/pal/unix/mod.rs:230:13 in function <i32 as std::sys::pal::unix::IsMinusOne>::is_minus_one
+
+
+SUMMARY:
+ ** 2 of 68 failed (66 undetermined)
+Failed Checks: "x is seven"
+ File: "src/lib.rs", line 38, in harnesses::clock_and_real_failure
+Failed Checks: call to foreign "C" function `clock_gettime` is not currently supported by Kani. Please post your example at https://github.com/model-checking/kani/issues/2423
+ File: "/home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libc-0.2.189/src/unix/linux_like/mod.rs", line 1905, in std::sys::pal::unix::time::Timespec::now
+
+VERIFICATION:- FAILED
+** WARNING: A Rust construct that is not currently supported by Kani was found to be reachable. Check the results for more details.
+Verification Time: 0.29500893s
+
+Manual Harness Summary:
+Verification failed for - harnesses::clock_and_real_failure
+Complete - 0 successfully verified harnesses, 1 failures, 1 total.
