@@ -167,7 +167,7 @@ fn staged(record: &KaniRunRecord) -> KaniRunRecord {
 }
 
 /// `to` written relative to the directory `from` (`../../x/y`), both absolute.
-fn relative_path(from: &Path, to: &Path) -> Option<String> {
+pub(super) fn relative_path(from: &Path, to: &Path) -> Option<String> {
     let (from, to): (Vec<_>, Vec<_>) = (from.components().collect(), to.components().collect());
     let common = from.iter().zip(&to).take_while(|(x, y)| x == y).count();
     if common == 0 || common == to.len() {
@@ -211,7 +211,7 @@ fn build_hashes(record: &KaniRunRecord) -> BTreeSet<String> {
 /// The comparison key of a check across stages: every field but the
 /// position-assigned `id`, with the vtable-size description cut at its
 /// admitted difference.
-fn check_key(check: &Value) -> String {
+pub(super) fn check_key(check: &Value) -> String {
     let mut check = check.clone();
     if let Some(map) = check.as_object_mut() {
         map.remove("id");
