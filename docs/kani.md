@@ -182,7 +182,9 @@ safe. Sail runs live when a custom build script or a compiler-loaded native
 plug-in such as a proc macro lacks authenticated input observations.
 Sail follows the Cargo unit graph from the observed harnesses. It omits the
 source paths of well-formed inactive units. Unknown or incomplete unit
-metadata can make the run ineligible for a receipt.
+metadata can make the run ineligible for a receipt. If Sail cannot repair
+contradicted Cargo freshness while checking a receipt-enabled request, it
+returns `SAIL6304` before replay or live verification.
 `--no-receipts` or `SAIL_KANI_RECEIPTS=off` runs the Kani driver every time.
 The CBMC result store still applies unless `--no-store` is also selected.
 Changing the CBMC store settings starts a separate receipt key.

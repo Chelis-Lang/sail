@@ -1,7 +1,7 @@
 //! Closure collection, probing and the receipt store (ADR 0189).
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -117,6 +117,7 @@ impl Fixture {
         let root = directory()?;
         let project = root.join("ws/pkg");
         let target = root.join("target");
+        std::fs::DirBuilder::new().mode(0o700).create(&target)?;
         let cargo_home = root.join("home");
         write(&project.join("Cargo.toml"), "[package]\nname = \"pkg\"\n")?;
         write(&project.join("Cargo.lock"), "version = 4\n")?;
@@ -338,6 +339,39 @@ fn a_restored_mtime_invalidates_only_its_owned_fingerprint() -> Result {
 }
 
 #[test]
+fn private_target_can_have_group_writable_cargo_descendants() -> Result {
+    let fixture = Fixture::new()?;
+    let kani = fixture.target.join("kani");
+    let unit = kani.join("x86_64-unknown-linux-gnu/debug/build/pkg/aaaaaaaaaaaaaaaa");
+    let fingerprint = unit.join("fingerprint");
+    // Reproduce umask 0002 without changing the process-wide test umask.
+    for directory in fingerprint
+        .ancestors()
+        .take_while(|path| *path != fixture.target)
+    {
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o775))?;
+    }
+    for entry in std::fs::read_dir(&fingerprint)? {
+        std::fs::set_permissions(entry?.path(), std::fs::Permissions::from_mode(0o664))?;
+    }
+    assert!(fixture.collect(Fixture::later()).is_ok());
+    let source = fixture.project.join("src/lib.rs");
+    let before = std::fs::metadata(&source)?.modified()?;
+    std::thread::sleep(Duration::from_millis(5));
+    write(&source, "mod n;\n")?;
+    std::fs::File::options()
+        .write(true)
+        .open(&source)?
+        .set_modified(before)?;
+    closure::invalidate_stale(&fixture.target, &fixture.project)?;
+    assert!(!fingerprint.exists());
+
+    std::fs::set_permissions(&fixture.target, std::fs::Permissions::from_mode(0o770))?;
+    assert!(closure::invalidate_stale(&fixture.target, &fixture.project).is_err());
+    Ok(())
+}
+
+#[test]
 fn redirected_kani_directory_is_refused_without_touching_the_outside_fingerprint() -> Result {
     let fixture = Fixture::new()?;
     let kani = fixture.target.join("kani");
@@ -440,6 +474,8 @@ fn a_receipt_hit_after_revert_leaves_cargo_dirty_for_the_next_live_run() -> Resu
 
     // A matching receipt cannot bypass an unrepairable target.
     std::fs::create_dir(&fingerprint)?;
+    let live = crate::execution::refresh_for_live(Some(&prepared));
+    assert!(matches!(live, Err(error) if error.to_string().contains("error[SAIL6304]")));
     assert!(matches!(prepared.lookup(), Err(LookupError::Target(_))));
     Ok(())
 }

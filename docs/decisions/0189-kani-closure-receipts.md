@@ -31,9 +31,10 @@ that the original request and its entire admitted input closure are current.
   could still make Cargo consider it fresh, invalidate that owned Cargo unit's
   fingerprint before running the ordinary driver or accepting a receipt hit.
   Walk owned target directories and remove only regular fingerprint files
-  through directory handles that refuse symlinks. This leaves the target
-  ready for the next live run after a revert. Refuse
-  the hit if the target cannot be repaired. Accept compiler
+  through directory handles that refuse symlinks. Cargo descendants can be
+  group-writable inside the private kept target. This leaves the target
+  ready for the next live run after a revert. If freshness repair fails,
+  issue a no-claim error before replay or live verification. Accept compiler
   environment observations only for fixed request variables or Cargo
   package identity established by the closure. Custom build
   scripts and native compiler plug-ins are ineligible without authenticated

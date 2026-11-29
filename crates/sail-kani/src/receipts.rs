@@ -422,9 +422,8 @@ pub(crate) struct Run<'a> {
 
 impl Prepared<'_> {
     /// Repair contradicted Cargo freshness before invoking the real driver.
-    pub(crate) fn refresh_target(&self) -> Result<(), Status> {
+    pub(crate) fn refresh_target(&self) -> Result<(), String> {
         closure::invalidate_stale(&self.target, &self.workspace_root)
-            .map_err(|reason| Status::not_stored("SAIL6361", reason))
     }
 
     /// The newest receipt of this request whose closure is current, with its
@@ -436,8 +435,7 @@ impl Prepared<'_> {
                 continue;
             }
             let blobs = Store::blobs(&directory, &receipt).map_err(LookupError::Capture)?;
-            closure::invalidate_stale(&self.target, &self.workspace_root)
-                .map_err(LookupError::Target)?;
+            self.refresh_target().map_err(LookupError::Target)?;
             let status = Status::Hit {
                 key: self.key.clone(),
                 receipt: receipt.closure_sha256.clone(),

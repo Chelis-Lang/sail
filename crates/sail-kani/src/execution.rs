@@ -952,11 +952,7 @@ fn lookup<'s>(
             }
         }
         Err(LookupError::Capture(reason)) => reason,
-        Err(LookupError::Target(reason)) => {
-            return Err(refuse(format!(
-                "cannot repair the kept Cargo target before replay: {reason}"
-            )));
-        }
+        Err(LookupError::Target(reason)) => return Err(target_repair_error(&reason)),
     };
     set_aside(&directory)?;
     let directory = new_directory(destination)?;
@@ -983,17 +979,17 @@ fn canonical_inputs(request: &Request<'_>) -> Result<(PathBuf, PathBuf), Error> 
     Ok((project, cargo_home))
 }
 
-fn refresh_for_live(
-    prepared: Option<Prepared<'_>>,
-    receipt: Status,
-) -> (Option<Prepared<'_>>, Status) {
-    match prepared {
-        Some(prepared) => match prepared.refresh_target() {
-            Ok(()) => (Some(prepared), receipt),
-            Err(status) => (None, status),
-        },
-        None => (None, receipt),
+fn target_repair_error(reason: &str) -> Error {
+    refuse(format!("cannot repair the kept Cargo target: {reason}"))
+}
+
+pub(crate) fn refresh_for_live(prepared: Option<&Prepared<'_>>) -> Result<(), Error> {
+    if let Some(prepared) = prepared {
+        prepared
+            .refresh_target()
+            .map_err(|reason| target_repair_error(&reason))?;
     }
+    Ok(())
 }
 
 #[allow(
@@ -1047,7 +1043,7 @@ fn attempt<'s>(
         },
         _ => (directory, receipt),
     };
-    let (prepared, receipt) = refresh_for_live(prepared, receipt);
+    refresh_for_live(prepared.as_ref())?;
     let supervised = supervise(target, request, &directory)?;
     let invocation = invocation(
         stage,

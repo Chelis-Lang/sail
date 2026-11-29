@@ -233,14 +233,20 @@ fn target_directory_error(path: &Path, reason: impl std::fmt::Display) -> Refusa
 }
 
 fn owned_directory(metadata: &std::fs::Metadata) -> bool {
-    metadata.is_dir()
-        && metadata.uid() == rustix::process::geteuid().as_raw()
-        && metadata.mode() & 0o022 == 0
+    metadata.is_dir() && metadata.uid() == rustix::process::geteuid().as_raw()
 }
 
 /// Every file of `kind` below `root/kani` whose parent is named `parent`.
 fn walk(root: &Path, parent: &str, name: impl Fn(&str) -> bool) -> Result<Vec<PathBuf>, Refusal> {
     let mut found = Vec::new();
+    let root_metadata =
+        std::fs::symlink_metadata(root).map_err(|error| target_directory_error(root, error))?;
+    if !owned_directory(&root_metadata) || root_metadata.mode() & 0o077 != 0 {
+        return Err(target_directory_error(
+            root,
+            "expected a private owned directory",
+        ));
+    }
     let kani = root.join("kani");
     match std::fs::symlink_metadata(&kani) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(found),
@@ -255,7 +261,7 @@ fn walk(root: &Path, parent: &str, name: impl Fn(&str) -> bool) -> Result<Vec<Pa
         if !owned_directory(&metadata) {
             return Err(target_directory_error(
                 &directory,
-                "expected an owned directory without group or other write permission",
+                "expected an owned directory",
             ));
         }
         let entries = std::fs::read_dir(&directory)
@@ -381,7 +387,7 @@ fn open_owned_directory(
         Mode::empty(),
     )?;
     let stat = fs::fstat(&directory)?;
-    if stat.st_uid != rustix::process::geteuid().as_raw() || stat.st_mode & 0o022 != 0 {
+    if stat.st_uid != rustix::process::geteuid().as_raw() {
         return Err(rustix::io::Errno::PERM);
     }
     Ok(directory)
@@ -397,6 +403,11 @@ fn remove_fingerprint(target: &Path, path: &Path) -> rustix::io::Result<()> {
         return Err(rustix::io::Errno::INVAL);
     }
     let mut unit = open_owned_directory(fs::CWD, target)?;
+    // The enclosing target is private even when Cargo creates descendants
+    // with group write access under the process's ordinary umask.
+    if fs::fstat(&unit)?.st_mode & 0o077 != 0 {
+        return Err(rustix::io::Errno::PERM);
+    }
     for component in parent.components() {
         let Component::Normal(name) = component else {
             return Err(rustix::io::Errno::INVAL);
@@ -414,7 +425,6 @@ fn remove_fingerprint(target: &Path, path: &Path) -> rustix::io::Result<()> {
         let stat = fs::statat(&fingerprint, name, AtFlags::SYMLINK_NOFOLLOW)?;
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
             || stat.st_uid != rustix::process::geteuid().as_raw()
-            || stat.st_mode & 0o022 != 0
             || files.len() == MAX_WALK
         {
             return Err(rustix::io::Errno::PERM);
