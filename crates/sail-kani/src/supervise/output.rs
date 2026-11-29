@@ -151,7 +151,12 @@ pub(super) struct Parsed(Result<Summary, String>);
 
 /// Parse a whole `cbmc --json-ui` stream: one JSON array and nothing after it.
 pub(super) fn parse(reader: impl std::io::Read) -> Parsed {
-    let mut deserializer = serde_json::Deserializer::from_reader(reader);
+    parse_json(serde_json::Deserializer::from_reader(reader))
+}
+
+fn parse_json<'de, R: serde_json::de::Read<'de>>(
+    mut deserializer: serde_json::Deserializer<R>,
+) -> Parsed {
     Parsed(
         Summary::deserialize(&mut deserializer)
             .and_then(|summary| {
@@ -163,6 +168,7 @@ pub(super) fn parse(reader: impl std::io::Read) -> Parsed {
 }
 
 const SUMMARY_LIMIT: usize = 64 * 1024;
+const SMALL_CAPTURE_LIMIT: usize = 8 * 1024 * 1024;
 
 /// Analyse captured CBMC output in a separate instance of the supervisor.
 pub(super) fn isolated(input: impl Into<Stdio>, deadline: Instant) -> Result<Output, String> {
@@ -240,7 +246,30 @@ pub(super) fn worker() -> ExitCode {
         ended: true,
         ..Output::default()
     };
-    output.apply(parse(std::io::stdin().lock()));
+    let stdin = std::io::stdin();
+    let input = stdin.lock();
+    let small = rustix::fs::fstat(&stdin).is_ok_and(|stat| {
+        rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile
+            && u64::try_from(stat.st_size).is_ok_and(|size| size <= SMALL_CAPTURE_LIMIT as u64)
+    });
+    let parsed = if small {
+        // A capture is complete before the worker opens it. Cap even a file
+        // that grows after fstat. Borrowing the bytes is faster than serde's
+        // reader path and the whole allocation lives in the worker.
+        let mut bytes = Vec::new();
+        if input
+            .take((SMALL_CAPTURE_LIMIT + 1) as u64)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() > SMALL_CAPTURE_LIMIT
+        {
+            return ExitCode::FAILURE;
+        }
+        parse_json(serde_json::Deserializer::from_slice(&bytes))
+    } else {
+        parse(input)
+    };
+    output.apply(parsed);
     if let Ok(bytes) = serde_json::to_vec(&output)
         && bytes.len() <= SUMMARY_LIMIT
         && std::io::stdout().lock().write_all(&bytes).is_ok()
