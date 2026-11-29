@@ -39,10 +39,26 @@ host_of() {
   . "$f"
 }
 
-ssh_opts() {
-  echo -i "$state_dir/$1.pem" -o StrictHostKeyChecking=accept-new \
-    -o UserKnownHostsFile="$state_dir/$1.known_hosts" -o ServerAliveInterval=30 \
-    -o ConnectTimeout=10
+ssh_args=()
+set_ssh_args() {
+  ssh_args=()
+  if [ -n "${SAIL_PERF_SSH_CONFIG:-}" ]; then
+    ssh_args+=(-F "$SAIL_PERF_SSH_CONFIG")
+  fi
+  ssh_args+=(-i "$state_dir/$1.pem" -o StrictHostKeyChecking=accept-new
+    -o "UserKnownHostsFile=$state_dir/$1.known_hosts" -o ServerAliveInterval=30
+    -o ConnectTimeout=10)
+}
+
+# The sync helper and rsync -e both split these single-quoted arguments.
+ssh_command() {
+  local arg command=ssh
+  set_ssh_args "$1"
+  for arg in "${ssh_args[@]}"; do
+    case "$arg" in *"'"*) echo "ssh option contains a single quote: $arg" >&2; exit 2 ;; esac
+    command+=" '$arg'"
+  done
+  printf '%s\n' "$command"
 }
 
 tags() { echo "{Key=Project,Value=sail},{Key=Lane,Value=$1}"; }
@@ -126,12 +142,11 @@ cmd_up() {
   echo "addr=$addr" >>"$state_dir/$lane.env"
   echo "waiting for $lane ($id on $host, $addr); macOS takes 10-20 minutes..." >&2
   local i
+  set_ssh_args "$lane"
   for i in $(seq 1 180); do
-    # shellcheck disable=SC2046
-    if ssh $(ssh_opts "$lane") "ec2-user@$addr" true 2>/dev/null </dev/null; then
+    if ssh "${ssh_args[@]}" "ec2-user@$addr" true 2>/dev/null </dev/null; then
       # Grow APFS into the 200 GB volume (a no-op once done).
-      # shellcheck disable=SC2046
-      ssh $(ssh_opts "$lane") "ec2-user@$addr" \
+      ssh "${ssh_args[@]}" "ec2-user@$addr" \
         'PDISK=$(diskutil list physical external | head -n1 | cut -d" " -f1); APFSCONT=$(diskutil list physical external | grep Apple_APFS | tr -s " " | cut -d" " -f8); yes | sudo diskutil repairDisk $PDISK >/dev/null 2>&1; sudo diskutil apfs resizeContainer $APFSCONT 0 >/dev/null 2>&1; df -h / | tail -1' </dev/null || true
       echo "$lane ready: $id $addr on $host (release scheduled for $release_at)"; return 0
     fi
@@ -142,25 +157,27 @@ cmd_up() {
 
 cmd_sync() {
   require_lane "${1:-}"; host_of "$1"
+  local transport
+  transport=$(ssh_command "$1")
   # Preserve the Mac transport/user while sharing the frozen source and
   # standalone Git metadata transfer with the Linux host helper.
   python3 "$(dirname "${BASH_SOURCE[0]}")/sync-native-checkout.py" \
     --source "$PWD" --destination "ec2-user@$addr" \
-    --ssh-command "ssh $(ssh_opts "$1")"
+    --ssh-command "$transport"
 }
 
 cmd_run() {
   require_lane "${1:-}"; local lane="$1"; shift; host_of "$lane"
   local remote
   remote="cd ~/sail && $(printf '%q ' "$@")"
-  # shellcheck disable=SC2046
-  ssh $(ssh_opts "$lane") "ec2-user@$addr" "bash -lc $(printf '%q' "$remote")" </dev/null
+  set_ssh_args "$lane"
+  ssh "${ssh_args[@]}" "ec2-user@$addr" "bash -lc $(printf '%q' "$remote")" </dev/null
 }
 
 cmd_ssh() {
   require_lane "${1:-}"; local lane="$1"; shift; host_of "$lane"
-  # shellcheck disable=SC2046
-  exec ssh $(ssh_opts "$lane") "ec2-user@$addr" "$@"
+  set_ssh_args "$lane"
+  exec ssh "${ssh_args[@]}" "ec2-user@$addr" "$@"
 }
 
 cmd_down() {
