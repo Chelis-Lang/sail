@@ -5,11 +5,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::os::unix::process::CommandExt as _;
 #[cfg(test)]
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
 use serde::de::{Deserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -164,25 +165,73 @@ pub(super) fn parse(reader: impl std::io::Read) -> Parsed {
 const SUMMARY_LIMIT: usize = 64 * 1024;
 
 /// Analyse captured CBMC output in a separate instance of the supervisor.
-pub(super) fn isolated(input: impl Into<Stdio>) -> Result<Output, String> {
+pub(super) fn isolated(input: impl Into<Stdio>, deadline: Instant) -> Result<Output, String> {
     let program = std::env::current_exe()
         .map_err(|error| format!("cannot locate the output parser: {error}"))?;
-    let response = Command::new(program)
+    let mut worker = Command::new(program)
         .arg0(super::BINARY)
         .arg("parse-cbmc-output")
         .stdin(input)
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
+        .spawn()
         .map_err(|error| format!("cannot start the output parser: {error}"))?;
-    if !response.status.success() || response.stdout.len() > SUMMARY_LIMIT {
-        return Err(format!("the output parser failed ({})", response.status));
+    let read_summary = worker.stdout.take().and_then(|stdout| {
+        std::thread::Builder::new()
+            .name("parse-summary".into())
+            .spawn(move || {
+                let mut bytes = Vec::new();
+                stdout
+                    .take((SUMMARY_LIMIT + 1) as u64)
+                    .read_to_end(&mut bytes)
+                    .map(|_| bytes)
+            })
+            .ok()
+    });
+    let Some(read_summary) = read_summary else {
+        stop(&mut worker);
+        return Err("cannot read the output parser summary".into());
+    };
+    loop {
+        match worker.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(status)) => return Err(format!("the output parser failed ({status})")),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(None) => {
+                stop(&mut worker);
+                return Err("the output parser reached its deadline".into());
+            }
+            Err(error) => {
+                stop(&mut worker);
+                return Err(format!("cannot wait for the output parser: {error}"));
+            }
+        }
     }
-    serde_json::from_slice(&response.stdout)
+    let bytes = read_summary
+        .join()
+        .map_err(|_| "the output parser reader failed".to_owned())?
+        .map_err(|error| format!("unreadable output parser summary: {error}"))?;
+    if bytes.len() > SUMMARY_LIMIT {
+        return Err("the output parser summary exceeds its bound".into());
+    }
+    serde_json::from_slice(&bytes)
         .map_err(|error| format!("unreadable output parser summary: {error}"))
+}
+
+fn stop(worker: &mut std::process::Child) {
+    if worker.kill().is_ok() {
+        let _ = worker.wait();
+    }
 }
 
 /// Process stdin and report a bounded observation on stdout.
 pub(super) fn worker() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if std::fs::write("/proc/self/oom_score_adj", "1000").is_err() {
+        return ExitCode::FAILURE;
+    }
     let mut output = Output {
         forwarded: true,
         ended: true,

@@ -72,10 +72,12 @@ the remembered probe. When the availability probe fails (no
 user manager, no `systemd-run`, a container without delegation) Sail says so
 (`SAIL6342`) and supervises everything except memory.
 
-Sail forwards CBMC output before analysing a private copy in a separate
-process. Parser failure preserves the forwarded bytes and tool exit, and
-incomplete parser evidence prevents a claim. On Linux the observer waits
-on a pidfd when available, with wakeups
+Sail forwards CBMC output and reaps the tool and its descendants before
+analysing a private copy in a separate process. The parser has a deadline
+and, on Linux, raises its OOM score before parsing to protect the driver.
+Parser failure preserves the forwarded bytes and tool exit, and incomplete
+parser evidence prevents a claim. On Linux the observer waits on a pidfd
+when available, with wakeups
 for the deadline and memory sampling. The portable polling path covers
 other hosts and Linux systems without pidfds.
 

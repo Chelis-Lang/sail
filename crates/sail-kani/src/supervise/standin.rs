@@ -318,7 +318,7 @@ impl<'a> Session<'a> {
         let monitor = std::thread::Builder::new()
             .name("watch".into())
             .spawn(move || observer.watch(child));
-        let output = stdout.map(|stdout| forward(stdout, &self.path.with_extension("stdout")));
+        let forwarded = stdout.map(|stdout| forward(stdout, &self.path.with_extension("stdout")));
         let joined = match monitor {
             Ok(handle) => handle.join().ok(),
             Err(_) => None,
@@ -333,7 +333,8 @@ impl<'a> Session<'a> {
         self.record.deadline_fired = watched.deadline_fired;
         self.record.leftover_processes = watched.leftovers;
         self.record.memory_peak_bytes = watched.peak;
-        self.record.output = output;
+        let evidence_deadline = self.deadline.max(Instant::now() + Duration::from_secs(1));
+        self.record.output = forwarded.map(|forwarded| forwarded.analyse(evidence_deadline));
         self.finish(watched.status)
     }
 
@@ -387,8 +388,13 @@ fn mirror(signal: i32) -> ExitCode {
     ExitCode::from(u8::try_from((128 + signal) & 0xff).unwrap_or(1))
 }
 
+struct Forwarded {
+    output: Output,
+    copy: Option<std::fs::File>,
+}
+
 /// Forward each byte before making a private copy for integrity evidence.
-fn forward(mut stdout: std::process::ChildStdout, path: &Path) -> Output {
+fn forward(mut stdout: std::process::ChildStdout, path: &Path) -> Forwarded {
     let mut output = Output {
         forwarded: true,
         ..Output::default()
@@ -431,25 +437,34 @@ fn forward(mut stdout: std::process::ChildStdout, path: &Path) -> Output {
         }
     }
     output.sha256 = format!("{:x}", digest.finalize());
-    let evidence = if let Some(mut copy) = copy {
-        copy.rewind()
-            .map_err(|error| format!("cannot read the private output copy: {error}"))
-            .and_then(|()| super::output::isolated(copy))
-    } else {
-        Err("the private output copy could not be written".to_owned())
-    };
-    match evidence {
-        Ok(parsed) => Output {
-            bytes: output.bytes,
-            sha256: output.sha256,
-            forwarded: output.forwarded,
-            ended: output.ended,
-            complete: parsed.complete && output.forwarded && output.ended,
-            ..parsed
-        },
-        Err(problem) => {
-            output.problems.push(problem);
-            output
+    Forwarded { output, copy }
+}
+
+impl Forwarded {
+    /// Start the parser only after the observer has reaped the tool and
+    /// cleaned up its descendants.
+    fn analyse(self, deadline: Instant) -> Output {
+        let Self { mut output, copy } = self;
+        let evidence = if let Some(mut copy) = copy {
+            copy.rewind()
+                .map_err(|error| format!("cannot read the private output copy: {error}"))
+                .and_then(|()| super::output::isolated(copy, deadline))
+        } else {
+            Err("the private output copy could not be written".to_owned())
+        };
+        match evidence {
+            Ok(parsed) => Output {
+                bytes: output.bytes,
+                sha256: output.sha256,
+                forwarded: output.forwarded,
+                ended: output.ended,
+                complete: parsed.complete && output.forwarded && output.ended,
+                ..parsed
+            },
+            Err(problem) => {
+                output.problems.push(problem);
+                output
+            }
         }
     }
 }
