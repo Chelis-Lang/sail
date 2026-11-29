@@ -8,11 +8,11 @@
 //! the key is normalized: two calls share an entry only when CBMC would read
 //! the same bytes with the same arguments from the same binaries.
 //!
-//! Each entry is one file, `<root>/v1/<k0k1>/<key>`: a JSON header line,
-//! then the standard output bytes, then the standard error bytes. Writes are
+//! Each entry is one file, `<root>/v2/<k0k1>/<key>`: the header digest and
+//! JSON header each occupy one line, then stdout and stderr. Writes are
 //! atomic (a private temporary file, then a rename), so concurrent runs see a
 //! whole record from one original run. A
-//! read checks the key, both lengths and both digests; any problem is a miss
+//! read checks the key, lengths and all three digests; any problem is a miss
 //! and the entry is removed. A hit updates the entry's modification time, and
 //! the store is kept under its size bound by removing the least recently used
 //! entries. Only the stand-in reads or writes entries, and only for `cbmc`.
@@ -29,12 +29,13 @@ use sha2::{Digest as _, Sha256};
 use super::Memory;
 
 /// Store layout and key version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// Entry header kind.
 const ENTRY_KIND: &str = "sail-kani-cbmc-entry";
 /// The largest entry the store keeps: standard output and error together.
 pub const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_HEADER_BYTES: u64 = 64 * 1024;
+const HEADER_DIGEST_BYTES: usize = 65;
 const USAGE: &str = "usage";
 const LOCK: &str = "lock";
 /// Eviction removes entries until the store is this share of its bound.
@@ -315,6 +316,7 @@ impl Store {
         }
         let mut header = serde_json::to_vec(&entry.header).map_err(|e| e.to_string())?;
         header.push(b'\n');
+        let digest = sha256(&header);
         let shard = self.directory.join(&key[..2]);
         create_private(&shard)?;
         let temporary = self.directory.join("tmp").join(format!(
@@ -322,47 +324,65 @@ impl Store {
             std::process::id(),
             super::unix_ms()
         ));
-        let written = (|| -> std::io::Result<()> {
+        let written = (|| -> Result<(), String> {
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
                 .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
-                .open(&temporary)?;
-            file.write_all(&header)?;
-            file.write_all(&entry.stdout)?;
-            file.write_all(&entry.stderr)?;
-            file.sync_data()?;
-            std::fs::rename(&temporary, self.path(key))
+                .open(&temporary)
+                .map_err(|error| error.to_string())?;
+            file.write_all(digest.as_bytes())
+                .and_then(|()| file.write_all(b"\n"))
+                .and_then(|()| file.write_all(&header))
+                .and_then(|()| file.write_all(&entry.stdout))
+                .and_then(|()| file.write_all(&entry.stderr))
+                .map_err(|error| error.to_string())?;
+            let bytes = HEADER_DIGEST_BYTES as u64 + header.len() as u64 + body;
+            self.publish(&temporary, &self.path(key), bytes)
         })();
         if let Err(error) = written {
             let _ = std::fs::remove_file(&temporary);
             return Err(format!("store entry: {error}"));
         }
-        self.account(header.len() as u64 + body);
         Ok(())
     }
 
-    /// Add `bytes` to the recorded usage and evict when over the bound.
-    fn account(&self, bytes: u64) {
-        let Ok(lock) = File::options()
+    /// Serialize publication and accounting without waiting behind any other
+    /// writer. A busy or damaged cache never delays a completed solver.
+    fn publish(&self, temporary: &Path, path: &Path, bytes: u64) -> Result<(), String> {
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        let lock = File::options()
             .create(true)
             .truncate(false)
             .write(true)
             .mode(0o600)
+            .custom_flags(flags.bits().cast_signed())
             .open(self.directory.join(LOCK))
-        else {
-            return;
-        };
-        if lock.lock().is_err() {
-            return;
+            .map_err(|error| error.to_string())?;
+        if !lock.metadata().is_ok_and(|metadata| metadata.is_file()) {
+            return Err("invalid store accounting lock".into());
         }
-        let usage_path = self.directory.join(USAGE);
-        let recorded = std::fs::read_to_string(&usage_path)
+        lock.try_lock().map_err(|error| error.to_string())?;
+        let previous = std::fs::symlink_metadata(path)
             .ok()
-            .and_then(|text| text.trim().parse::<u64>().ok());
+            .filter(std::fs::Metadata::is_file)
+            .map_or(0, |metadata| metadata.len());
+        std::fs::rename(temporary, path).map_err(|error| error.to_string())?;
+        let usage_path = self.directory.join(USAGE);
+        let recorded = File::options()
+            .read(true)
+            .custom_flags(flags.bits().cast_signed())
+            .open(&usage_path)
+            .ok()
+            .filter(|file| file.metadata().is_ok_and(|metadata| metadata.is_file()))
+            .and_then(|file| {
+                let mut text = String::new();
+                file.take(32).read_to_string(&mut text).ok()?;
+                text.trim().parse::<u64>().ok()
+            });
         let usage = match recorded {
-            Some(usage) => usage.saturating_add(bytes),
+            Some(usage) => usage.saturating_sub(previous).saturating_add(bytes),
             None => self.scan().iter().map(|(_, size, _)| size).sum(),
         };
         let usage = if usage > self.max_bytes {
@@ -371,7 +391,7 @@ impl Store {
             usage
         };
         let _ = super::replace(&usage_path, usage.to_string().as_bytes());
-        let _ = lock.unlock();
+        Ok(())
     }
 
     /// Every entry with its size and modification time.
@@ -444,10 +464,12 @@ fn read_entry(file: &File, key: &str) -> Result<Entry, String> {
         return Err("entry is not a private regular file".into());
     }
     let length = metadata.len();
-    if length > MAX_ENTRY_BYTES + MAX_HEADER_BYTES {
+    if length > MAX_ENTRY_BYTES + MAX_HEADER_BYTES + HEADER_DIGEST_BYTES as u64 {
         return Err("entry exceeds its bound".into());
     }
     let mut reader = BufReader::new(file);
+    let mut digest = [0; HEADER_DIGEST_BYTES];
+    reader.read_exact(&mut digest).map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(usize::try_from(MAX_HEADER_BYTES).map_err(|e| e.to_string())?)
@@ -460,6 +482,10 @@ fn read_entry(file: &File, key: &str) -> Result<Entry, String> {
     else {
         return Err("entry has no header line".into());
     };
+    let digest_end = HEADER_DIGEST_BYTES - 1;
+    if digest[digest_end] != b'\n' || &digest[..digest_end] != sha256(&bytes).as_bytes() {
+        return Err("entry header digest does not match".into());
+    }
     let header: Header = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if header.kind != ENTRY_KIND
         || header.version != VERSION
@@ -473,7 +499,7 @@ fn read_entry(file: &File, key: &str) -> Result<Entry, String> {
         .stdout_bytes
         .checked_add(header.stderr_bytes)
         .ok_or("entry length overflow")?;
-    if body > MAX_ENTRY_BYTES || body + bytes.len() as u64 != length {
+    if body > MAX_ENTRY_BYTES || body + bytes.len() as u64 + HEADER_DIGEST_BYTES as u64 != length {
         return Err("entry length does not match its header".into());
     }
     let mut read_stream = |size: u64| -> Result<Vec<u8>, String> {

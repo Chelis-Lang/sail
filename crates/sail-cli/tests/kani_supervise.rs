@@ -445,7 +445,11 @@ fn a_delegated_leaf_enforces_memory_and_records_the_kill() -> Result<(), Box<dyn
 
 /// Every entry file in a test run's store.
 fn entries(run: &Run) -> usize {
-    let Ok(shards) = std::fs::read_dir(run.root.join("store").join("v1")) else {
+    let Ok(shards) = std::fs::read_dir(
+        run.root
+            .join("store")
+            .join(format!("v{}", supervise::store::VERSION)),
+    ) else {
         return 0;
     };
     shards
@@ -532,10 +536,14 @@ fn a_damaged_entry_is_a_miss_and_the_real_tool_runs() -> Result<(), Box<dyn std:
     let script = format!(r#"{COUNTED}; cat "$COMPLETE"; exit 0"#);
     let run = setup_full("damaged", &script, 60_000, 1 << 30, true)?;
     run.delegated_cbmc(None)?;
-    let shard = std::fs::read_dir(run.root.join("store").join("v1"))?
-        .flatten()
-        .find(|shard| shard.file_name().len() == 2)
-        .ok_or("no shard")?;
+    let shard = std::fs::read_dir(
+        run.root
+            .join("store")
+            .join(format!("v{}", supervise::store::VERSION)),
+    )?
+    .flatten()
+    .find(|shard| shard.file_name().len() == 2)
+    .ok_or("no shard")?;
     let entry = std::fs::read_dir(shard.path())?
         .flatten()
         .next()

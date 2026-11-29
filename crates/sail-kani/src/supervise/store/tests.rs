@@ -131,6 +131,56 @@ fn entries_round_trip_and_damage_is_a_miss() -> Result<(), Box<dyn std::error::E
 }
 
 #[test]
+fn valid_json_resource_header_corruption_is_a_miss() -> Result<(), Box<dyn std::error::Error>> {
+    let root = root("header-damage");
+    let store = Store::open(&settings(&root, 1 << 30))?;
+    let key = "d".repeat(64);
+    store.put(&stored(&key, b"complete stdout"))?;
+    let path = store.path(&key);
+    let mut bytes = std::fs::read(&path)?;
+    let original = b"\"peak_bytes\":67108864";
+    let changed = b"\"peak_bytes\":16710886";
+    let start = bytes
+        .windows(original.len())
+        .position(|window| window == original)
+        .ok_or("missing measured memory header")?;
+    bytes[start..start + original.len()].copy_from_slice(changed);
+    std::fs::write(&path, bytes)?;
+    assert_eq!(store.get(&key), None);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn publication_does_not_wait_on_another_writer() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let root = root("busy");
+    let store = Store::open(&settings(&root, 1 << 30))?;
+    let lock = File::create(store.directory.join(LOCK))?;
+    lock.lock()?;
+    let key = "e".repeat(64);
+    let entry = stored(&key, b"complete stdout");
+    let result = std::thread::scope(|scope| {
+        let (sender, receiver) = mpsc::channel();
+        let store = &store;
+        let entry = &entry;
+        scope.spawn(move || {
+            let _ = sender.send(store.put(entry));
+        });
+        let result = receiver.recv_timeout(Duration::from_secs(2));
+        drop(lock);
+        result
+    })?;
+    assert!(result.is_err(), "the writer ignored the busy store");
+    assert_eq!(store.get(&key), None);
+    store.put(&entry)?;
+    assert_eq!(store.get(&key), Some(entry));
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn the_store_stays_within_its_bound_least_recently_used_first()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = root("bound");

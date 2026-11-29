@@ -23,9 +23,10 @@ Store exact stdout, stderr and exit for completed CBMC invocations with
 consistent JSON, stable GOTO input and clean delegated memory, exit, process
 and deadline observations. Refuse a hit when its original peak exceeds the
 current memory cap or its elapsed time leaves insufficient headroom under the
-current deadline or Kani harness timeout. Recheck its shape and output digests
-before forwarding. A missing, unreadable or ineligible entry falls through to
-supervised execution.
+current deadline or Kani harness timeout. Recheck its shape, header digest and
+output digests before forwarding. A missing, unreadable or ineligible entry falls
+through to supervised execution. Skip publication when another writer holds the
+accounting lock.
 
 A hit reports local store provenance and keeps the authority and scope of the
 original bounded result. This layer provides no project-closure authentication.
