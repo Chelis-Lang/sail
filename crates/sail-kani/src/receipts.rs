@@ -151,7 +151,7 @@ pub(crate) struct Metadata<'a> {
 
 const METADATA_LIMIT: Duration = Duration::from_secs(60);
 const MAX_METADATA_BYTES: u64 = 64 * 1024 * 1024;
-const ELIGIBILITY_REVISION: u32 = 4;
+const ELIGIBILITY_REVISION: u32 = 5;
 
 fn metadata(request: &Metadata<'_>) -> Result<Vec<u8>, String> {
     let output = request.directory.join("cargo-metadata.json");

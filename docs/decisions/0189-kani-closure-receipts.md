@@ -21,8 +21,10 @@ that the original request and its entire admitted input closure are current.
 - Bind compiler dep-info, manifests, lock and configuration files and source
   directory listings. Require paired dep-info and invocation stamps from the
   pinned Cargo layout. Choose the harness package units through the actual
-  GOTO paths and their codegen metadata. Other selections of those same
-  packages cannot establish receipt currentness. When a file changed after
+  GOTO paths and their codegen metadata. Other selections of the same project
+  cannot establish receipt currentness. Dependencies still need positive
+  observations, including dependencies that use the same Cargo package name
+  as the project. When a file changed after
   the invocation but its mtime
   could still make Cargo consider it fresh, invalidate that owned Cargo unit's
   fingerprint before running the ordinary driver. Accept compiler

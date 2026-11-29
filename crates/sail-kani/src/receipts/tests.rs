@@ -309,6 +309,24 @@ fn unrelated_selections_of_the_observed_package_cannot_authorize_or_block_storag
         "pkg-cccc.d: src/obsolete.rs\n",
     )?;
     assert!(fixture.collect(Fixture::later()).is_ok());
+    let dependency = fixture
+        .target
+        .join("kani/x86_64-unknown-linux-gnu/debug/build/pkg/dddddddddddddddd/out/pkg-dddd.d");
+    write(
+        &dependency,
+        &format!(
+            "pkg-dddd.d: {}\n",
+            fixture
+                .cargo_home
+                .join("registry/src/index/dep-1.0.0/src/lib.rs")
+                .display()
+        ),
+    )?;
+    assert!(matches!(
+        fixture.collect(Fixture::later()),
+        Err(Refusal::Ineligible(_))
+    ));
+    std::fs::remove_file(dependency)?;
     std::fs::remove_file(
         fixture
             .target

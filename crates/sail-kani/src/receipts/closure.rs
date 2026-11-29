@@ -457,17 +457,30 @@ impl Paths {
                     dep_info.display()
                 )));
             }
+            let info = parse_dep_info(&read_text(&dep_info)?);
             if !selected.remove(&dep_info)
                 && dep_info
                     .ancestors()
                     .nth(3)
                     .is_some_and(|path| packages.contains(path))
+                && !info.inputs.is_empty()
+                && info.inputs.iter().all(|input| {
+                    let path = absolute(input, sources.workspace_root);
+                    path.strip_prefix(sources.project).is_ok_and(|relative| {
+                        relative.components().all(|component| {
+                            matches!(
+                                component,
+                                std::path::Component::Normal(_) | std::path::Component::CurDir
+                            )
+                        })
+                    })
+                })
             {
                 // Another selection of this package can leave old units in
-                // the target. The observed GOTO proves which unit this run used.
+                // the target. The observed GOTO proves which project unit ran.
+                // A dependency with the same Cargo package name stays in scope.
                 continue;
             }
-            let info = parse_dep_info(&read_text(&dep_info)?);
             if let Some(variable) = info
                 .environment
                 .iter()
