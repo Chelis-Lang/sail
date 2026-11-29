@@ -80,13 +80,6 @@ impl<'a, 'b> Runner<'a, 'b> {
         command
     }
 
-    fn arguments(&self, command: &mut Command) {
-        if let Some(bound) = self.setup.project.default_unwind {
-            command.args(["--unwind", &bound.to_string()]);
-        }
-        command.args(&self.setup.project.ci_args);
-    }
-
     fn prepare_sail(&self) -> Result<(), String> {
         let kani = self.cache.join("kani");
         fs::DirBuilder::new()
@@ -166,7 +159,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             "-j",
             &self.setup.jobs.to_string(),
         ]);
-        self.arguments(&mut command);
+        command.args(&self.setup.project.ci_args);
         command
             .args(["--output-format", "terse", "--manifest-path"])
             .arg(package.join("Cargo.toml"))
@@ -186,7 +179,7 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     fn sail(&self, package: &Path, directory: &Path) -> Result<Capture, String> {
         let mut command = self.sail_command(package, &self.setup.slot.cargo_home, self.setup.jobs);
-        self.arguments(&mut command);
+        command.args(&self.setup.project.ci_args);
         let limit = Duration::from_millis(self.setup.sail.timeout_ms) + Duration::from_secs(30);
         execute(&mut command, directory, limit)
     }

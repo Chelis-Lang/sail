@@ -107,3 +107,7 @@ inventory, then checks Sail's reported outcomes against the stock export.
 Check order, position-assigned IDs, stage paths and the named vtable
 description differences follow ADR 0187. The full per-harness conformance
 suite continues to compare its wider diagnostic and environment contract.
+
+The corpus fallback unwind is scoped to the per-harness conformance runner.
+Kani requires a harness filter when the command passes `--unwind`, so batch
+benchmarks retain the original driver's per-harness unwind selection.

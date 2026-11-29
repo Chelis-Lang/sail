@@ -389,12 +389,16 @@ DIR` with a `DIR/<commit>/Cargo.lock` for each untracked revision. Use
 The `ci-rerun` stock arm measures a fresh checkout and target. Its Sail
 row awaits the signed CI tier.
 
+Both arms pass the project's recorded CI flags. Kani applies harness-specific
+unwind attributes and its ordinary batch defaults.
+
 Run order alternates after the seed. Each pair compares the batch exit,
 per-harness outcomes and the complete native check inventory under the
 named [stock/fork allowances](decisions/0187-kani-deterministic-output-fork.md).
 The report keeps refused and different samples, and marks a row failed if
 a sample or its seed fails. The private `evidence_directory` in the JSON
-report contains timings, unedited outputs and the parity verdicts.
+report contains timings, unedited outputs and the parity verdicts. See
+[the native benchmark validation record](validation/kani-bench-batch.md).
 
 ## Mutation suite
 
