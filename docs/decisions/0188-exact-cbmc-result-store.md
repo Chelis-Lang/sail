@@ -1,6 +1,6 @@
 # 0188: Exact CBMC result store
 
-- **Status:** proposed
+- **Status:** accepted for implementation
 - **Date:** 2026-11-29
 
 ## Context

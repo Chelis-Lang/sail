@@ -1,8 +1,9 @@
 # Kani local closure receipts
 
-Status: candidate under qualification. The unchanged-run gate for
-s2n-quic-core remains open. The project builds third-party proc macros
-whose input reads the pinned Kani runtime does not authenticate.
+Status: the combined candidate passed the unchanged-run and miss-overhead
+gates on arrayvec and the native fast conformance and fault suites.
+s2n-quic-core executes live at the receipt layer because it builds proc
+macros whose input reads the pinned Kani runtime cannot authenticate.
 
 ## Scope and results
 
@@ -90,6 +91,50 @@ of timing.
   zero receipts. Evidence is in `2026-11-29-kani-receipts-bb6b4d60.tar.gz`,
   SHA-256 `322efd3907579b679ce85fd15a1289257441614b1f13ec52daaa14dbf90ca329`.
   The combined CBMC-store and receipt build has separate gates.
+
+
+## Combined receipt and CBMC store candidate
+
+On 2026-11-29, native Linux source `81371546` matched the stock Kani
+0.68.0 oracle in all 468 fast-tier comparisons. Each arm ran three rounds
+with two stock runs per harness. The default arm and the arm with both
+reuse layers disabled passed all seven fault controls each.
+
+The native provenance control began with a fresh CBMC result, then reused it
+live and subsequently replayed the closure receipt. It preserved the original
+CBMC provenance and supervision data on a receipt hit. A same-size library
+edit with restored mtime produced a fresh counterexample. Reverting replayed
+the original bounded result. The control also checked the two independent
+opt-outs and the both-disabled case. With an intentionally redirected
+`target/kani`, both a receipt match and a fresh request returned
+`SAIL6304` without a result document. The control ran under umask 0002.
+
+All five unchanged arrayvec calls took 0.06 s. In the three alternating
+miss rounds, the enabled median was 5.47 s against a 5.57 s disabled median
+(−1.80%). Both timing arms disabled the CBMC store to isolate receipt
+overhead. The revert replayed in 0.06 s.
+
+The native archive is `2026-11-29-kani-joint-81371546.tar.gz`, SHA-256
+`916672e7307f7995833101a457a4ca2cba948513b154ec1f79f02d3aa0d7d8ac`.
+The same source passed the serial macOS host gate (1,575 tests passed,
+59 skipped). Archive `2026-11-29-kani-joint-81371546-mac.tar.gz`, SHA-256
+`ac7ddd02a40af7b450521c7c0fe0e8d4bac2aa7edd2e3a5f3faf5a5d714483b2`.
+The macOS check covers the host build and tests.
+
+Native Linux pre-push at `0c0328bc` passed the workspace gate, all 55
+pinned-solver tests, all end-to-end phases and fast PR conformance. Each
+Verus arm reported 33 Same, zero unstable, zero different and zero
+infrastructure errors. The subsequent supervision merge into this branch
+changed three documentation files and retained identical Rust, Cargo,
+corpus, engine and CI files. Archive
+`2026-11-29-kani-joint-prepush-0c0328bc.tar.gz`, SHA-256
+`22dee03078fef9ab3f25b549a16a8db9f9f23557ce4d875b7311f7beb0439e3d`.
+
+| Earlier candidate | Result | Evidence SHA-256 |
+|---|---|---|
+| `9c6d1efe` | After revert and receipt replay, the disabled control returned a stale Cargo counterexample. | `2ea045f736409d4dd75fcd9f0a383dd9e15b6c174b24b3f448ab74b90d47e22b` |
+| `15f271e2` | Independent review found that a redirected `target/kani` could send fingerprint repair outside the kept target. | `7231c845d989ba9c8cc5c60458aa55a83ea11f2f14676bb2d9323f4531bd4cf9` |
+| `68cfaea6` | Under umask 0002, ordinary group-writable Cargo directories caused repair to fail and the live path returned a stale success. | `e48ba359dcb14b1699e7389e24a613e8c684a62098ef282a51762d19a363d436` |
 
 Current support for declared build-script inputs and compiler prerequisites
 is defined in [ADR 0189](../decisions/0189-kani-closure-receipts.md). Until

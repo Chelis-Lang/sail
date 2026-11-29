@@ -1,6 +1,6 @@
 # 0189: Local receipts for authenticated Kani input closures
 
-- **Status:** proposed
+- **Status:** accepted for implementation
 - **Date:** 2026-11-29
 - **Extends:** [ADR 0175](0175-exact-temporal-receipts.md), [ADR 0182](0182-kani-integrity-supervision.md)
 

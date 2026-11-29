@@ -128,8 +128,8 @@ Each runs in its own worktree under `.claude/worktrees/`, lands by PR, and ships
 | W3 | Kani corpus (`corpus/kani-corpus.toml`), `KaniRunRecord`, per-harness and per-check conformance beside `crates/sail-conformance`, fault-injection arm with fake `cbmc`, `sail-bench` cold, warm, edit, history-replay and CI-rerun arms | W0 | Fast tier Same over three rounds |
 | W4 | Batch execution on a shared target, `kani list` discovery, harness kinds as run modes, supervision and scheduler | W0, S1, S5, S6 | S1 threshold in product; injected OOM and timeout never yield success |
 | W5 | Kani fork with deterministic allocation names in a repository the owner creates for it; pinned fork runtime as a release asset like the Verus engine | S3 | Stock-versus-fork conformance on the corpus; determinism record |
-| W6 | L2 CBMC-boundary shim and [exact CBMC result store](../decisions/0188-exact-cbmc-result-store.md) | W3, W4, W5 | S4's projection reproduced by product code on two projects, zero differences |
-| W7 | L1 input-closure authentication and `kani-v1` receipts (reusing `sail-verus/src/managed/` closure code and the ADR 0175 receipt store) | W3, W4 | Warm unchanged ≤1 s; a miss costs ≤5% |
+| W6 | L2 CBMC-boundary shim and [exact CBMC result store](../decisions/0188-exact-cbmc-result-store.md) ([product replay](../validation/kani-result-store.md)) | W3, W4, W5 | S4's projection reproduced by product code on two projects, zero differences |
+| W7 | L1 input-closure authentication and [`kani-v1` receipts](../decisions/0189-kani-closure-receipts.md) ([native evidence](../validation/kani-receipts.md)) | W3, W4 | Warm unchanged ≤1 s; a miss costs ≤5% |
 | W8 | Signed CI tier and GitHub Action for Kani | W6, W7 | Unchanged-PR rerun ≥20× on a fresh runner; tampered entry refused |
 | W9 | MCP tools, health for Kani (cost, peak memory, near-timeout, near-bound), consumer skill, `docs/kani.md` | W4 | Agent-loop bench row |
 | W10 | Release: performance matrix on the quiet pool, roadmap rewrite, changelog, known issues, Mac pins or a Linux-only statement | all | No row slower than stock unless listed as a failed gate |
