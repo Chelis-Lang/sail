@@ -160,8 +160,9 @@ says whether the run's results were `stored`, or `not_stored` with the reason
 (`SAIL6361` to `SAIL6365`). Receipts live under Sail's cache
 (`kani/receipts/kani-v1/`), at most eight per request; removing them is always
 safe. Sail runs live when a build script's inputs are absent, undeclared, or
-outside its package, or when a build script links native code. Sail also runs
-live when the compiler loads a proc macro whose reads Sail cannot authenticate.
+outside its package, when a declared input is newer than its observed
+script output, or when a build script links native code. Sail also runs live
+when the compiler loads a proc macro whose reads Sail cannot authenticate.
 `--no-receipts`, or `SAIL_KANI_RECEIPTS=off`, runs the tools every time.
 
 These results never mean ordinary `verified`. They establish neither an

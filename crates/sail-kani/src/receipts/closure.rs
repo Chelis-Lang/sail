@@ -201,6 +201,8 @@ fn split_escaped(line: &str) -> Vec<String> {
 pub(super) struct BuildScript {
     /// `rerun-if-changed` paths, relative to the package root.
     pub(super) changed: Vec<String>,
+    /// Environment variables declared as build-script inputs.
+    pub(super) environment: Vec<String>,
     /// Native linking directives, which name inputs outside the closure.
     pub(super) native: bool,
 }
@@ -218,6 +220,7 @@ pub(super) fn parse_build_script(text: &str) -> BuildScript {
         let (key, value) = rest.split_once('=').unwrap_or((rest, ""));
         match key {
             "rerun-if-changed" => script.changed.push(value.to_owned()),
+            "rerun-if-env-changed" => script.environment.push(value.to_owned()),
             "rustc-link-lib"
             | "rustc-link-search"
             | "rustc-link-arg"
@@ -442,6 +445,16 @@ impl Paths {
                     "the build script of {package} declares no inputs"
                 )));
             }
+            if let Some(variable) = script.environment.iter().find(|variable| {
+                !matches!(
+                    variable.as_str(),
+                    "CARGO_HOME" | "CARGO_NET_OFFLINE" | "LC_ALL"
+                )
+            }) {
+                return Err(Refusal::Ineligible(format!(
+                    "the build script of {package} declares an input outside the authenticated environment: {variable}"
+                )));
+            }
             if let Some(outside) = script.changed.iter().find(|path| !contained(path)) {
                 return Err(Refusal::Ineligible(format!(
                     "the build script of {package} declares the input {outside} outside its package"
@@ -459,6 +472,9 @@ impl Paths {
                     "the package of the build script of {package} is not known"
                 )));
             }
+            let output_time = std::fs::metadata(&output)
+                .and_then(|metadata| metadata.modified())
+                .map_err(|e| Refusal::Ineligible(format!("{}: {e}", output.display())))?;
             for root in &package_roots {
                 for changed in &script.changed {
                     let path = root.join(changed);
@@ -471,8 +487,14 @@ impl Paths {
                             path.display()
                         )));
                     }
+                    build_input_fresh(&path, output_time)?;
                     if canonical.is_dir() {
-                        tree(&path, &mut self.files, &mut self.input_directories)?;
+                        tree(
+                            &path,
+                            output_time,
+                            &mut self.files,
+                            &mut self.input_directories,
+                        )?;
                     } else {
                         self.files.insert(path.clone());
                         self.required.insert(path);
@@ -584,6 +606,7 @@ impl Paths {
 /// Add every file and directory below `root` (a declared directory input).
 fn tree(
     root: &Path,
+    output_time: SystemTime,
     files: &mut BTreeSet<PathBuf>,
     directories: &mut BTreeSet<PathBuf>,
 ) -> Result<(), Refusal> {
@@ -603,6 +626,7 @@ fn tree(
                 )));
             }
             let path = entry.path();
+            build_input_fresh(&path, output_time)?;
             let kind = entry
                 .file_type()
                 .map_err(|e| Refusal::Ineligible(e.to_string()))?;
@@ -621,6 +645,20 @@ fn tree(
     Ok(())
 }
 
+/// Cargo's build-script watch dates may miss an edit which preserves mtime.
+/// Bind only outputs whose declared inputs have older observation stamps.
+fn build_input_fresh(path: &Path, output_time: SystemTime) -> Result<(), Refusal> {
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|e| Refusal::Ineligible(format!("{}: {e}", path.display())))?;
+    if metadata.is_symlink() || modified_or_changed_after(&metadata, output_time) {
+        return Err(Refusal::Ineligible(format!(
+            "the declared input {} is linked or newer than the build-script observation",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 /// A present path outside the kept target must not have changed since
 /// `started`. An absent optional path (a configuration file, a conventional
 /// target directory) needs no time: creating it later is a change the next
@@ -631,25 +669,27 @@ fn unchanged_since(path: &Path, digest: &str, started: SystemTime) -> Result<(),
     }
     let metadata = std::fs::metadata(path)
         .map_err(|e| Refusal::Changed(format!("{}: {e}", path.display())))?;
-    let changed = |seconds: i64, nanos: i64| -> Option<SystemTime> {
-        let seconds = u64::try_from(seconds).ok()?;
-        let nanos = u32::try_from(nanos).ok()?;
-        Some(SystemTime::UNIX_EPOCH + std::time::Duration::new(seconds, nanos))
-    };
-    let newest = [
-        changed(metadata.mtime(), metadata.mtime_nsec()),
-        changed(metadata.ctime(), metadata.ctime_nsec()),
-    ];
-    if newest
-        .iter()
-        .any(|time| time.is_none_or(|time| time >= started))
-    {
+    if modified_or_changed_after(&metadata, started) {
         return Err(Refusal::Changed(format!(
             "{} changed after the run started",
             path.display()
         )));
     }
     Ok(())
+}
+
+fn modified_or_changed_after(metadata: &std::fs::Metadata, time: SystemTime) -> bool {
+    let timestamp = |seconds: i64, nanos: i64| -> Option<SystemTime> {
+        let seconds = u64::try_from(seconds).ok()?;
+        let nanos = u32::try_from(nanos).ok()?;
+        Some(SystemTime::UNIX_EPOCH + std::time::Duration::new(seconds, nanos))
+    };
+    [
+        timestamp(metadata.mtime(), metadata.mtime_nsec()),
+        timestamp(metadata.ctime(), metadata.ctime_nsec()),
+    ]
+    .iter()
+    .any(|stamp| stamp.is_none_or(|stamp| stamp > time))
 }
 
 /// Workspace paths first, so an edit is found after few probes.

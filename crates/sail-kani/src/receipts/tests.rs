@@ -49,6 +49,7 @@ fn build_script_declarations_are_parsed_in_both_forms() {
          cargo:rustc-cfg=fast\ncargo:rerun-if-env-changed=X\nnoise\n",
     );
     assert_eq!(script.changed, ["build.rs", "src/probe.rs"]);
+    assert_eq!(script.environment, ["X"]);
     assert!(!script.native);
     assert!(closure::parse_build_script("cargo:rustc-link-lib=ssl\n").native);
     assert!(closure::parse_build_script("cargo::rustc-link-search=/usr/lib\n").native);
@@ -281,6 +282,26 @@ fn compiler_loaded_native_code_needs_observed_reads() -> Result {
 }
 
 #[test]
+fn stale_build_script_observation_is_ineligible() -> Result {
+    let fixture = Fixture::new()?;
+    let path = fixture
+        .cargo_home
+        .join("registry/src/index/dep-1.0.0/build.rs");
+    let before = std::fs::metadata(&path)?.modified()?;
+    std::thread::sleep(Duration::from_millis(5));
+    write(&path, "fn main() { println!(\"changed\"); }")?;
+    std::fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(before)?;
+    assert!(matches!(
+        fixture.collect(Fixture::later()),
+        Err(Refusal::Ineligible(reason)) if reason.contains("newer than the build-script observation")
+    ));
+    Ok(())
+}
+
+#[test]
 fn an_input_changed_after_the_run_started_is_never_bound() -> Result {
     let fixture = Fixture::new()?;
     let started = SystemTime::now() - Duration::from_secs(3600);
@@ -303,6 +324,7 @@ fn build_scripts_must_declare_inputs_inside_their_package() -> Result {
         "cargo:rerun-if-changed=/usr/include/zlib.h\n",
         "cargo:rerun-if-changed=../elsewhere\n",
         "cargo:rerun-if-changed=build.rs\ncargo:rustc-link-lib=z\n",
+        "cargo:rerun-if-changed=build.rs\ncargo:rerun-if-env-changed=HOME\n",
     ] {
         assert!(matches!(run(text)?, Err(Refusal::Ineligible(_))), "{text}");
     }

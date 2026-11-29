@@ -37,6 +37,10 @@ use sha2::{Digest as _, Sha256};
 pub use crate::arguments::{Argument, SOLVERS, UNSTABLE_FEATURES};
 use crate::discovery::{Attributes, Discovered};
 use crate::receipts::{Prepared, Status};
+
+// The pinned Cargo can authenticate Rust inputs even when an edit preserves
+// the file's modification time (ADR 0189).
+const CHECKSUM_FRESHNESS: &str = "CARGO_UNSTABLE_CHECKSUM_FRESHNESS";
 use crate::supervise::verdict::{Supervision, Verdict};
 use crate::supervise::{Cgroup, Prior};
 use crate::{MAX_CAPTURE_BYTES, Observation, tools::Stage};
@@ -661,6 +665,7 @@ fn keyed<'s>(
         environment: vec![
             ("LC_ALL", "C".into()),
             ("CARGO_NET_OFFLINE", "true".into()),
+            (CHECKSUM_FRESHNESS, "true".into()),
             ("PATH after the supervisor", tool_path.clone()),
             (crate::supervise::ENV_REAL_BIN, real_bin),
         ],
@@ -1373,6 +1378,7 @@ fn invocation<'a>(
         ("TMPDIR".into(), text(&directory.join("tmp"))?),
         ("CARGO_HOME".into(), text(cargo_home)?),
         ("CARGO_NET_OFFLINE".into(), "true".into()),
+        (CHECKSUM_FRESHNESS.into(), "true".into()),
         ("PATH".into(), search_path(stage, &supervised.bin)?),
         (
             crate::supervise::ENV_DIRECTORY.into(),
