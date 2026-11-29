@@ -151,7 +151,7 @@ pub(crate) struct Metadata<'a> {
 
 const METADATA_LIMIT: Duration = Duration::from_secs(60);
 const MAX_METADATA_BYTES: u64 = 64 * 1024 * 1024;
-const ELIGIBILITY_REVISION: u32 = 2;
+const ELIGIBILITY_REVISION: u32 = 3;
 
 fn metadata(request: &Metadata<'_>) -> Result<Vec<u8>, String> {
     let output = request.directory.join("cargo-metadata.json");
@@ -402,6 +402,12 @@ pub(crate) struct Run<'a> {
 }
 
 impl Prepared<'_> {
+    /// Repair contradicted Cargo freshness before invoking the real driver.
+    pub(crate) fn refresh_target(&self, target: &Path) -> Result<(), Status> {
+        closure::invalidate_stale(target, &self.workspace_root)
+            .map_err(|reason| Status::not_stored("SAIL6361", reason))
+    }
+
     /// The newest receipt of this request whose closure is current, with its
     /// captures verified. `Err` holds why a current receipt was refused.
     pub(crate) fn lookup(&self) -> Result<Option<Hit>, String> {

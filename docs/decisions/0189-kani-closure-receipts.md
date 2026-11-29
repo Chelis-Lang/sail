@@ -19,8 +19,10 @@ that the original request and its entire admitted input closure are current.
   Cargo's offline workspace metadata. Hold the target lock across lookup and
   the live run.
 - Bind compiler dep-info, manifests, lock and configuration files and source
-  directory listings. Use the pinned Cargo's checksum freshness for live runs
-  and require the compiler's source observations for the project. Custom build
+  directory listings. Require paired dep-info and invocation stamps from the
+  pinned Cargo layout. When a file changed after the invocation but its mtime
+  could still make Cargo consider it fresh, invalidate that owned Cargo unit's
+  fingerprint before running the ordinary driver. Custom build
   scripts and native compiler plug-ins are ineligible without authenticated
   read observations. Cargo's declared build-script paths alone provide
   insufficient evidence of what a script read. An admitted future observer

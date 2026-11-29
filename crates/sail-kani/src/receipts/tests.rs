@@ -36,12 +36,10 @@ fn dep_info_inputs_include_every_rule_and_escaped_spaces() {
     let info = closure::parse_dep_info(
         "/t/out/a-1.d: src/lib.rs src/with\\ space.rs /abs/gen.rs\n\n\
          src/lib.rs:\nsrc/with\\ space.rs:\n/abs/gen.rs:\n\n\
-         # env-dep:CARGO_PKG_NAME=a\n# env-dep:OPTIONAL\n\
-         # checksum:blake3=0000000000000000000000000000000000000000000000000000000000000000 file_len:32 src/with\\ space.rs\n",
+         # env-dep:CARGO_PKG_NAME=a\n# env-dep:OPTIONAL\n",
     );
     let inputs: Vec<&str> = info.inputs.iter().map(String::as_str).collect();
     assert_eq!(inputs, ["/abs/gen.rs", "src/lib.rs", "src/with space.rs"]);
-    assert!(info.checksummed.contains("src/with space.rs"));
 }
 
 #[test]
@@ -101,17 +99,19 @@ impl Fixture {
         write(&dependency.join("src/lib.rs"), "pub fn g() {}\n")?;
         let unit = target.join("kani/x86_64-unknown-linux-gnu/debug/build");
         write(
-            &unit.join("pkg/aaaa/out/pkg-aaaa.d"),
-            &format!(
-                "{}/pkg/aaaa/out/pkg-aaaa.d: src/lib.rs src/m.rs\n\nsrc/lib.rs:\nsrc/m.rs:\n\
-                 # checksum:blake3={1:064x} file_len:7 src/lib.rs\n\
-                 # checksum:blake3={1:064x} file_len:14 src/m.rs\n",
-                unit.display(),
-                0
-            ),
+            &unit.join("pkg/aaaaaaaaaaaaaaaa/fingerprint/invoked.timestamp"),
+            "",
         )?;
         write(
-            &unit.join("dep/bbbb/out/dep-bbbb.d"),
+            &unit.join("pkg/aaaaaaaaaaaaaaaa/out/pkg-aaaa.d"),
+            "pkg-aaaa.d: src/lib.rs src/m.rs\n\nsrc/lib.rs:\nsrc/m.rs:\n",
+        )?;
+        write(
+            &unit.join("dep/bbbbbbbbbbbbbbbb/fingerprint/invoked.timestamp"),
+            "",
+        )?;
+        write(
+            &unit.join("dep/bbbbbbbbbbbbbbbb/out/dep-bbbb.d"),
             &format!(
                 "x.d: {0}/src/lib.rs\n\n{0}/src/lib.rs:\n",
                 dependency.display()
@@ -231,7 +231,7 @@ fn compiler_loaded_native_code_needs_observed_reads() -> Result {
     write(
         &fixture
             .target
-            .join("kani/debug/build/dep/bbbb/out/libdep.so"),
+            .join("kani/debug/build/dep/bbbbbbbbbbbbbbbb/out/libdep.so"),
         "",
     )?;
     assert!(matches!(
@@ -262,6 +262,33 @@ fn a_registry_edit_cannot_bind_old_compiler_output_to_fresh_bytes() -> Result {
 }
 
 #[test]
+fn a_restored_mtime_invalidates_only_its_owned_fingerprint() -> Result {
+    let fixture = Fixture::new()?;
+    let project = fixture
+        .target
+        .join("kani/x86_64-unknown-linux-gnu/debug/build/pkg/aaaaaaaaaaaaaaaa/fingerprint");
+    let dependency = fixture
+        .target
+        .join("kani/x86_64-unknown-linux-gnu/debug/build/dep/bbbbbbbbbbbbbbbb/fingerprint");
+    let source = fixture.project.join("src/lib.rs");
+    let before = std::fs::metadata(&source)?.modified()?;
+    std::thread::sleep(Duration::from_millis(5));
+    write(&source, "mod n;\n")?;
+    std::fs::File::options()
+        .write(true)
+        .open(&source)?
+        .set_modified(before)?;
+    closure::invalidate_stale(&fixture.target, &fixture.project)?;
+    assert!(!project.exists());
+    assert!(dependency.exists());
+    assert!(matches!(
+        fixture.collect(Fixture::later()),
+        Err(Refusal::Ineligible(_))
+    ));
+    Ok(())
+}
+
+#[test]
 fn an_input_changed_after_the_run_started_is_never_bound() -> Result {
     let fixture = Fixture::new()?;
     let started = SystemTime::now() - Duration::from_secs(3600);
@@ -280,7 +307,10 @@ fn a_build_script_declaration_cannot_authorize_unobserved_reads() -> Result {
     ] {
         let fixture = Fixture::new()?;
         write(
-            &fixture.target.join("kani/debug/build/dep/bbbb").join(path),
+            &fixture
+                .target
+                .join("kani/debug/build/dep/bbbbbbbbbbbbbbbb")
+                .join(path),
             text,
         )?;
         assert!(matches!(
@@ -297,7 +327,7 @@ fn a_target_without_the_projects_dep_info_is_ineligible() -> Result {
     std::fs::remove_file(
         fixture
             .target
-            .join("kani/x86_64-unknown-linux-gnu/debug/build/pkg/aaaa/out/pkg-aaaa.d"),
+            .join("kani/x86_64-unknown-linux-gnu/debug/build/pkg/aaaaaaaaaaaaaaaa/out/pkg-aaaa.d"),
     )?;
     assert!(matches!(
         fixture.collect(Fixture::later()),

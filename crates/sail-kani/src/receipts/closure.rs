@@ -145,30 +145,14 @@ pub(super) fn suffixed(name: &str, extension: &str) -> bool {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct DepInfo {
     pub(super) inputs: BTreeSet<String>,
-    pub(super) checksummed: BTreeSet<String>,
 }
 
 /// Parse rustc's Makefile-style dep-info: `output: input…` rules, then one
 /// `input:` rule per input, and `# env-dep:` comments. Spaces in paths are
-/// escaped as `\ `. Keep the pinned compiler's source checksum observations.
+/// escaped as `\ `.
 pub(super) fn parse_dep_info(text: &str) -> DepInfo {
     let mut info = DepInfo::default();
     for line in text.lines() {
-        if let Some(checksum) = line.strip_prefix("# checksum:blake3=") {
-            let mut fields = checksum.splitn(3, ' ');
-            if let (Some(hash), Some(size), Some(path)) =
-                (fields.next(), fields.next(), fields.next())
-                && hash.len() == 64
-                && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                && size
-                    .strip_prefix("file_len:")
-                    .is_some_and(|len| len.parse::<u64>().is_ok())
-            {
-                let path = path.replace("\\ ", " ");
-                info.checksummed.insert(path);
-            }
-            continue;
-        }
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -308,6 +292,89 @@ fn absolute(path: &str, base: &Path) -> PathBuf {
     }
 }
 
+/// Invalidate only owned Cargo units whose dep-info names an input newer by
+/// ctime with an mtime Cargo could have treated as unchanged. The caller holds
+/// the private target lock throughout. Ordinary edits stay on Cargo's path.
+pub(super) fn invalidate_stale(target: &Path, workspace_root: &Path) -> Result<(), String> {
+    if !target.join("kani").exists() {
+        return Ok(());
+    }
+    let report = |reason: Refusal| match reason {
+        Refusal::Ineligible(reason) | Refusal::Changed(reason) => reason,
+    };
+    let mut stale = BTreeSet::new();
+    for dep_info in walk(target, "out", |name| suffixed(name, "d")).map_err(report)? {
+        let (fingerprint, observed) = compiler_observation(&dep_info).map_err(report)?;
+        let info = parse_dep_info(&read_text(&dep_info).map_err(report)?);
+        if info.inputs.is_empty() {
+            return Err(format!("{} has no compiler inputs", dep_info.display()));
+        }
+        for input in info.inputs {
+            let path = absolute(&input, workspace_root);
+            if path.starts_with(target) {
+                continue;
+            }
+            if let Ok(metadata) = std::fs::metadata(&path)
+                && metadata.modified().is_ok_and(|mtime| mtime <= observed)
+                && modified_or_changed_after(&metadata, observed)
+            {
+                stale.insert(fingerprint.clone());
+                break;
+            }
+        }
+    }
+    for path in stale {
+        std::fs::remove_dir_all(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// The original Cargo invocation and its private fingerprint directory for
+/// the pinned Cargo layout. This is positive evidence even on a first receipt
+/// recorded over a pre-existing kept target.
+fn compiler_observation(dep_info: &Path) -> Result<(PathBuf, SystemTime), Refusal> {
+    let refuse = || {
+        Refusal::Ineligible(format!(
+            "unrecognized Cargo compiler observation: {}",
+            dep_info.display()
+        ))
+    };
+    let out = dep_info.parent().ok_or_else(refuse)?;
+    let unit = out.parent().ok_or_else(refuse)?;
+    let hash = unit
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(refuse)?;
+    if hash.len() != 16
+        || !hash
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        || unit.ancestors().nth(2).and_then(Path::file_name) != Some(std::ffi::OsStr::new("build"))
+    {
+        return Err(refuse());
+    }
+    let uid = rustix::process::geteuid().as_raw();
+    let fingerprint = unit.join("fingerprint");
+    for path in [unit, out, &fingerprint] {
+        let meta = std::fs::symlink_metadata(path).map_err(|_| refuse())?;
+        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o002 != 0 {
+            return Err(refuse());
+        }
+    }
+    let invocation =
+        std::fs::symlink_metadata(fingerprint.join("invoked.timestamp")).map_err(|_| refuse())?;
+    let record = std::fs::symlink_metadata(dep_info).map_err(|_| refuse())?;
+    if !invocation.is_file() || invocation.uid() != uid || !record.is_file() || record.uid() != uid
+    {
+        return Err(refuse());
+    }
+    let observed = invocation.modified().map_err(|_| refuse())?;
+    if record.modified().map_err(|_| refuse())? < observed {
+        return Err(refuse());
+    }
+    Ok((fingerprint, observed))
+}
+
 /// Collect and observe the closure of the run that just finished.
 ///
 /// # Errors
@@ -365,23 +432,19 @@ impl Paths {
                 )));
             }
             let info = parse_dep_info(&read_text(&dep_info)?);
-            let observed = std::fs::metadata(&dep_info)
-                .and_then(|metadata| metadata.modified())
-                .map_err(|e| Refusal::Ineligible(format!("{}: {e}", dep_info.display())))?;
+            let (_, observed) = compiler_observation(&dep_info)?;
             for input in &info.inputs {
                 let path = absolute(input, sources.workspace_root);
                 // Cargo treats some registry sources as immutable and may skip
                 // their checksum. Do not bind a newer file to old compiler output.
-                if !path.starts_with(sources.target) {
-                    compiler_input_fresh(&path, observed)?;
+                if path.starts_with(sources.target) {
+                    return Err(Refusal::Ineligible(format!(
+                        "compiler input {} is generated in the kept target without an independent read observation",
+                        path.display()
+                    )));
                 }
+                compiler_input_fresh(&path, observed)?;
                 if path.starts_with(sources.project) {
-                    if !info.checksummed.contains(input) {
-                        return Err(Refusal::Ineligible(format!(
-                            "compiler dep-info lacks a freshness checksum for {}",
-                            path.display()
-                        )));
-                    }
                     project_read = true;
                 }
                 self.files.insert(path.clone());

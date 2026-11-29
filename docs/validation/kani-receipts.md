@@ -37,8 +37,19 @@ of timing.
   fresh counterexample, then replayed the original bounded success after
   the revert. On a kept target with older batch dep-info, the first control
   declined recording because the same source was newer than that dep-info.
-  That conservative refusal limits reuse across selections. The fast,
-  fault, and final s2n-quic-core runs are in progress.
+  That conservative refusal limits reuse across selections. The
+  s2n-quic-core control reported 40 bounded successes and refused
+  unobserved proc macros.
+- **2026-11-29, `15f7ee72` strict conformance:** fast comparisons reported
+  `Different` across the fast corpus. The preserved arrayvec record shows
+  `CARGO_UNSTABLE_CHECKSUM_FRESHNESS=true` only in the Sail driver
+  environment. That difference fails the strict comparator. The job stopped
+  before completing the remaining native rows. The launch environment and
+  comparator output are in
+  `2026-11-29-kani-receipts-strict-environment-failure.tar.gz`, SHA-256
+  `eb5c95b48cbdb611c4bc72dec193b5ca50ac11964fcf8d390b8ef5d89001f7de`.
+  The replacement uses private Cargo fingerprint invalidation with the
+  original driver environment and requires fresh native evidence.
 
 Current support for declared build-script inputs and compiler prerequisites
 is defined in [ADR 0189](../decisions/0189-kani-closure-receipts.md). Until
