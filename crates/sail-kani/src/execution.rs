@@ -201,21 +201,20 @@ impl Captured {
             .and_then(|evidence| {
                 crate::supervise::verdict::supervised(evidence, &self.supervision)
             })?;
-        provenanced(evidence, self.receipt.hit())
+        provenanced(evidence, self.receipt.provenance())
     }
 }
 
-/// `evidence` replayed from a receipt when `replayed`: only a completed,
-/// supervised result can be (the record refuses anything else).
+/// Apply receipt provenance only to a completed, supervised result.
 fn provenanced(
     evidence: sail_api::bounded::Evidence,
-    replayed: bool,
+    receipt: Option<Provenance>,
 ) -> Result<sail_api::bounded::Evidence, crate::Error> {
-    if !replayed {
+    let Some(provenance) = receipt else {
         return Ok(evidence);
-    }
+    };
     let mut parts = sail_api::bounded::Parts::from(evidence);
-    parts.provenance = Provenance::ReceiptLocal;
+    parts.provenance = provenance;
     sail_api::bounded::Evidence::new(parts).map_err(crate::Error)
 }
 
@@ -231,6 +230,7 @@ pub struct Checked {
     pub supervision: Verdict,
     /// Replayed from a receipt.
     pub replayed: bool,
+    receipt_provenance: Option<Provenance>,
 }
 
 impl Checked {
@@ -272,7 +272,7 @@ impl Checked {
             &self.supervision,
             unwind_argument,
         )?;
-        provenanced(evidence, self.replayed)
+        provenanced(evidence, self.receipt_provenance)
     }
 
     /// Whether the harness's result can be stored: completed, admitted and
@@ -964,7 +964,7 @@ fn lookup<'s>(
                     return Ok(Looked::Hit(Box::new(attempt)));
                 }
                 Ok(_) => return Err(refuse("execution cancelled during replay")),
-                Err(reason) => reason,
+                Err(reason) => hit.status().capture_refusal(reason),
             }
         }
         Err(LookupError::Capture(reason)) => reason,
@@ -1266,7 +1266,7 @@ fn replay_or_live<'s, T>(
     let mut live = live()?;
     live.receipt = crate::receipts::refused_replay(
         crate::receipts::Prepared::ineligible("not yet recorded"),
-        reason,
+        first.receipt.capture_refusal(reason),
     );
     admit(&live)
 }
@@ -1440,7 +1440,8 @@ fn admit_batch(
     attempt: &Attempt<'_>,
     cancel: &AtomicBool,
 ) -> Result<Batch, Error> {
-    let replayed = attempt.receipt.hit();
+    let receipt_provenance = attempt.receipt.provenance();
+    let replayed = receipt_provenance.is_some();
     let selected = (!request.harnesses.is_empty()).then_some(request.harnesses);
     let decoded = crate::decode_batch(
         selected,
@@ -1482,6 +1483,7 @@ fn admit_batch(
                 decoded,
                 supervision,
                 replayed,
+                receipt_provenance,
             }
         })
         .collect();

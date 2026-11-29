@@ -215,6 +215,68 @@ Changing the CBMC store settings starts a separate receipt key.
 A local receipt also checks the effective SAT solver in the supervision records.
 An external solver is eligible only when it resolves to the bundled Kissat.
 
+### Signed CI receipts
+
+The experimental [Kani cache action](../action/kani-cache/action.yml) carries
+a signed copy of a completed local receipt for a later check on an unchanged
+native Linux x86-64 runner. Prepare the same pinned Sail and Kani executables,
+source checkout and Cargo dependency sources on each runner. Use the same
+canonical project, Cargo home and Sail cache paths, and the same verification
+options, memory limits and CBMC store settings. No kept target is transferred.
+
+Use `sail cache keygen --out kani-ci-key` to generate a dedicated key. Keep
+the private line in a protected push workflow secret. Configure the public
+line out of band for readers. A publisher verifies trusted code and passes
+its `--output json` report to the action with `mode: save`, the configured
+`signing-key` and `public-key`, and a distinct `slot` for each check.
+Pin the action code and the Sail binary. Only a protected branch push may
+publish. The publisher's full job must run trusted code, including steps
+that execute before signing. Never supply the signing secret to a
+pull-request workflow or one that checks out and runs an untrusted ref.
+
+Before checking, a reader calls the same pinned action with `mode: restore`,
+the trusted `public-key` and the same `slot`. It supplies no signing key.
+The action uses GitHub's cache for the workflow commit by default. A rerun
+of a protected-branch push can read its earlier trusted publication. A
+pull-request run can read a publication on the default or base branch
+when the protected publisher explicitly checked the same trusted revision.
+Pass `revision` as the actual checked-out commit in both jobs whenever it
+differs from the workflow SHA. Use the same runner layout, including the
+action's transport path under `RUNNER_TEMP`. GitHub's cache version binds
+that path and its compression tool.
+
+The ordinary pull-request checkout uses its synthetic merge commit.
+Rerunning an unseeded pull request still checks live. The pull-request job
+cannot sign, and a publisher on a default or base branch that checked its
+own different commit has no receipt under that merge commit's cache key.
+Checking out the head commit deliberately requires a publisher for that
+same trusted head and a cache scope visible to the reader. These cases
+follow [GitHub's checkout rules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#how-the-merge-branch-affects-your-workflow)
+and [cache scope restrictions](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache).
+Cache readers can see the original captures, so use this transport only
+where those captures can be shared.
+
+For a different transport, run `sail cache kani-pack --receipt KEY --closure
+DIGEST --scope SCOPE --key FILE --out BUNDLE` on the trusted publisher.
+Use `receipt.key` and `receipt.receipt` from a fresh run with
+`receipt.status` set to `stored`. Configure all three variables on the reader.
+
+| Variable | Value |
+| --- | --- |
+| `SAIL_KANI_CI_BUNDLE` | Path to the one signed bundle |
+| `SAIL_KANI_CI_PUBLIC_KEY` | Trusted public key in Sail keygen format, in a regular file owned by the reader with no group or other write bits, such as mode `0600` |
+| `SAIL_KANI_CI_SCOPE` | The scope used to sign the bundle |
+
+A signed hit names its `receipt.signer`, preserves the original supervision
+witness and reports `receipt_shared` on each harness. Only the pinned CBMC
+solver routes are eligible for reuse. Missing or damaged bundles, another
+signer, unsupported solver routes and any request or closure mismatch fall through
+to live verification, with the refusal in `receipt.replay_refused` if
+Sail reached signed lookup. A local hit takes precedence. Disable both
+receipt layers with `--no-receipts`; the separate CBMC store uses
+`--no-store`. See [ADR 0190](decisions/0190-kani-signed-ci-receipts.md) and
+[W8 qualification](validation/kani-signed-ci.md).
+
 These results never mean ordinary `verified`. They establish neither an
 unbounded proof nor source currentness beyond the closure above. No Verus job
 or result-cache entry is created. Original request/streams/export data remain

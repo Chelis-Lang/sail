@@ -34,9 +34,12 @@ fn receipt_provenance_wraps_an_original_cbmc_store_record() -> Result<(), Box<dy
         provenance: Provenance::StoreLocal,
         cost: Cost::default(),
     })?;
-    assert_eq!(provenanced(original.clone(), false)?, original);
-    let replay = provenanced(original.clone(), true)?;
+    assert_eq!(provenanced(original.clone(), None)?, original);
+    let replay = provenanced(original.clone(), Some(Provenance::ReceiptLocal))?;
     assert_eq!(replay.provenance, Provenance::ReceiptLocal);
+    let shared = provenanced(original.clone(), Some(Provenance::ReceiptShared))?;
+    assert_eq!(shared.provenance, Provenance::ReceiptShared);
+    assert_eq!(shared.integrity, original.integrity);
     assert_eq!(original.provenance, Provenance::StoreLocal);
     assert_eq!(replay.outcome, original.outcome);
     assert_eq!(replay.cost, original.cost);

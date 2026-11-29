@@ -130,7 +130,7 @@ Each runs in its own worktree under `.claude/worktrees/`, lands by PR, and ships
 | W5 | Kani fork with deterministic allocation names in a repository the owner creates for it; pinned fork runtime as a release asset like the Verus engine | S3 | Stock-versus-fork conformance on the corpus; determinism record |
 | W6 | L2 CBMC-boundary shim and [exact CBMC result store](../decisions/0188-exact-cbmc-result-store.md) ([product replay](../validation/kani-result-store.md)) | W3, W4, W5 | S4's projection reproduced by product code on two projects, zero differences |
 | W7 | L1 input-closure authentication and [`kani-v1` receipts](../decisions/0189-kani-closure-receipts.md) ([native evidence](../validation/kani-receipts.md)) | W3, W4 | Warm unchanged ≤1 s; a miss costs ≤5% |
-| W8 | Signed CI tier and GitHub Action for Kani | W6, W7 | Unchanged-PR rerun ≥20× on a fresh runner; tampered entry refused |
+| W8 | [Signed CI tier and GitHub Action for Kani](../decisions/0190-kani-signed-ci-receipts.md) ([qualification](../validation/kani-signed-ci.md)) | W6, W7 | Unchanged-PR rerun ≥20× on a fresh runner; tampered entry refused |
 | W9 | MCP tools, health for Kani (cost, peak memory, near-timeout, near-bound), consumer skill, `docs/kani.md` | W4 | Agent-loop bench row |
 | W10 | Release: performance matrix on the quiet pool, roadmap rewrite, changelog, known issues, Mac pins or a Linux-only statement | all | No row slower than stock unless listed as a failed gate |
 
@@ -181,7 +181,7 @@ ADR numbers 0152–0156 are taken by the branch stack; new ones start at 0180.
 | 0187 | Kani fork for deterministic output, under ADR 0039's rules |
 | 0188 | CBMC-boundary shim and exact-bytes store |
 | 0189 | Input-closure authentication and `kani-v1` receipts |
-| 0190 | Signed shared and CI tier for Kani entries |
+| 0190 | [Signed Kani CI receipts](../decisions/0190-kani-signed-ci-receipts.md) for authenticated exact requests and closures |
 | 0191 | Fleet measurement method for Kani |
 | later | Opt-in solver race; SMT-through-CBMC backends; Loom ([record](loom-after-kani.md)); Creusot ([record](creusot-after-kani.md)) |
 

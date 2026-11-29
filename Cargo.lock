@@ -1761,6 +1761,8 @@ dependencies = [
 name = "sail-kani"
 version = "0.3.1"
 dependencies = [
+ "curve25519-dalek",
+ "ed25519-dalek",
  "lz4_flex",
  "rustix",
  "sail-api",

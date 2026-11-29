@@ -395,8 +395,14 @@ commit has no tracked or corpus lock, the pinned Cargo generates one
 before either arm runs. To reuse recorded inputs, set `--history-locks
 DIR` with a `DIR/<commit>/Cargo.lock` for each untracked revision. Use
 `--stock-runtime PATH` to select an existing copy of the pinned stock runtime.
-The `ci-rerun` stock arm measures a fresh checkout and target. Its Sail
-row awaits the signed CI tier.
+The `ci-rerun` stock arm measures a fresh target. Its Sail row reports
+`not-configured` until you provide the three [signed Kani CI inputs](kani.md#signed-ci-receipts)
+and `--ci-cargo-home PATH`. With those inputs, the corpus checkout under
+`--cache`, Sail cache and prepared Cargo home must use the writer's canonical
+paths. Use `--ci-memory-max SIZE` for the writer's explicit memory budget.
+The signed row requires a signer and passes `--no-store`. Any
+fallback or check disagreement fails the row and retains both samples.
+Native qualification uses [the W8 runner](validation/kani-signed-ci.md).
 
 Both arms pass the project's recorded CI flags. Kani applies harness-specific
 unwind attributes and its ordinary batch defaults.
