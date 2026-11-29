@@ -104,7 +104,7 @@ GOTO bytes, arguments and SAT solver identity match. Sail still builds the
 project and runs GOTO instrumentation. A hit preserves the original CBMC
 stdout, stderr and exit status and reports local-store provenance. A missing
 entry, a corrupt entry or an entry incompatible with current limits falls
-through to supervised execution. The default disk budget is 4 GiB. Use
+through to supervised execution. The default budget for retained, packed entries is 4 GiB. Use
 `--store-max SIZE` to change it or `--no-store` to disable reuse
 ([ADR 0188](decisions/0188-exact-cbmc-result-store.md)). Check the `result_store`
 field for the per-run totals.

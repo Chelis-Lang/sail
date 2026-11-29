@@ -385,11 +385,6 @@ impl Store {
             return Err("invalid store accounting lock".into());
         }
         lock.try_lock().map_err(|error| error.to_string())?;
-        let previous = std::fs::symlink_metadata(path)
-            .ok()
-            .filter(std::fs::Metadata::is_file)
-            .map_or(0, |metadata| metadata.len());
-        std::fs::rename(temporary, path).map_err(|error| error.to_string())?;
         let usage_path = self.directory.join(USAGE);
         let recorded = File::options()
             .read(true)
@@ -402,17 +397,27 @@ impl Store {
                 file.take(32).read_to_string(&mut text).ok()?;
                 text.trim().parse::<u64>().ok()
             });
-        let usage = match recorded {
-            Some(usage) => usage.saturating_sub(previous).saturating_add(bytes),
-            None => self.scan().iter().map(|(_, size, _)| size).sum(),
-        };
-        let usage = if usage > self.max_bytes {
+        let usage = recorded.unwrap_or_else(|| {
+            self.scan()
+                .iter()
+                .map(|(_, size, _)| *size)
+                .fold(0, u64::saturating_add)
+        });
+        let usage = if usage.saturating_add(bytes) > self.max_bytes {
             self.evict()
         } else {
             usage
         };
-        let _ = super::replace(&usage_path, usage.to_string().as_bytes());
-        Ok(())
+        // Record the full new entry before publication. An old entry stays
+        // charged even if the rename will replace it, so either a failed
+        // rename or an interrupted writer can only overcount.
+        let reserved = usage
+            .checked_add(bytes)
+            .filter(|reserved| *reserved <= self.max_bytes)
+            .ok_or("the store has no available space for this entry")?;
+        super::replace(&usage_path, reserved.to_string().as_bytes())
+            .map_err(|error| format!("store accounting: {error}"))?;
+        std::fs::rename(temporary, path).map_err(|error| error.to_string())
     }
 
     /// Every entry with its size and modification time.
@@ -423,15 +428,15 @@ impl Store {
         };
         for shard in shards.flatten() {
             let name = shard.file_name();
-            if name.len() != 2 || !shard.path().is_dir() {
+            if name.len() != 2 || private(&shard.path()).is_err() {
                 continue;
             }
             let Ok(entries) = std::fs::read_dir(shard.path()) else {
                 continue;
             };
             for entry in entries.flatten() {
-                if let Ok(metadata) = entry.metadata()
-                    && metadata.is_file()
+                if entry.file_type().is_ok_and(|kind| kind.is_file())
+                    && let Ok(metadata) = entry.metadata()
                 {
                     found.push((
                         entry.path(),
@@ -462,7 +467,10 @@ impl Store {
     fn evict(&self) -> u64 {
         let mut entries = self.scan();
         entries.sort_by_key(|(_, _, modified)| *modified);
-        let mut usage: u64 = entries.iter().map(|(_, size, _)| size).sum();
+        let mut usage = entries
+            .iter()
+            .map(|(_, size, _)| *size)
+            .fold(0, u64::saturating_add);
         let goal = self.max_bytes / 100 * EVICT_TO_PERCENT;
         for (path, size, _) in entries {
             if usage <= goal {

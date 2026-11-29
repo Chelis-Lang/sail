@@ -157,7 +157,7 @@ fn entries_round_trip_and_damage_is_a_miss() -> Result<(), Box<dyn std::error::E
     // An entry stored under another key name is refused.
     put(&store, &entry)?;
     let other = "c".repeat(64);
-    std::fs::create_dir_all(store.path(&other).parent().ok_or("shard")?)?;
+    create_private(store.path(&other).parent().ok_or("shard")?)?;
     std::fs::copy(&path, store.path(&other))?;
     assert_eq!(get(&store, &other), None);
     std::fs::remove_dir_all(root)?;
@@ -210,6 +210,29 @@ fn publication_does_not_wait_on_another_writer() -> Result<(), Box<dyn std::erro
     assert_eq!(get(&store, &key), None);
     put(&store, &entry)?;
     assert_eq!(get(&store, &key), Some(entry));
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn failed_accounting_reservation_never_publishes_an_entry() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = root("failed-reservation");
+    let store = Store::open(&settings(&root, 64 << 10))?;
+    let key = "a".repeat(64);
+    let usage = store.directory.join(USAGE);
+    std::fs::create_dir(&usage)?;
+    let sample = stored(&key, b"complete stdout");
+    assert!(put(&store, &sample).is_err());
+    assert!(!store.path(&key).exists());
+    assert!(
+        std::fs::read_dir(store.directory.join("tmp"))?
+            .next()
+            .is_none()
+    );
+    std::fs::remove_dir(&usage)?;
+    put(&store, &sample)?;
+    assert_eq!(get(&store, &key), Some(sample));
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

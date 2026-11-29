@@ -25,8 +25,9 @@ and deadline observations. Refuse a hit when its original peak exceeds the
 current memory cap or its elapsed time leaves insufficient headroom under the
 current deadline or Kani harness timeout. Recheck its shape, header digest and
 output digests before forwarding. A missing, unreadable or ineligible entry falls
-through to supervised execution. Skip publication when another writer holds the
-accounting lock.
+through to supervised execution. Reserve packed bytes before publishing each
+entry. Skip publication when the accounting lock is busy or recording the
+reservation fails.
 
 A hit reports local store provenance and keeps the authority and scope of the
 original bounded result. This layer provides no project-closure authentication.
