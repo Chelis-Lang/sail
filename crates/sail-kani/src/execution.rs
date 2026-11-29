@@ -692,6 +692,7 @@ fn keyed<'s>(
         &identity,
         &crate::receipts::Metadata {
             cargo: stage.root().join("toolchain/bin/cargo"),
+            project,
             manifest: &manifest,
             environment: &environment,
             directory: &scratch,

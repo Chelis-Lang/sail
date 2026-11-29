@@ -9,6 +9,8 @@
 //! absence. Nothing outside the kept target may have changed since the run
 //! started, so the closure the receipt binds is the one the run read.
 
+mod cargo_graph;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::os::unix::fs::MetadataExt as _;
@@ -438,49 +440,22 @@ struct Paths {
 }
 
 impl Paths {
-    /// Compiler inputs of every unit in the kept target. Older units may add
-    /// probes and cause a miss, but cannot authorize reuse on their own.
+    /// Compiler inputs of the units reachable from observed harnesses.
     fn compiler_inputs(&mut self, sources: &Sources<'_>) -> Result<(), Refusal> {
-        let mut selected = selected_dep_info(sources)?;
-        let packages: BTreeSet<PathBuf> = selected
-            .iter()
-            .filter_map(|path| path.ancestors().nth(3).map(Path::to_path_buf))
-            .collect();
-        let mut project_read = false;
-        for dep_info in walk(sources.target, "out", |name| suffixed(name, "d"))? {
-            if dep_info
-                .file_name()
+        let selected = selected_dep_info(sources)?;
+        let records = walk(sources.target, "out", |name| suffixed(name, "d"))?;
+        if let Some(script) = records.iter().find(|path| {
+            path.file_name()
                 .is_some_and(|name| name.to_string_lossy().starts_with("build_script_"))
-            {
-                return Err(Refusal::Ineligible(format!(
-                    "the custom build script has no authenticated read closure: {}",
-                    dep_info.display()
-                )));
-            }
+        }) {
+            return Err(Refusal::Ineligible(format!(
+                "the custom build script has no authenticated read closure: {}",
+                script.display()
+            )));
+        }
+        let mut project_read = false;
+        for (dep_info, observed) in cargo_graph::reachable(sources.target, records, selected)? {
             let info = parse_dep_info(&read_text(&dep_info)?);
-            if !selected.remove(&dep_info)
-                && dep_info
-                    .ancestors()
-                    .nth(3)
-                    .is_some_and(|path| packages.contains(path))
-                && !info.inputs.is_empty()
-                && info.inputs.iter().all(|input| {
-                    let path = absolute(input, sources.workspace_root);
-                    path.strip_prefix(sources.project).is_ok_and(|relative| {
-                        relative.components().all(|component| {
-                            matches!(
-                                component,
-                                std::path::Component::Normal(_) | std::path::Component::CurDir
-                            )
-                        })
-                    })
-                })
-            {
-                // Another selection of this package can leave old units in
-                // the target. The observed GOTO proves which project unit ran.
-                // A dependency with the same Cargo package name stays in scope.
-                continue;
-            }
             if let Some(variable) = info
                 .environment
                 .iter()
@@ -490,12 +465,6 @@ impl Paths {
                     "compiler dep-info reads an environment variable outside the authenticated request: {variable}"
                 )));
             }
-            let (_, observed) = compiler_observation(&dep_info)?.ok_or_else(|| {
-                Refusal::Ineligible(format!(
-                    "missing Cargo compiler observation: {}",
-                    dep_info.display()
-                ))
-            })?;
             for input in &info.inputs {
                 let path = absolute(input, sources.workspace_root);
                 // Cargo treats some registry sources as immutable and may skip
@@ -514,7 +483,7 @@ impl Paths {
                 self.required.insert(path);
             }
         }
-        if project_read && selected.is_empty() {
+        if project_read {
             Ok(())
         } else {
             Err(Refusal::Ineligible(

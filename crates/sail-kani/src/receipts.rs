@@ -144,6 +144,7 @@ pub(crate) fn file_sha256(path: &Path) -> Result<String, String> {
 /// with the staged Cargo and the driver's environment.
 pub(crate) struct Metadata<'a> {
     pub(crate) cargo: PathBuf,
+    pub(crate) project: &'a Path,
     pub(crate) manifest: &'a Path,
     pub(crate) environment: &'a [(String, String)],
     pub(crate) directory: &'a Path,
@@ -151,7 +152,7 @@ pub(crate) struct Metadata<'a> {
 
 const METADATA_LIMIT: Duration = Duration::from_secs(60);
 const MAX_METADATA_BYTES: u64 = 64 * 1024 * 1024;
-const ELIGIBILITY_REVISION: u32 = 5;
+const ELIGIBILITY_REVISION: u32 = 6;
 
 fn metadata(request: &Metadata<'_>) -> Result<Vec<u8>, String> {
     let output = request.directory.join("cargo-metadata.json");
@@ -166,6 +167,7 @@ fn metadata(request: &Metadata<'_>) -> Result<Vec<u8>, String> {
         ])
         .arg("--manifest-path")
         .arg(request.manifest)
+        .current_dir(request.project)
         .env_clear()
         .envs(request.environment.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())

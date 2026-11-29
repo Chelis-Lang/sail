@@ -16,15 +16,15 @@ that the original request and its entire admitted input closure are current.
 - Use the private, machine-local `kani-v1` namespace. Key the authenticated
   stage, supervisor, effective fixed driver environment, project, Cargo
   home, kept target, exact harness selection, options, limits and the staged
-  Cargo's offline workspace metadata. Hold the target lock across lookup and
-  the live run.
+  Cargo's offline workspace metadata from the driver's working directory.
+  Hold the target lock across lookup and the live run.
 - Bind compiler dep-info, manifests, lock and configuration files and source
   directory listings. Require paired dep-info and invocation stamps from the
   pinned Cargo layout. Choose the harness package units through the actual
-  GOTO paths and their codegen metadata. Other selections of the same project
-  cannot establish receipt currentness. Dependencies still need positive
-  observations, including dependencies that use the same Cargo package name
-  as the project. When a file changed after
+  GOTO paths and their codegen metadata, then follow their transitive pinned
+  Cargo fingerprint graph. Missing or ambiguous reachable dependencies
+  refuse storage. This covers a library reached from a binary in the same
+  package, and excludes unrelated prior selections. When a file changed after
   the invocation but its mtime
   could still make Cargo consider it fresh, invalidate that owned Cargo unit's
   fingerprint before running the ordinary driver. Accept compiler

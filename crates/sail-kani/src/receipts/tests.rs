@@ -31,6 +31,30 @@ fn write(path: &Path, text: &str) -> Result {
     Ok(())
 }
 
+fn fingerprint(target: &Path, unit: &Path, name: &str, digest: u64, deps: &[u64]) -> Result {
+    let directory = unit.join("fingerprint");
+    let dep_info = directory.join(format!("dep-{name}"));
+    let relative = dep_info.strip_prefix(target.join("kani"))?;
+    let dependencies: Vec<_> = deps
+        .iter()
+        .map(|value| serde_json::json!([0, "dep", false, value]))
+        .collect();
+    write(&dep_info, "")?;
+    write(
+        &directory.join(name),
+        &format!("{:016x}", digest.swap_bytes()),
+    )?;
+    write(
+        &directory.join(format!("{name}.json")),
+        &serde_json::json!({
+            "deps": dependencies,
+            "local": [{"CheckDepInfo": {"dep_info": relative, "checksum": false}}]
+        })
+        .to_string(),
+    )?;
+    Ok(())
+}
+
 #[test]
 fn dep_info_inputs_include_every_rule_and_escaped_spaces() {
     let info = closure::parse_dep_info(
@@ -123,6 +147,20 @@ impl Fixture {
                 "x.d: {0}/src/lib.rs\n\n{0}/src/lib.rs:\n",
                 dependency.display()
             ),
+        )?;
+        fingerprint(
+            &target,
+            &unit.join("pkg/aaaaaaaaaaaaaaaa"),
+            "bin-pkg",
+            1,
+            &[2],
+        )?;
+        fingerprint(
+            &target,
+            &unit.join("dep/bbbbbbbbbbbbbbbb"),
+            "lib-dep",
+            2,
+            &[],
         )?;
         let manifests = vec![project.join("Cargo.toml")];
         Ok(Self {
@@ -309,29 +347,56 @@ fn unrelated_selections_of_the_observed_package_cannot_authorize_or_block_storag
         "pkg-cccc.d: src/obsolete.rs\n",
     )?;
     assert!(fixture.collect(Fixture::later()).is_ok());
-    let dependency = fixture
-        .target
-        .join("kani/x86_64-unknown-linux-gnu/debug/build/pkg/dddddddddddddddd/out/pkg-dddd.d");
-    write(
-        &dependency,
-        &format!(
-            "pkg-dddd.d: {}\n",
-            fixture
-                .cargo_home
-                .join("registry/src/index/dep-1.0.0/src/lib.rs")
-                .display()
-        ),
-    )?;
-    assert!(matches!(
-        fixture.collect(Fixture::later()),
-        Err(Refusal::Ineligible(_))
-    ));
-    std::fs::remove_file(dependency)?;
     std::fs::remove_file(
         fixture
             .target
             .join("kani/x86_64-unknown-linux-gnu/debug/build/pkg/aaaaaaaaaaaaaaaa/out/pkg-aaaa.d"),
     )?;
+    assert!(matches!(
+        fixture.collect(Fixture::later()),
+        Err(Refusal::Ineligible(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn selected_binary_binds_its_same_package_library_and_ignores_old_units() -> Result {
+    let fixture = Fixture::new()?;
+    let base = fixture
+        .target
+        .join("kani/x86_64-unknown-linux-gnu/debug/build/pkg");
+    let source = fixture.project.join("src/private.rs");
+    write(&source, "fn private() {}\n")?;
+    let sibling = base.join("cccccccccccccccc");
+    write(&sibling.join("fingerprint/invoked.timestamp"), "")?;
+    write(
+        &sibling.join("out/pkg-cccc.d"),
+        "pkg-cccc.d: src/private.rs\n",
+    )?;
+    fingerprint(&fixture.target, &sibling, "lib-pkg", 3, &[])?;
+    fingerprint(
+        &fixture.target,
+        &base.join("aaaaaaaaaaaaaaaa"),
+        "bin-pkg",
+        1,
+        &[2, 3],
+    )?;
+
+    let older = base.join("dddddddddddddddd");
+    write(&older.join("fingerprint/invoked.timestamp"), "")?;
+    write(
+        &older.join("out/pkg-dddd.d"),
+        "pkg-dddd.d: src/removed.rs\n",
+    )?;
+    fingerprint(&fixture.target, &older, "lib-pkg", 4, &[])?;
+
+    let entries = fixture
+        .collect(Fixture::later())
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(paths(&entries).contains(&source.display().to_string()));
+    write(&source, "fn changed() {}\n")?;
+    assert!(!closure::current(&entries, &mut BTreeMap::new()));
+    std::fs::remove_file(sibling.join("fingerprint/lib-pkg"))?;
     assert!(matches!(
         fixture.collect(Fixture::later()),
         Err(Refusal::Ineligible(_))
