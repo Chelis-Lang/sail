@@ -157,8 +157,11 @@ was launched but never became ready, the lane's state is retained and
 `SAIL_PERF_MARKET=spot` makes `up` request a one-time spot instance that
 terminates on interruption; the lane records `market=spot`. A refused spot
 request is an ordinary failed `up` and leaves nothing behind.
-`SAIL_PERF_SSH_CONFIG=/dev/null` passes `-F /dev/null` to every ssh connection,
-for shells whose system ssh config is unreadable.
+`SAIL_PERF_SSH_CONFIG=/dev/null` passes `-F /dev/null` to every ssh and rsync
+connection, including `up`'s readiness check, for shells whose ssh config is
+unreadable (agent sandboxes). `up` records the setting with the lane, so later
+`sync`, `run`, `ssh` and `extend` calls use it without the variable; a set
+variable takes precedence. When `up` times out it prints the last ssh error.
 
 `python3 scripts/test-perf-host-sync.py` exercises real Git and rsync with local
 SSH transport. `python3 scripts/test-perf-host-up.py` and

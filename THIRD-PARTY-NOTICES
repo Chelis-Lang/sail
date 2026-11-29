@@ -448,8 +448,8 @@ Crates compiled into the shipped vstd proof (deps/<variant>/)
 * vstd 0.0.0-2026-10-18-0147: MIT (https://github.com/verus-lang/verus)
   Verus LICENSE (the package has no licence file) [text 2]
 
-Crates compiled into bin/sail, bin/sail-z3 and bin/sail-runtime-worker
-----------------------------------------------------------------------
+Crates compiled into bin/sail, bin/sail-z3, bin/sail-runtime-worker and bin/sail-kani-supervise
+-----------------------------------------------------------------------------------------------
 
 * atomic-waker 1.1.2: Apache-2.0 OR MIT (https://github.com/smol-rs/atomic-waker)
   LICENSE-APACHE [text 8], LICENSE-MIT [text 4], LICENSE-THIRD-PARTY [text 143]
