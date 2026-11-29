@@ -1803,6 +1803,7 @@ dependencies = [
 name = "sail-kani"
 version = "0.3.1"
 dependencies = [
+ "lz4_flex",
  "rustix",
  "sail-api",
  "serde",

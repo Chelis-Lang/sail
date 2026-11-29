@@ -83,16 +83,50 @@ fn solver_identity_names_builtin_and_hashed_external_solvers()
     Ok(())
 }
 
-fn stored(key: &str, stdout: &[u8]) -> Entry {
-    entry(
-        key.into(),
-        10,
+type Sample = (Header, Vec<u8>, Vec<u8>);
+
+fn stored(key: &str, stdout: &[u8]) -> Sample {
+    let stderr = b"warning\n";
+    (
+        Header {
+            kind: ENTRY_KIND.into(),
+            version: VERSION,
+            key: key.into(),
+            exit_code: 10,
+            stdout_bytes: stdout.len() as u64,
+            stdout_sha256: sha256(stdout),
+            stderr_bytes: stderr.len() as u64,
+            stderr_sha256: sha256(stderr),
+            created_unix_ms: 1,
+            cbmc_ms: 1500,
+            peak_bytes: 64 << 20,
+            memory: Memory::Cgroup,
+        },
         stdout.to_vec(),
-        b"warning\n".to_vec(),
-        1500,
-        64 << 20,
-        Memory::Cgroup,
+        stderr.to_vec(),
     )
+}
+
+fn deadline() -> Instant {
+    Instant::now() + std::time::Duration::from_secs(30)
+}
+
+fn put(store: &Store, sample: &Sample) -> Result<(), String> {
+    store.put(
+        &sample.0,
+        sample.1.as_slice(),
+        sample.2.as_slice(),
+        deadline(),
+    )
+}
+
+fn get(store: &Store, key: &str) -> Option<Sample> {
+    let mut entry = store.get(key, deadline(), |_| true)?;
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    entry.stdout.read_to_end(&mut stdout).ok()?;
+    entry.stderr.read_to_end(&mut stderr).ok()?;
+    Some((entry.header, stdout, stderr))
 }
 
 #[test]
@@ -100,32 +134,32 @@ fn entries_round_trip_and_damage_is_a_miss() -> Result<(), Box<dyn std::error::E
     let root = root("round");
     let store = Store::open(&settings(&root, 1 << 30))?;
     let key = "a".repeat(64);
-    assert_eq!(store.get(&key), None);
+    assert_eq!(get(&store, &key), None);
     let entry = stored(&key, b"[{\"cProverStatus\": \"failure\"}]\n");
-    store.put(&entry)?;
-    assert_eq!(store.get(&key).as_ref(), Some(&entry));
+    put(&store, &entry)?;
+    assert_eq!(get(&store, &key).as_ref(), Some(&entry));
     // Another key never reads this entry.
-    assert_eq!(store.get(&"b".repeat(64)), None);
-    assert_eq!(store.get("../../etc"), None);
+    assert_eq!(get(&store, &"b".repeat(64)), None);
+    assert_eq!(get(&store, "../../etc"), None);
     // A changed byte is a miss and the entry is removed.
     let path = store.path(&key);
     let mut bytes = std::fs::read(&path)?;
     let last = bytes.len() - 1;
     bytes[last] ^= 1;
     std::fs::write(&path, &bytes)?;
-    assert_eq!(store.get(&key), None);
+    assert_eq!(get(&store, &key), None);
     assert!(!path.exists());
     // A truncated entry too.
-    store.put(&entry)?;
+    put(&store, &entry)?;
     let bytes = std::fs::read(&path)?;
     std::fs::write(&path, &bytes[..bytes.len() - 3])?;
-    assert_eq!(store.get(&key), None);
+    assert_eq!(get(&store, &key), None);
     // An entry stored under another key name is refused.
-    store.put(&entry)?;
+    put(&store, &entry)?;
     let other = "c".repeat(64);
     std::fs::create_dir_all(store.path(&other).parent().ok_or("shard")?)?;
     std::fs::copy(&path, store.path(&other))?;
-    assert_eq!(store.get(&other), None);
+    assert_eq!(get(&store, &other), None);
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -135,7 +169,7 @@ fn valid_json_resource_header_corruption_is_a_miss() -> Result<(), Box<dyn std::
     let root = root("header-damage");
     let store = Store::open(&settings(&root, 1 << 30))?;
     let key = "d".repeat(64);
-    store.put(&stored(&key, b"complete stdout"))?;
+    put(&store, &stored(&key, b"complete stdout"))?;
     let path = store.path(&key);
     let mut bytes = std::fs::read(&path)?;
     let original = b"\"peak_bytes\":67108864";
@@ -146,7 +180,7 @@ fn valid_json_resource_header_corruption_is_a_miss() -> Result<(), Box<dyn std::
         .ok_or("missing measured memory header")?;
     bytes[start..start + original.len()].copy_from_slice(changed);
     std::fs::write(&path, bytes)?;
-    assert_eq!(store.get(&key), None);
+    assert_eq!(get(&store, &key), None);
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -166,16 +200,46 @@ fn publication_does_not_wait_on_another_writer() -> Result<(), Box<dyn std::erro
         let store = &store;
         let entry = &entry;
         scope.spawn(move || {
-            let _ = sender.send(store.put(entry));
+            let _ = sender.send(put(store, entry));
         });
         let result = receiver.recv_timeout(Duration::from_secs(2));
         drop(lock);
         result
     })?;
     assert!(result.is_err(), "the writer ignored the busy store");
-    assert_eq!(store.get(&key), None);
-    store.put(&entry)?;
-    assert_eq!(store.get(&key), Some(entry));
+    assert_eq!(get(&store, &key), None);
+    put(&store, &entry)?;
+    assert_eq!(get(&store, &key), Some(entry));
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+fn incompressible(size: usize) -> Vec<u8> {
+    let mut state = 1_u32;
+    (0..size)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+#[test]
+fn large_streams_fit_a_small_packed_budget() -> Result<(), Box<dyn std::error::Error>> {
+    let root = root("large");
+    let store = Store::open(&settings(&root, 64 << 10))?;
+    let key = "f".repeat(64);
+    let sample = stored(&key, &vec![b'x'; 5 * BLOCK_SIZE + 19]);
+    put(&store, &sample)?;
+    assert!(std::fs::metadata(store.path(&key))?.len() < (16 << 10));
+    assert_eq!(get(&store, &key), Some(sample));
+    assert!(store.get(&key, deadline(), |_| false).is_none());
+    assert!(
+        get(&store, &key).is_some(),
+        "an ineligible entry is retained"
+    );
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -187,23 +251,23 @@ fn the_store_stays_within_its_bound_least_recently_used_first()
     let store = Store::open(&settings(&root, 40_000))?;
     let keys: Vec<String> = (0..6).map(|n| format!("{n:064x}")).collect();
     for (index, key) in keys.iter().enumerate() {
-        store.put(&stored(key, &vec![b'x'; 9_000]))?;
+        put(&store, &stored(key, &incompressible(9_000)))?;
         // Keep the first entry in use, so it is the most recently used.
         if index > 0 {
             std::thread::sleep(std::time::Duration::from_millis(15));
-            assert!(store.get(&keys[0]).is_some());
+            assert!(get(&store, &keys[0]).is_some());
         }
     }
     let total: u64 = store.scan().iter().map(|(_, size, _)| size).sum();
     assert!(total <= 40_000, "{total}");
-    assert!(store.get(&keys[0]).is_some(), "recently used entry kept");
+    assert!(get(&store, &keys[0]).is_some(), "recently used entry kept");
     assert!(
-        store.get(&keys[1]).is_none(),
+        get(&store, &keys[1]).is_none(),
         "least recently used entry evicted"
     );
-    assert!(store.get(&keys[5]).is_some(), "newest entry kept");
+    assert!(get(&store, &keys[5]).is_some(), "newest entry kept");
     // An entry over a quarter of the bound is not stored.
-    assert!(store.put(&stored(&keys[2], &vec![b'x'; 20_000])).is_err());
+    assert!(put(&store, &stored(&keys[2], &incompressible(20_000))).is_err());
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -221,7 +285,7 @@ fn a_store_root_that_is_not_private_is_refused() -> Result<(), Box<dyn std::erro
 
 #[test]
 fn a_stored_run_is_replayed_only_within_this_runs_limits() {
-    let header = stored(&"a".repeat(64), b"").header;
+    let header = stored(&"a".repeat(64), b"").0;
     assert!(fits(&header, 64 << 20, 10_000, None).is_ok());
     assert!(fits(&header, (64 << 20) - 1, 10_000, None).is_err());
     assert!(fits(&header, 64 << 20, 3_000, None).is_err());

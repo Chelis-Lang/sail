@@ -183,14 +183,7 @@ fn plan(
         Ok(store) => store,
         Err(reason) => return Plan::Off(format!("store unavailable: {reason}")),
     };
-    let Some(entry) = store.get(&key) else {
-        return Plan::Miss {
-            store,
-            key,
-            reason: None,
-        };
-    };
-    let fits = || {
+    let fits = |header: &store::Header| {
         let remaining = u64::try_from(
             deadline
                 .saturating_duration_since(Instant::now())
@@ -198,15 +191,21 @@ fn plan(
         )
         .unwrap_or(u64::MAX);
         store::fits(
-            &entry.header,
+            header,
             config.harness_memory_max.min(config.budget),
             remaining,
             settings.harness_timeout_ms,
         )
     };
-    let candidate = fits()
-        .and_then(|()| cached_output(&entry, deadline))
-        .and_then(|output| fits().map(|()| output));
+    let Some(mut entry) = store.get(&key, deadline, |header| fits(header).is_ok()) else {
+        return Plan::Miss {
+            store,
+            key,
+            reason: None,
+        };
+    };
+    let candidate =
+        cached_output(&mut entry, deadline).and_then(|output| fits(&entry.header).map(|()| output));
     match candidate {
         Ok(output) => Plan::Hit {
             key,
@@ -222,19 +221,13 @@ fn plan(
 }
 
 /// Validate the already authenticated bytes without risking the forwarder.
-fn cached_output(entry: &Entry, deadline: Instant) -> Result<Output, String> {
-    let (reader, mut writer) = std::io::pipe().map_err(|error| error.to_string())?;
-    let mut output = std::thread::scope(|scope| {
-        let feed = std::thread::Builder::new()
-            .name("cache-parser-input".into())
-            .spawn_scoped(scope, move || writer.write_all(&entry.stdout))
-            .map_err(|error| error.to_string())?;
-        let result = super::output::isolated(reader, deadline);
-        feed.join()
-            .map_err(|_| "the cache parser input could not be written".to_owned())?
-            .map_err(|error| error.to_string())?;
-        result
-    })?;
+fn cached_output(entry: &mut Entry, deadline: Instant) -> Result<Output, String> {
+    let input = entry
+        .stdout
+        .try_clone()
+        .map_err(|error| error.to_string())?;
+    let mut output = super::output::isolated(input, deadline)?;
+    entry.stdout.rewind().map_err(|error| error.to_string())?;
     if !output.complete
         || !matches!(
             (output.cprover_status.as_deref(), entry.header.exit_code),
@@ -564,28 +557,28 @@ impl<'a> Session<'a> {
     /// its exit status. The record says so, and is judged by the same rule
     /// as a real run's, from the replayed bytes.
     fn replay(mut self) -> ExitCode {
-        let Plan::Hit { key, entry, output } =
-            std::mem::replace(&mut self.plan, Plan::Off(String::new()))
+        let Plan::Hit {
+            key,
+            mut entry,
+            output,
+        } = std::mem::replace(&mut self.plan, Plan::Off(String::new()))
         else {
             return self.finish(None, None);
         };
         let mut output = *output;
         {
             let mut sink = std::io::stdout().lock();
-            if sink
-                .write_all(&entry.stdout)
-                .and_then(|()| sink.flush())
-                .is_err()
-            {
-                output.forwarded = false;
-            }
+            let forwarded = std::io::copy(&mut entry.stdout, &mut sink)
+                .and_then(|bytes| sink.flush().map(|()| bytes));
+            output.forwarded = forwarded.ok() == Some(entry.header.stdout_bytes);
         }
         let errors = {
             let mut sink = std::io::stderr().lock();
-            sink.write_all(&entry.stderr).and_then(|()| sink.flush())
+            std::io::copy(&mut entry.stderr, &mut sink)
+                .and_then(|bytes| sink.flush().map(|()| bytes))
         };
         output.complete &= output.forwarded;
-        if errors.is_err() {
+        if errors.ok() != Some(entry.header.stderr_bytes) {
             output.complete = false;
             output
                 .problems
@@ -616,7 +609,7 @@ impl<'a> Session<'a> {
 
     /// The store's part once the real run's record is final: store a clean,
     /// completed run; record why not otherwise.
-    fn keep(&mut self, captured: Option<(Vec<u8>, Vec<u8>)>) {
+    fn keep(&mut self, captured: Option<(std::fs::File, Vec<u8>)>) {
         let plan = std::mem::replace(&mut self.plan, Plan::Off(String::new()));
         let use_of = |key, outcome, reason| StoreUse {
             key,
@@ -648,21 +641,9 @@ impl<'a> Session<'a> {
                         {
                             return Err("the solver identity changed during the run".into());
                         }
-                        let record = &self.record;
-                        let cbmc_ms = record
-                            .ended_unix_ms
-                            .unwrap_or(record.started_unix_ms)
-                            .saturating_sub(record.started_unix_ms)
-                            .saturating_sub(record.admission_wait_ms);
-                        store.put(&store::entry(
-                            key.clone(),
-                            record.exit_code.unwrap_or(-1),
-                            stdout,
-                            stderr,
-                            cbmc_ms,
-                            record.memory_peak_bytes.unwrap_or(u64::MAX),
-                            record.memory.unwrap_or(Memory::Unavailable),
-                        ))
+                        let header = store::Header::completed(key.clone(), &self.record, &stderr)
+                            .ok_or("stored process observation was incomplete")?;
+                        store.put(&header, stdout, stderr.as_slice(), self.deadline)
                     });
                 Some(match kept {
                     Ok(()) => use_of(Some(key), StoreOutcome::Stored, reason),
@@ -687,7 +668,7 @@ impl<'a> Session<'a> {
     fn finish(
         mut self,
         status: Option<ExitStatus>,
-        captured: Option<(Vec<u8>, Vec<u8>)>,
+        captured: Option<(std::fs::File, Vec<u8>)>,
     ) -> ExitCode {
         use std::os::unix::process::ExitStatusExt as _;
         #[cfg(target_os = "linux")]
@@ -786,7 +767,7 @@ fn forward(mut stdout: std::process::ChildStdout, path: &Path) -> Forwarded {
 impl Forwarded {
     /// Start the parser only after the observer has reaped the tool and
     /// cleaned up its descendants.
-    fn analyse(self, deadline: Instant, collect: bool) -> (Output, Option<Vec<u8>>) {
+    fn analyse(self, deadline: Instant, collect: bool) -> (Output, Option<std::fs::File>) {
         let Self { mut output, copy } = self;
         let (evidence, kept) = if let Some(mut copy) = copy {
             let evidence = copy
@@ -799,7 +780,7 @@ impl Forwarded {
                 {
                     // The same unlinked spool used by the parser. A cache
                     // allocation or read failure cannot change the stream.
-                    read_capture(copy, output.bytes)
+                    copy.rewind().ok().map(|()| copy)
                 } else {
                     None
                 };
@@ -828,24 +809,11 @@ impl Forwarded {
     }
 }
 
-fn read_capture(mut file: std::fs::File, bytes: u64) -> Option<Vec<u8>> {
-    if bytes > store::MAX_ENTRY_BYTES {
-        return None;
-    }
-    let size = usize::try_from(bytes).ok()?;
-    file.rewind().ok()?;
-    let mut buffer = Vec::new();
-    buffer.try_reserve_exact(size).ok()?;
-    buffer.resize(size, 0);
-    file.read_exact(&mut buffer).ok()?;
-    Some(buffer)
-}
-
 /// Keep cache capture allocation optional. Exhausting the capture budget or
 /// memory does not stop forwarding the live stream.
 fn retain_bytes(kept: &mut Option<Vec<u8>>, bytes: &[u8]) {
     if let Some(buffer) = kept.as_mut() {
-        if (buffer.len() as u64).saturating_add(bytes.len() as u64) > store::MAX_ENTRY_BYTES
+        if (buffer.len() as u64).saturating_add(bytes.len() as u64) > 64 << 20
             || buffer.try_reserve(bytes.len()).is_err()
         {
             *kept = None;

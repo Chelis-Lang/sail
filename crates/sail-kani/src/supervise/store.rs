@@ -8,8 +8,8 @@
 //! the key is normalized: two calls share an entry only when CBMC would read
 //! the same bytes with the same arguments from the same binaries.
 //!
-//! Each entry is one file, `<root>/v2/<k0k1>/<key>`: the header digest and
-//! JSON header each occupy one line, then stdout and stderr. Writes are
+//! Each entry is one file, `<root>/v3/<k0k1>/<key>`: the header digest and
+//! JSON header each occupy one line, then bounded, losslessly packed streams. Writes are
 //! atomic (a private temporary file, then a rename), so concurrent runs see a
 //! whole record from one original run. A
 //! read checks the key, lengths and all three digests; any problem is a miss
@@ -19,21 +19,23 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read, Seek as _, Write};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::Memory;
+use super::{Memory, Record};
 
 /// Store layout and key version.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Entry header kind.
 const ENTRY_KIND: &str = "sail-kani-cbmc-entry";
-/// The largest entry the store keeps: standard output and error together.
-pub const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum expanded output of one entry, stdout and stderr together.
+pub const MAX_ENTRY_BYTES: u64 = 2 << 30;
+const BLOCK_SIZE: usize = 256 << 10;
 const MAX_HEADER_BYTES: u64 = 64 * 1024;
 const HEADER_DIGEST_BYTES: usize = 65;
 const USAGE: &str = "usage";
@@ -89,14 +91,14 @@ pub struct Header {
 }
 
 /// One stored run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Entry {
     /// What the run was and how it ended.
     pub header: Header,
     /// Its exact standard output.
-    pub stdout: Vec<u8>,
+    pub stdout: File,
     /// Its exact standard error.
-    pub stderr: Vec<u8>,
+    pub stderr: File,
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -273,7 +275,12 @@ impl Store {
     /// The entry for `key`, when one is stored whole and unchanged. A damaged
     /// entry is removed and is a miss.
     #[must_use]
-    pub fn get(&self, key: &str) -> Option<Entry> {
+    pub fn get(
+        &self,
+        key: &str,
+        deadline: Instant,
+        accepts: impl FnOnce(&Header) -> bool,
+    ) -> Option<Entry> {
         if !valid_key(key) {
             return None;
         }
@@ -290,13 +297,18 @@ impl Store {
         )
         .ok()?;
         let file = File::from(file);
-        if let Ok(entry) = read_entry(&file, key) {
-            // Least recently used is by modification time; best effort.
-            let _ = file.set_modified(std::time::SystemTime::now());
-            Some(entry)
-        } else {
-            let _ = std::fs::remove_file(&path);
-            None
+        match self.read_entry(&file, key, deadline, accepts) {
+            Ok(Some(entry)) => {
+                let _ = file.set_modified(std::time::SystemTime::now());
+                Some(entry)
+            }
+            Ok(None) => None,
+            Err(_) => {
+                if Instant::now() < deadline {
+                    let _ = std::fs::remove_file(&path);
+                }
+                None
+            }
         }
     }
 
@@ -305,16 +317,20 @@ impl Store {
     ///
     /// # Errors
     /// When the entry is too large or cannot be written.
-    pub fn put(&self, entry: &Entry) -> Result<(), String> {
-        let key = &entry.header.key;
+    pub fn put(
+        &self,
+        header: &Header,
+        mut stdout: impl Read,
+        mut stderr: impl Read,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        let key = &header.key;
         if !valid_key(key) {
             return Err("invalid key".into());
         }
-        let body = entry.stdout.len() as u64 + entry.stderr.len() as u64;
-        if body > MAX_ENTRY_BYTES || body > self.max_bytes / 4 {
-            return Err("the run's output exceeds the store's entry bound".into());
-        }
-        let mut header = serde_json::to_vec(&entry.header).map_err(|e| e.to_string())?;
+        check_sizes(header)?;
+        let [stdout_stream, stderr_stream] = header.streams();
+        let mut header = serde_json::to_vec(header).map_err(|e| e.to_string())?;
         header.push(b'\n');
         let digest = sha256(&header);
         let shard = self.directory.join(&key[..2]);
@@ -335,10 +351,15 @@ impl Store {
             file.write_all(digest.as_bytes())
                 .and_then(|()| file.write_all(b"\n"))
                 .and_then(|()| file.write_all(&header))
-                .and_then(|()| file.write_all(&entry.stdout))
-                .and_then(|()| file.write_all(&entry.stderr))
                 .map_err(|error| error.to_string())?;
-            let bytes = HEADER_DIGEST_BYTES as u64 + header.len() as u64 + body;
+            let prefix = HEADER_DIGEST_BYTES as u64 + header.len() as u64;
+            let mut remaining = (self.max_bytes / 4)
+                .checked_sub(prefix)
+                .ok_or("the packed header exceeds the store's entry bound")?;
+            let mut codec = Blocks::new(deadline)?;
+            codec.encode(&mut stdout, &mut file, stdout_stream, &mut remaining)?;
+            codec.encode(&mut stderr, &mut file, stderr_stream, &mut remaining)?;
+            let bytes = file.metadata().map_err(|error| error.to_string())?.len();
             self.publish(&temporary, &self.path(key), bytes)
         })();
         if let Err(error) = written {
@@ -453,106 +474,256 @@ impl Store {
         }
         usage
     }
+
+    fn read_entry(
+        &self,
+        file: &File,
+        key: &str,
+        deadline: Instant,
+        accepts: impl FnOnce(&Header) -> bool,
+    ) -> Result<Option<Entry>, String> {
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        if !metadata.is_file()
+            || metadata.mode() & 0o077 != 0
+            || metadata.uid() != rustix::process::geteuid().as_raw()
+        {
+            return Err("entry is not a private regular file".into());
+        }
+        let length = metadata.len();
+        if length > MAX_ENTRY_BYTES + MAX_HEADER_BYTES + HEADER_DIGEST_BYTES as u64 {
+            return Err("entry exceeds its bound".into());
+        }
+        let mut reader = BufReader::new(file);
+        let mut digest = [0; HEADER_DIGEST_BYTES];
+        reader.read_exact(&mut digest).map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(usize::try_from(MAX_HEADER_BYTES).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        let Some(b'\n') = (&mut reader)
+            .take(MAX_HEADER_BYTES)
+            .read_until(b'\n', &mut bytes)
+            .map_err(|e| e.to_string())
+            .map(|_| bytes.last().copied())?
+        else {
+            return Err("entry has no header line".into());
+        };
+        let digest_end = HEADER_DIGEST_BYTES - 1;
+        if digest[digest_end] != b'\n' || &digest[..digest_end] != sha256(&bytes).as_bytes() {
+            return Err("entry header digest does not match".into());
+        }
+        let header: Header = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if header.kind != ENTRY_KIND
+            || header.version != VERSION
+            || header.key != key
+            || header.memory != Memory::Cgroup
+            || !matches!(header.exit_code, 0 | 10)
+        {
+            return Err("entry header does not match".into());
+        }
+        check_sizes(&header)?;
+        if !accepts(&header) {
+            return Ok(None);
+        }
+        let mut codec = Blocks::new(deadline)?;
+        let [stdout, stderr] = header.streams();
+        let stdout = self.decode_stream(&mut reader, &mut codec, key, stdout)?;
+        let stderr = self.decode_stream(&mut reader, &mut codec, key, stderr)?;
+        if !reader.fill_buf().map_err(|e| e.to_string())?.is_empty() {
+            return Err("entry has trailing bytes".into());
+        }
+        Ok(Some(Entry {
+            header,
+            stdout,
+            stderr,
+        }))
+    }
+
+    fn decode_stream(
+        &self,
+        reader: &mut impl Read,
+        codec: &mut Blocks,
+        key: &str,
+        stream: Stream<'_>,
+    ) -> Result<File, String> {
+        let path = self.directory.join("tmp").join(format!(
+            "{key}-{}.{}.{}",
+            stream.name,
+            std::process::id(),
+            super::unix_ms()
+        ));
+        let mut spool = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| e.to_string())?;
+        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+        codec.decode(reader, &mut spool, stream)?;
+        spool.rewind().map_err(|e| e.to_string())?;
+        Ok(spool)
+    }
 }
 
-fn read_entry(file: &File, key: &str) -> Result<Entry, String> {
-    let metadata = file.metadata().map_err(|e| e.to_string())?;
-    if !metadata.is_file()
-        || metadata.mode() & 0o077 != 0
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-    {
-        return Err("entry is not a private regular file".into());
+fn check_sizes(header: &Header) -> Result<(), String> {
+    if header.stdout_bytes.saturating_add(header.stderr_bytes) > MAX_ENTRY_BYTES {
+        return Err("the run's output exceeds the store's entry bound".into());
     }
-    let length = metadata.len();
-    if length > MAX_ENTRY_BYTES + MAX_HEADER_BYTES + HEADER_DIGEST_BYTES as u64 {
-        return Err("entry exceeds its bound".into());
-    }
-    let mut reader = BufReader::new(file);
-    let mut digest = [0; HEADER_DIGEST_BYTES];
-    reader.read_exact(&mut digest).map_err(|e| e.to_string())?;
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(usize::try_from(MAX_HEADER_BYTES).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    let Some(b'\n') = (&mut reader)
-        .take(MAX_HEADER_BYTES)
-        .read_until(b'\n', &mut bytes)
-        .map_err(|e| e.to_string())
-        .map(|_| bytes.last().copied())?
-    else {
-        return Err("entry has no header line".into());
-    };
-    let digest_end = HEADER_DIGEST_BYTES - 1;
-    if digest[digest_end] != b'\n' || &digest[..digest_end] != sha256(&bytes).as_bytes() {
-        return Err("entry header digest does not match".into());
-    }
-    let header: Header = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    if header.kind != ENTRY_KIND
-        || header.version != VERSION
-        || header.key != key
-        || header.memory != Memory::Cgroup
-        || !matches!(header.exit_code, 0 | 10)
-    {
-        return Err("entry header does not match".into());
-    }
-    let body = header
-        .stdout_bytes
-        .checked_add(header.stderr_bytes)
-        .ok_or("entry length overflow")?;
-    if body > MAX_ENTRY_BYTES || body + bytes.len() as u64 + HEADER_DIGEST_BYTES as u64 != length {
-        return Err("entry length does not match its header".into());
-    }
-    let mut read_stream = |size: u64| -> Result<Vec<u8>, String> {
-        let size = usize::try_from(size).map_err(|e| e.to_string())?;
-        let mut stream = Vec::new();
-        stream.try_reserve_exact(size).map_err(|e| e.to_string())?;
-        stream.resize(size, 0);
-        reader.read_exact(&mut stream).map_err(|e| e.to_string())?;
-        Ok(stream)
-    };
-    let stdout = read_stream(header.stdout_bytes)?;
-    let stderr = read_stream(header.stderr_bytes)?;
-    if !reader.fill_buf().map_err(|e| e.to_string())?.is_empty()
-        || sha256(&stdout) != header.stdout_sha256
-        || sha256(&stderr) != header.stderr_sha256
-    {
-        return Err("entry digest does not match its header".into());
-    }
-    Ok(Entry {
-        header,
-        stdout,
-        stderr,
-    })
+    Ok(())
 }
 
-/// A new entry for a completed run.
-#[must_use]
-pub fn entry(
-    key: String,
-    exit_code: i32,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-    cbmc_ms: u64,
-    peak_bytes: u64,
-    memory: Memory,
-) -> Entry {
-    Entry {
-        header: Header {
+#[derive(Clone, Copy)]
+struct Stream<'a> {
+    name: &'static str,
+    bytes: u64,
+    sha: &'a str,
+}
+
+/// Two reusable bounded buffers. Each block is encoded as a little-endian
+/// packed size followed by bytes. Equal packed and expanded size denotes a
+/// literal block. The checked header determines exactly how much to expand.
+struct Blocks {
+    raw: Vec<u8>,
+    packed: Vec<u8>,
+    deadline: Instant,
+}
+
+impl Blocks {
+    fn new(deadline: Instant) -> Result<Self, String> {
+        fn buffer(size: usize) -> Result<Vec<u8>, String> {
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(size)
+                .map_err(|error| error.to_string())?;
+            bytes.resize(size, 0);
+            Ok(bytes)
+        }
+        Ok(Self {
+            raw: buffer(BLOCK_SIZE)?,
+            packed: buffer(lz4_flex::block::get_maximum_output_size(BLOCK_SIZE))?,
+            deadline,
+        })
+    }
+
+    fn encode(
+        &mut self,
+        source: &mut impl Read,
+        sink: &mut impl Write,
+        stream: Stream<'_>,
+        remaining: &mut u64,
+    ) -> Result<(), String> {
+        let mut digest = Sha256::new();
+        let mut total = stream.bytes;
+        while total > 0 {
+            if Instant::now() >= self.deadline {
+                return Err("result-store deadline reached".into());
+            }
+            let count = usize::try_from(total.min(BLOCK_SIZE as u64)).map_err(|e| e.to_string())?;
+            let data = &mut self.raw[..count];
+            source.read_exact(data).map_err(|e| e.to_string())?;
+            digest.update(&*data);
+            let packed = lz4_flex::block::compress_into(&*data, &mut self.packed)
+                .map_err(|e| e.to_string())?;
+            let block = if packed < count {
+                &self.packed[..packed]
+            } else {
+                &*data
+            };
+            let length = u32::try_from(block.len()).map_err(|e| e.to_string())?;
+            *remaining = remaining
+                .checked_sub(u64::from(length) + 4)
+                .ok_or("the packed output exceeds the store's entry bound")?;
+            sink.write_all(&length.to_le_bytes())
+                .and_then(|()| sink.write_all(block))
+                .map_err(|e| e.to_string())?;
+            total -= count as u64;
+        }
+        if source.read(&mut [0]).map_err(|e| e.to_string())? != 0
+            || format!("{:x}", digest.finalize()) != stream.sha
+        {
+            return Err("capture size or digest changed".into());
+        }
+        Ok(())
+    }
+
+    fn decode(
+        &mut self,
+        source: &mut impl Read,
+        sink: &mut impl Write,
+        stream: Stream<'_>,
+    ) -> Result<(), String> {
+        let mut digest = Sha256::new();
+        let mut total = stream.bytes;
+        while total > 0 {
+            if Instant::now() >= self.deadline {
+                return Err("result-store deadline reached".into());
+            }
+            let count = usize::try_from(total.min(BLOCK_SIZE as u64)).map_err(|e| e.to_string())?;
+            let mut size = [0; 4];
+            source.read_exact(&mut size).map_err(|e| e.to_string())?;
+            let size = usize::try_from(u32::from_le_bytes(size)).map_err(|e| e.to_string())?;
+            if size == 0 || size > count {
+                return Err("encoded block length is invalid".into());
+            }
+            let data = &mut self.raw[..count];
+            if size == count {
+                source.read_exact(data).map_err(|e| e.to_string())?;
+            } else {
+                let packed = &mut self.packed[..size];
+                source.read_exact(packed).map_err(|e| e.to_string())?;
+                let expanded =
+                    lz4_flex::block::decompress_into(packed, data).map_err(|e| e.to_string())?;
+                if expanded != count {
+                    return Err("decoded block length does not match".into());
+                }
+            }
+            digest.update(&*data);
+            sink.write_all(data).map_err(|e| e.to_string())?;
+            total -= count as u64;
+        }
+        if format!("{:x}", digest.finalize()) != stream.sha {
+            return Err("entry digest does not match its header".into());
+        }
+        Ok(())
+    }
+}
+
+impl Header {
+    fn streams(&self) -> [Stream<'_>; 2] {
+        [
+            Stream {
+                name: "stdout",
+                bytes: self.stdout_bytes,
+                sha: &self.stdout_sha256,
+            },
+            Stream {
+                name: "stderr",
+                bytes: self.stderr_bytes,
+                sha: &self.stderr_sha256,
+            },
+        ]
+    }
+
+    pub(super) fn completed(key: String, record: &Record, stderr: &[u8]) -> Option<Self> {
+        let output = record.output.as_ref()?;
+        Some(Self {
             kind: ENTRY_KIND.into(),
             version: VERSION,
             key,
-            exit_code,
-            stdout_bytes: stdout.len() as u64,
-            stdout_sha256: sha256(&stdout),
+            exit_code: record.exit_code?,
+            stdout_bytes: output.bytes,
+            stdout_sha256: output.sha256.clone(),
             stderr_bytes: stderr.len() as u64,
-            stderr_sha256: sha256(&stderr),
+            stderr_sha256: sha256(stderr),
             created_unix_ms: super::unix_ms(),
-            cbmc_ms,
-            peak_bytes,
-            memory,
-        },
-        stdout,
-        stderr,
+            cbmc_ms: record
+                .ended_unix_ms?
+                .saturating_sub(record.started_unix_ms)
+                .saturating_sub(record.admission_wait_ms),
+            peak_bytes: record.memory_peak_bytes?,
+            memory: record.memory?,
+        })
     }
 }
 

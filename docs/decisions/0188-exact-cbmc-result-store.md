@@ -33,6 +33,16 @@ original bounded result. This layer provides no project-closure authentication.
 Use `--no-store` to disable it and `--store-max SIZE` to set its disk budget.
 The default is 4 GiB, with least-recently-used eviction.
 
+The S4 seed emitted 1.03 GB of original CBMC stdout for one harness.
+Keep expanded streams in private unlinked spools and encode fixed 256 KiB
+blocks with `lz4_flex` 0.14.2, the version already locked through D.I.V.E.
+This adds a direct `sail-kani` dependency using the safe, checked block
+codec. There is no frame dependency. Reject any block with invalid lengths
+and rehash the fully expanded streams before replay. The entry allows up to
+2 GiB expanded and charges the packed bytes against the disk budget. Blocks
+are preserved verbatim when compression does not shrink them. No solver
+input or output is normalized.
+
 ## Consequences
 
 A history run still builds and instruments the current project. Its speedup
