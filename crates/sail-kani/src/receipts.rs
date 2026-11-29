@@ -129,6 +129,7 @@ pub(crate) struct Prepared<'s> {
     store: &'s Store,
     key: String,
     started: SystemTime,
+    target: PathBuf,
     workspace_root: PathBuf,
     manifests: Vec<PathBuf>,
 }
@@ -240,6 +241,7 @@ pub(crate) fn prepare<'s>(
         store,
         key: sha256(&framed),
         started,
+        target: PathBuf::from(identity.target),
         workspace_root,
         manifests,
     })
@@ -334,6 +336,13 @@ impl Hit {
     }
 }
 
+/// A damaged receipt can fall through to live verification. A target whose
+/// freshness could not be repaired must not be used after matching a receipt.
+pub(crate) enum LookupError {
+    Capture(String),
+    Target(String),
+}
+
 fn relocate(value: &mut Value, old: &str, new: &str) {
     match value {
         Value::String(text) if text.contains(old) => *text = text.replace(old, new),
@@ -413,20 +422,22 @@ pub(crate) struct Run<'a> {
 
 impl Prepared<'_> {
     /// Repair contradicted Cargo freshness before invoking the real driver.
-    pub(crate) fn refresh_target(&self, target: &Path) -> Result<(), Status> {
-        closure::invalidate_stale(target, &self.workspace_root)
+    pub(crate) fn refresh_target(&self) -> Result<(), Status> {
+        closure::invalidate_stale(&self.target, &self.workspace_root)
             .map_err(|reason| Status::not_stored("SAIL6361", reason))
     }
 
     /// The newest receipt of this request whose closure is current, with its
-    /// captures verified. `Err` holds why a current receipt was refused.
-    pub(crate) fn lookup(&self) -> Result<Option<Hit>, String> {
+    /// captures verified. Repair the kept target even though replay skips Cargo.
+    pub(crate) fn lookup(&self) -> Result<Option<Hit>, LookupError> {
         let mut memo = std::collections::BTreeMap::new();
         for (directory, receipt) in self.store.candidates(&self.key) {
             if !closure::current(&receipt.closure, &mut memo) {
                 continue;
             }
-            let blobs = Store::blobs(&directory, &receipt)?;
+            let blobs = Store::blobs(&directory, &receipt).map_err(LookupError::Capture)?;
+            closure::invalidate_stale(&self.target, &self.workspace_root)
+                .map_err(LookupError::Target)?;
             let status = Status::Hit {
                 key: self.key.clone(),
                 receipt: receipt.closure_sha256.clone(),

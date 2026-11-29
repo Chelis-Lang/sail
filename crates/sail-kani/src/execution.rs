@@ -36,7 +36,7 @@ use sha2::{Digest as _, Sha256};
 
 pub use crate::arguments::{Argument, SOLVERS, UNSTABLE_FEATURES};
 use crate::discovery::{Attributes, Discovered};
-use crate::receipts::{Prepared, RunObservations, Status};
+use crate::receipts::{LookupError, Prepared, RunObservations, Status};
 
 use crate::supervise::verdict::{Supervision, Verdict};
 use crate::supervise::{Cgroup, Prior};
@@ -951,7 +951,12 @@ fn lookup<'s>(
                 Err(reason) => reason,
             }
         }
-        Err(reason) => reason,
+        Err(LookupError::Capture(reason)) => reason,
+        Err(LookupError::Target(reason)) => {
+            return Err(refuse(format!(
+                "cannot repair the kept Cargo target before replay: {reason}"
+            )));
+        }
     };
     set_aside(&directory)?;
     let directory = new_directory(destination)?;
@@ -978,13 +983,12 @@ fn canonical_inputs(request: &Request<'_>) -> Result<(PathBuf, PathBuf), Error> 
     Ok((project, cargo_home))
 }
 
-fn refresh_for_live<'s>(
-    prepared: Option<Prepared<'s>>,
+fn refresh_for_live(
+    prepared: Option<Prepared<'_>>,
     receipt: Status,
-    target: &Path,
-) -> (Option<Prepared<'s>>, Status) {
+) -> (Option<Prepared<'_>>, Status) {
     match prepared {
-        Some(prepared) => match prepared.refresh_target(target) {
+        Some(prepared) => match prepared.refresh_target() {
             Ok(()) => (Some(prepared), receipt),
             Err(status) => (None, status),
         },
@@ -1043,7 +1047,7 @@ fn attempt<'s>(
         },
         _ => (directory, receipt),
     };
-    let (prepared, receipt) = refresh_for_live(prepared, receipt, target.directory());
+    let (prepared, receipt) = refresh_for_live(prepared, receipt);
     let supervised = supervise(target, request, &directory)?;
     let invocation = invocation(
         stage,

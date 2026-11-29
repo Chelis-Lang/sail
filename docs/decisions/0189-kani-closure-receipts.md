@@ -29,7 +29,9 @@ that the original request and its entire admitted input closure are current.
   When a file changed after
   the invocation but its mtime
   could still make Cargo consider it fresh, invalidate that owned Cargo unit's
-  fingerprint before running the ordinary driver. Accept compiler
+  fingerprint before running the ordinary driver or accepting a receipt hit.
+  This leaves the target ready for the next live run after a revert. Refuse
+  the hit if the target cannot be repaired. Accept compiler
   environment observations only for fixed request variables or Cargo
   package identity established by the closure. Custom build
   scripts and native compiler plug-ins are ineligible without authenticated

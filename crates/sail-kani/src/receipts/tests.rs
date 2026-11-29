@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use super::closure::{self, Entry, Probe, Refusal, Sources};
 use super::store::{self, Blob, Receipt, Store};
-use super::{Status, file_sha256};
+use super::{LookupError, Prepared, Status, file_sha256};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -334,6 +334,61 @@ fn a_restored_mtime_invalidates_only_its_owned_fingerprint() -> Result {
         fixture.collect(Fixture::later()),
         Err(Refusal::Ineligible(_))
     ));
+    Ok(())
+}
+
+#[test]
+fn a_receipt_hit_after_revert_leaves_cargo_dirty_for_the_next_live_run() -> Result {
+    let fixture = Fixture::new()?;
+    let store = Store::open(&fixture.root)?;
+    let key = store::sha256(b"restored-mtime request");
+    let entries = fixture
+        .collect(Fixture::later())
+        .map_err(|error| format!("{error:?}"))?;
+    store.publish(&receipt(&key, entries, 1, &[])?, &[])?;
+    let prepared = Prepared {
+        store: &store,
+        key,
+        started: SystemTime::now(),
+        target: fixture.target.clone(),
+        workspace_root: fixture.project.clone(),
+        manifests: fixture.manifests.clone(),
+    };
+    let source = fixture.project.join("src/lib.rs");
+    let original = std::fs::read_to_string(&source)?;
+    let original_mtime = std::fs::metadata(&source)?.modified()?;
+    let unit = fixture
+        .target
+        .join("kani/x86_64-unknown-linux-gnu/debug/build/pkg/aaaaaaaaaaaaaaaa");
+    let fingerprint = unit.join("fingerprint");
+    let stamp = fingerprint.join("invoked.timestamp");
+
+    write(&source, "mod n;\n")?;
+    // Model the live run of the edited source. The kept unit now describes
+    // the edit, while the original receipt still describes the older source.
+    write(&stamp, "")?;
+    write(&unit.join("out/pkg-aaaa.d"), "pkg-aaaa.d: src/lib.rs\n")?;
+    assert!(matches!(prepared.lookup(), Ok(None)));
+    std::thread::sleep(Duration::from_millis(5));
+    write(&source, &original)?;
+    std::fs::File::options()
+        .write(true)
+        .open(&source)?
+        .set_modified(original_mtime)?;
+    assert!(fingerprint.exists());
+
+    assert!(matches!(prepared.lookup(), Ok(Some(_))));
+    assert!(!fingerprint.exists(), "a later live run needs to rebuild");
+    assert!(
+        fixture
+            .target
+            .join("kani/x86_64-unknown-linux-gnu/debug/build/dep/bbbbbbbbbbbbbbbb/fingerprint")
+            .exists()
+    );
+
+    // A matching receipt cannot bypass an unrepairable target.
+    std::fs::create_dir(&fingerprint)?;
+    assert!(matches!(prepared.lookup(), Err(LookupError::Target(_))));
     Ok(())
 }
 
