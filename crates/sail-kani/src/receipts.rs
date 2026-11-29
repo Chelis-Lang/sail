@@ -441,6 +441,7 @@ impl Prepared<'_> {
             cargo_home: run.cargo_home,
             workspace_root: &self.workspace_root,
             manifests: &self.manifests,
+            discovered: run.discovered,
             started: self.started,
         };
         let entries = match closure::collect(&sources) {

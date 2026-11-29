@@ -211,6 +211,8 @@ pub(super) struct Sources<'a> {
     pub(super) workspace_root: &'a Path,
     /// Every workspace member's manifest path from `cargo metadata`.
     pub(super) manifests: &'a [PathBuf],
+    /// Codegen metadata selected by the run's observed GOTO outputs.
+    pub(super) discovered: &'a [PathBuf],
     /// When the run started; nothing outside the target may be newer.
     pub(super) started: SystemTime,
 }
@@ -304,7 +306,11 @@ pub(super) fn invalidate_stale(target: &Path, workspace_root: &Path) -> Result<(
     };
     let mut stale = BTreeSet::new();
     for dep_info in walk(target, "out", |name| suffixed(name, "d")).map_err(report)? {
-        let (fingerprint, observed) = compiler_observation(&dep_info).map_err(report)?;
+        let Some((fingerprint, observed)) = compiler_observation(&dep_info).map_err(report)? else {
+            // A deliberately invalidated unit cannot be fresh. Cargo will
+            // create its fingerprint if the next run actually needs it.
+            continue;
+        };
         let info = parse_dep_info(&read_text(&dep_info).map_err(report)?);
         if info.inputs.is_empty() {
             return Err(format!("{} has no compiler inputs", dep_info.display()));
@@ -332,7 +338,7 @@ pub(super) fn invalidate_stale(target: &Path, workspace_root: &Path) -> Result<(
 /// The original Cargo invocation and its private fingerprint directory for
 /// the pinned Cargo layout. This is positive evidence even on a first receipt
 /// recorded over a pre-existing kept target.
-fn compiler_observation(dep_info: &Path) -> Result<(PathBuf, SystemTime), Refusal> {
+fn compiler_observation(dep_info: &Path) -> Result<Option<(PathBuf, SystemTime)>, Refusal> {
     let refuse = || {
         Refusal::Ineligible(format!(
             "unrecognized Cargo compiler observation: {}",
@@ -355,11 +361,19 @@ fn compiler_observation(dep_info: &Path) -> Result<(PathBuf, SystemTime), Refusa
     }
     let uid = rustix::process::geteuid().as_raw();
     let fingerprint = unit.join("fingerprint");
-    for path in [unit, out, &fingerprint] {
+    for path in [unit, out] {
         let meta = std::fs::symlink_metadata(path).map_err(|_| refuse())?;
         if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o002 != 0 {
             return Err(refuse());
         }
+    }
+    let meta = match std::fs::symlink_metadata(&fingerprint) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(refuse()),
+    };
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o002 != 0 {
+        return Err(refuse());
     }
     let invocation =
         std::fs::symlink_metadata(fingerprint.join("invoked.timestamp")).map_err(|_| refuse())?;
@@ -372,7 +386,7 @@ fn compiler_observation(dep_info: &Path) -> Result<(PathBuf, SystemTime), Refusa
     if record.modified().map_err(|_| refuse())? < observed {
         return Err(refuse());
     }
-    Ok((fingerprint, observed))
+    Ok(Some((fingerprint, observed)))
 }
 
 /// Collect and observe the closure of the run that just finished.
@@ -420,6 +434,11 @@ impl Paths {
     /// Compiler inputs of every unit in the kept target. Older units may add
     /// probes and cause a miss, but cannot authorize reuse on their own.
     fn compiler_inputs(&mut self, sources: &Sources<'_>) -> Result<(), Refusal> {
+        let mut selected = selected_dep_info(sources)?;
+        let packages: BTreeSet<PathBuf> = selected
+            .iter()
+            .filter_map(|path| path.ancestors().nth(3).map(Path::to_path_buf))
+            .collect();
         let mut project_read = false;
         for dep_info in walk(sources.target, "out", |name| suffixed(name, "d"))? {
             if dep_info
@@ -431,8 +450,23 @@ impl Paths {
                     dep_info.display()
                 )));
             }
+            if !selected.remove(&dep_info)
+                && dep_info
+                    .ancestors()
+                    .nth(3)
+                    .is_some_and(|path| packages.contains(path))
+            {
+                // Another selection of this package can leave old units in
+                // the target. The observed GOTO proves which unit this run used.
+                continue;
+            }
             let info = parse_dep_info(&read_text(&dep_info)?);
-            let (_, observed) = compiler_observation(&dep_info)?;
+            let (_, observed) = compiler_observation(&dep_info)?.ok_or_else(|| {
+                Refusal::Ineligible(format!(
+                    "missing Cargo compiler observation: {}",
+                    dep_info.display()
+                ))
+            })?;
             for input in &info.inputs {
                 let path = absolute(input, sources.workspace_root);
                 // Cargo treats some registry sources as immutable and may skip
@@ -451,7 +485,7 @@ impl Paths {
                 self.required.insert(path);
             }
         }
-        if project_read {
+        if project_read && selected.is_empty() {
             Ok(())
         } else {
             Err(Refusal::Ineligible(
@@ -555,6 +589,29 @@ impl Paths {
         order(&mut entries, sources.workspace_root);
         Ok(entries)
     }
+}
+
+fn selected_dep_info(sources: &Sources<'_>) -> Result<BTreeSet<PathBuf>, Refusal> {
+    if sources.discovered.is_empty() {
+        return Err(Refusal::Ineligible(
+            "no observed harness codegen units".into(),
+        ));
+    }
+    sources
+        .discovered
+        .iter()
+        .map(|path| {
+            let stem = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(".kani-metadata.json"))
+                .filter(|_| path.starts_with(sources.target))
+                .ok_or_else(|| {
+                    Refusal::Ineligible(format!("unrecognized codegen unit {}", path.display()))
+                })?;
+            Ok(path.with_file_name(format!("{stem}.d")))
+        })
+        .collect()
 }
 
 fn compiler_input_fresh(path: &Path, observed: SystemTime) -> Result<(), Refusal> {

@@ -134,6 +134,9 @@ impl Fixture {
             cargo_home: &self.cargo_home,
             workspace_root: &self.project,
             manifests: &self.manifests,
+            discovered: &[self.target.join(
+                "kani/x86_64-unknown-linux-gnu/debug/build/pkg/aaaaaaaaaaaaaaaa/out/pkg-aaaa.kani-metadata.json",
+            )],
             started,
         })
     }
@@ -281,6 +284,29 @@ fn a_restored_mtime_invalidates_only_its_owned_fingerprint() -> Result {
     closure::invalidate_stale(&fixture.target, &fixture.project)?;
     assert!(!project.exists());
     assert!(dependency.exists());
+    closure::invalidate_stale(&fixture.target, &fixture.project)?;
+    assert!(matches!(
+        fixture.collect(Fixture::later()),
+        Err(Refusal::Ineligible(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn unrelated_selections_of_the_observed_package_cannot_authorize_or_block_storage() -> Result {
+    let fixture = Fixture::new()?;
+    write(
+        &fixture
+            .target
+            .join("kani/x86_64-unknown-linux-gnu/debug/build/pkg/cccccccccccccccc/out/pkg-cccc.d"),
+        "pkg-cccc.d: src/obsolete.rs\n",
+    )?;
+    assert!(fixture.collect(Fixture::later()).is_ok());
+    std::fs::remove_file(
+        fixture
+            .target
+            .join("kani/x86_64-unknown-linux-gnu/debug/build/pkg/aaaaaaaaaaaaaaaa/out/pkg-aaaa.d"),
+    )?;
     assert!(matches!(
         fixture.collect(Fixture::later()),
         Err(Refusal::Ineligible(_))

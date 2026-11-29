@@ -20,7 +20,10 @@ that the original request and its entire admitted input closure are current.
   the live run.
 - Bind compiler dep-info, manifests, lock and configuration files and source
   directory listings. Require paired dep-info and invocation stamps from the
-  pinned Cargo layout. When a file changed after the invocation but its mtime
+  pinned Cargo layout. Choose the harness package units through the actual
+  GOTO paths and their codegen metadata. Other selections of those same
+  packages cannot establish receipt currentness. When a file changed after
+  the invocation but its mtime
   could still make Cargo consider it fresh, invalidate that owned Cargo unit's
   fingerprint before running the ordinary driver. Custom build
   scripts and native compiler plug-ins are ineligible without authenticated
