@@ -168,7 +168,7 @@ fn parse_json<'de, R: serde_json::de::Read<'de>>(
 }
 
 const SUMMARY_LIMIT: usize = 64 * 1024;
-const SMALL_CAPTURE_LIMIT: usize = 8 * 1024 * 1024;
+const SMALL_CAPTURE_LIMIT: usize = 32 * 1024 * 1024;
 
 /// Analyse captured CBMC output in a separate instance of the supervisor.
 pub(super) fn isolated(input: impl Into<Stdio>, deadline: Instant) -> Result<Output, String> {
@@ -248,15 +248,18 @@ pub(super) fn worker() -> ExitCode {
     };
     let stdin = std::io::stdin();
     let input = stdin.lock();
-    let small = rustix::fs::fstat(&stdin).is_ok_and(|stat| {
-        rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile
-            && u64::try_from(stat.st_size).is_ok_and(|size| size <= SMALL_CAPTURE_LIMIT as u64)
-    });
-    let parsed = if small {
+    let small_size = rustix::fs::fstat(&stdin)
+        .ok()
+        .filter(|stat| {
+            rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile
+        })
+        .and_then(|stat| usize::try_from(stat.st_size).ok())
+        .filter(|size| *size <= SMALL_CAPTURE_LIMIT);
+    let mut bytes = Vec::new();
+    let parsed = if small_size.is_some_and(|size| bytes.try_reserve_exact(size + 1).is_ok()) {
         // A capture is complete before the worker opens it. Cap even a file
         // that grows after fstat. Borrowing the bytes is faster than serde's
         // reader path and the whole allocation lives in the worker.
-        let mut bytes = Vec::new();
         if input
             .take((SMALL_CAPTURE_LIMIT + 1) as u64)
             .read_to_end(&mut bytes)
