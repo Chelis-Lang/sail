@@ -26,6 +26,10 @@ pub(crate) fn route(record: &Record) -> Result<&'static str, String> {
     if format!("{:x}", digest.finalize()) != record.argv_sha256 {
         return Err("CBMC solver route does not bind its exact arguments".into());
     }
+    let effective: Vec<OsString> = record.argv.iter().map(OsString::from).collect();
+    if !store::known_arguments(&effective) {
+        return Err("CBMC arguments are outside the pinned SAT receipt profile".into());
+    }
     let mut args = Vec::with_capacity(record.argv.len());
     let mut kissat = false;
     let mut original = record.argv.iter().map(String::as_str);
@@ -36,9 +40,6 @@ pub(crate) fn route(record: &Record) -> Result<&'static str, String> {
             }
             kissat = true;
         } else {
-            if arg != "--sat-solver" && store::solver_option(arg) {
-                return Err("CBMC used another backend option outside the receipt profile".into());
-            }
             args.push(OsString::from(arg));
         }
     }

@@ -72,6 +72,17 @@ fn solver_identity_names_builtin_and_hashed_external_solvers()
     assert!(solver(&args(&["-external-sat-solver", "kissat"]), None).is_err());
     assert!(solver(&args(&["--external-sat-solver=kissat"]), None).is_err());
     assert!(solver(&args(&["--dimacs"]), None).is_err());
+    assert!(solver(&args(&["--incremental-loop", "fixture-loop"]), None).is_err());
+    assert!(solver(&args(&["--unrecognized", "one.out"]), None).is_err());
+    assert!(solver(&args(&["--unwind", "--sat-solver", "cadical"]), None).is_err());
+    assert!(solver(&args(&["--object-bits", "16", "a.out", "b.out"]), None).is_err());
+    assert!(
+        solver(
+            &args(&["--object-bits", "16", "a.out", "--unwind", "8", "--json-ui"]),
+            None
+        )
+        .is_ok()
+    );
     let directory = root("solver");
     std::fs::create_dir_all(&directory)?;
     std::fs::write(directory.join("kissat"), b"one")?;
