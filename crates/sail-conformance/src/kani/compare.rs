@@ -167,7 +167,7 @@ fn staged(record: &KaniRunRecord) -> KaniRunRecord {
 }
 
 /// `to` written relative to the directory `from` (`../../x/y`), both absolute.
-fn relative_path(from: &Path, to: &Path) -> Option<String> {
+pub(super) fn relative_path(from: &Path, to: &Path) -> Option<String> {
     let (from, to): (Vec<_>, Vec<_>) = (from.components().collect(), to.components().collect());
     let common = from.iter().zip(&to).take_while(|(x, y)| x == y).count();
     if common == 0 || common == to.len() {
@@ -343,7 +343,7 @@ fn align(a: &KaniRunRecord, b: &mut KaniRunRecord) -> bool {
     moved
 }
 
-const VTABLE_CHECK: &str = "Correct CBMC vtable size";
+pub(super) const VTABLE_CHECK: &str = "Correct CBMC vtable size";
 
 /// A line of one CBMC solver round in its regular output.
 fn solver_round(line: &str) -> bool {
