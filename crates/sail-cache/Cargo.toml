@@ -13,6 +13,8 @@ homepage = "https://github.com/Chelis-Lang/sail"
 [dependencies]
 sail-acceptance.workspace = true
 ed25519-dalek.workspace = true
+# Security floor for the backend selected by ed25519-dalek (ADR 0194).
+curve25519-dalek.workspace = true
 sail-key.workspace = true
 sail-smtlib.workspace = true
 serde.workspace = true
