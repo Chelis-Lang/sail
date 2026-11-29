@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::PermissionsExt as _;
 
 fn root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("sail-kani-store-{name}-{}", std::process::id()));
@@ -67,18 +68,38 @@ fn solver_identity_names_builtin_and_hashed_external_solvers()
     assert!(solver(&args(&["--sat-solver", "a", "--sat-solver", "b"]), None).is_err());
     assert!(solver(&args(&["--smt2"]), None).is_err());
     assert!(solver(&args(&["--bitwuzla"]), None).is_err());
+    assert!(solver(&args(&["-cprover-smt2"]), None).is_err());
+    assert!(solver(&args(&["-external-sat-solver", "kissat"]), None).is_err());
+    assert!(solver(&args(&["--external-sat-solver=kissat"]), None).is_err());
+    assert!(solver(&args(&["--dimacs"]), None).is_err());
     let directory = root("solver");
     std::fs::create_dir_all(&directory)?;
     std::fs::write(directory.join("kissat"), b"one")?;
     let path = std::env::join_paths([Path::new("/nonexistent"), &directory])?;
+    assert!(solver(&args(&["--external-sat-solver", "kissat"]), Some(&path)).is_err());
+    std::fs::set_permissions(
+        directory.join("kissat"),
+        std::fs::Permissions::from_mode(0o700),
+    )?;
     let first = solver(&args(&["--external-sat-solver", "kissat"]), Some(&path))?;
-    assert_eq!(first, format!("external:kissat:{}", sha256(b"one")));
+    assert_eq!(first, format!("external-unique:kissat:{}", sha256(b"one")));
     std::fs::write(directory.join("kissat"), b"two")?;
     assert_ne!(
         solver(&args(&["--external-sat-solver", "kissat"]), Some(&path))?,
         first
     );
     assert!(solver(&args(&["--external-sat-solver", "missing"]), Some(&path)).is_err());
+    let alternate = directory.join("second");
+    std::fs::create_dir(&alternate)?;
+    std::fs::write(alternate.join("kissat"), b"an alternate pathname")?;
+    let ambiguous = std::env::join_paths([&directory, &alternate])?;
+    assert!(
+        solver(
+            &args(&["--external-sat-solver", "kissat"]),
+            Some(&ambiguous)
+        )
+        .is_err()
+    );
     std::fs::remove_dir_all(directory)?;
     Ok(())
 }

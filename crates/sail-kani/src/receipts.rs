@@ -158,7 +158,7 @@ pub(crate) struct Metadata<'a> {
 
 const METADATA_LIMIT: Duration = Duration::from_secs(60);
 const MAX_METADATA_BYTES: u64 = 64 * 1024 * 1024;
-const ELIGIBILITY_REVISION: u32 = 8;
+const ELIGIBILITY_REVISION: u32 = 9;
 
 fn metadata(request: &Metadata<'_>) -> Result<Vec<u8>, String> {
     let output = request.directory.join("cargo-metadata.json");
@@ -208,6 +208,43 @@ fn metadata(request: &Metadata<'_>) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Kani reads these three tables in the same explicit Cargo manifest. The
+/// top-level form is deliberately absent from Cargo's JSON metadata.
+pub(crate) fn kani_manifest_option(document: &toml::Table, option: &str) -> bool {
+    [
+        document.get("kani"),
+        document
+            .get("package")
+            .and_then(|table| table.get("metadata")?.get("kani")),
+        document
+            .get("workspace")
+            .and_then(|table| table.get("metadata")?.get("kani")),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|kani| {
+        kani.get("flags")
+            .is_some_and(|flags| flags.get(option).is_some())
+    })
+}
+
+fn manifest_allows_receipt(path: &Path) -> Result<(), String> {
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .take(MAX_METADATA_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if text.len() as u64 > MAX_METADATA_BYTES {
+        return Err("Cargo manifest exceeds the Kani receipt bound".into());
+    }
+    let document = text.parse::<toml::Table>().map_err(|e| e.to_string())?;
+    if kani_manifest_option(&document, "cbmc-args") {
+        return Err("Cargo manifest supplies opaque CBMC arguments".into());
+    }
+    Ok(())
+}
+
 /// Key the request. `Err` is the reason no receipt can be used or stored.
 pub(crate) fn prepare<'s>(
     store: &'s Store,
@@ -216,6 +253,8 @@ pub(crate) fn prepare<'s>(
 ) -> Result<Prepared<'s>, Status> {
     let started = SystemTime::now();
     let unkeyed = |reason: String| Status::not_stored("SAIL6365", reason);
+    manifest_allows_receipt(request.manifest)
+        .map_err(|reason| Status::not_stored("SAIL6361", reason))?;
     let described = metadata(request).map_err(unkeyed)?;
     let value: Value =
         serde_json::from_slice(&described).map_err(|e| unkeyed(format!("cargo metadata: {e}")))?;

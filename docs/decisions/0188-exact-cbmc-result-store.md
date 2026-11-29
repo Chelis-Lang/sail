@@ -45,6 +45,11 @@ run with more than 64 MiB on stderr skips publication. Blocks
 are preserved verbatim when compression does not shrink them. No solver
 input or output is normalized.
 
+A named external SAT route is eligible only with one executable candidate.
+Ambiguous searches and opaque solver-option spellings run live. External SAT
+keys use a distinct identity label so older entries admitted with a weaker
+search rule cannot replay. Built-in SAT keys preserve their existing framing.
+
 ## Consequences
 
 A history run still builds and instruments the current project. Its speedup

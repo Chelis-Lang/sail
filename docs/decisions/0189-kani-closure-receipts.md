@@ -41,13 +41,17 @@ that the original request and its entire admitted input closure are current.
   read observations. Cargo's declared build-script paths alone provide
   insufficient evidence of what a script read. An admitted future observer
   must bind full membership of any input directory, including non-Rust files.
+- Manifest-supplied raw `cbmc-args` can change CBMC's solver grammar outside
+  the typed Kani request. Inspect all three Kani flag tables in the original
+  manifest and run those requests live. This adds the existing workspace
+  TOML parser to `sail-kani`.
 - Publish a complete receipt only when every harness has an admitted,
   integrity-clean outcome and the input observations are current. A receipt
   binds the original streams, export, supervision records, cleanup
   observation and harness inventory. The effective CBMC arguments must name
   a single pinned SAT route and agree with the exported harness solver. The
   only external route resolves Kissat through the actual driver search path
-  to the authenticated bundle executable. Older, unbound receipt documents
+  to the authenticated bundle executable, with no alternative executable route. Older, unbound receipt documents
   cannot authorize reuse. Restore them into a fresh capture and
   pass them through the same decoder and supervision checks. A replay carries
   `receipt_local` provenance and identifies the original capture.

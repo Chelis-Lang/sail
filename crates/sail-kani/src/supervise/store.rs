@@ -107,7 +107,7 @@ fn sha256(bytes: &[u8]) -> String {
 
 /// Options that make CBMC use an SMT solver instead of a SAT solver. The
 /// store keeps SAT runs only.
-const SMT: [&str; 12] = [
+const NON_SAT: &[&str] = &[
     "--smt1",
     "--smt2",
     "--z3",
@@ -120,11 +120,25 @@ const SMT: [&str; 12] = [
     "--yices",
     "--external-smt2-solver",
     "--incremental-smt2-solver",
+    "--cprover-smt2",
+    "--dimacs",
+    "--refine",
+    "--refine-arrays",
+    "--refine-arithmetic",
+    "--refine-strings",
 ];
 
 /// Whether an option spelling can select a CBMC backend.
 pub(crate) fn solver_option(option: &str) -> bool {
-    matches!(option, "--sat-solver" | "--external-sat-solver") || SMT.contains(&option)
+    let name = option.split_once('=').map_or(option, |(name, _)| name);
+    let Some(name) = name.strip_prefix('-') else {
+        return false;
+    };
+    let name = name.trim_start_matches('-');
+    matches!(name, "sat-solver" | "external-sat-solver")
+        || NON_SAT
+            .iter()
+            .any(|flag| flag.strip_prefix("--") == Some(name))
 }
 
 /// The SAT solver a `cbmc` call uses: a built-in one by name, CBMC's default
@@ -139,9 +153,6 @@ pub fn solver(args: &[OsString], path: Option<&OsStr>) -> Result<String, String>
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let text = arg.to_str().unwrap_or_default();
-        if SMT.contains(&text) {
-            return Err(format!("CBMC runs an SMT backend ({text})"));
-        }
         match text {
             "--sat-solver" => match args.next().and_then(|name| name.to_str()) {
                 Some(name) => found.push(format!("builtin:{name}")),
@@ -149,15 +160,21 @@ pub fn solver(args: &[OsString], path: Option<&OsStr>) -> Result<String, String>
             },
             "--external-sat-solver" => match args.next() {
                 Some(name) => {
-                    let binary = resolve(name, path).ok_or_else(|| {
-                        format!("external SAT solver {} not found", name.display())
-                    })?;
+                    let binary = resolve(name, path)?;
                     let digest = file_sha256(&binary)
                         .ok_or_else(|| format!("cannot hash {}", binary.display()))?;
-                    found.push(format!("external:{}:{digest}", name.to_string_lossy()));
+                    found.push(format!(
+                        "external-unique:{}:{digest}",
+                        name.to_string_lossy()
+                    ));
                 }
                 None => return Err("--external-sat-solver has no name".into()),
             },
+            option if solver_option(option) => {
+                return Err(format!(
+                    "CBMC backend option {option} is outside the SAT store profile"
+                ));
+            }
             _ => {}
         }
     }
@@ -168,15 +185,35 @@ pub fn solver(args: &[OsString], path: Option<&OsStr>) -> Result<String, String>
     }
 }
 
-/// Find `name` as `cbmc` would: as given when it contains a `/`, otherwise
-/// the first regular file of that name on `PATH`.
-pub(crate) fn resolve(name: &OsStr, path: Option<&OsStr>) -> Option<PathBuf> {
-    if name.as_encoded_bytes().contains(&b'/') {
-        return Some(PathBuf::from(name));
+/// Identify the only permitted `execvp` candidate. Reuse declines an
+/// ambiguous search rather than guessing where CBMC will fall through.
+pub(crate) fn resolve(name: &OsStr, path: Option<&OsStr>) -> Result<PathBuf, String> {
+    let unavailable = || {
+        format!(
+            "external SAT solver {} has no unique executable route",
+            name.display()
+        )
+    };
+    let candidate = if name.as_encoded_bytes().contains(&b'/') {
+        PathBuf::from(name)
+    } else {
+        let mut candidate = None;
+        for directory in std::env::split_paths(path.ok_or_else(unavailable)?) {
+            let path = directory.join(name);
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) if candidate.is_none() => candidate = Some(path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err(unavailable()),
+            }
+        }
+        candidate.ok_or_else(unavailable)?
+    };
+    if !std::fs::metadata(&candidate).is_ok_and(|metadata| metadata.is_file())
+        || rustix::fs::access(&candidate, rustix::fs::Access::EXEC_OK).is_err()
+    {
+        return Err(unavailable());
     }
-    std::env::split_paths(path?)
-        .map(|directory| directory.join(name))
-        .find(|candidate| std::fs::metadata(candidate).is_ok_and(|metadata| metadata.is_file()))
+    Ok(candidate)
 }
 
 fn file_sha256(path: &Path) -> Option<String> {

@@ -36,11 +36,8 @@ pub(crate) fn route(record: &Record) -> Result<&'static str, String> {
             }
             kissat = true;
         } else {
-            if arg
-                .split_once('=')
-                .is_some_and(|(name, _)| store::solver_option(name))
-            {
-                return Err("CBMC used a combined option outside the receipt profile".into());
+            if arg != "--sat-solver" && store::solver_option(arg) {
+                return Err("CBMC used another backend option outside the receipt profile".into());
             }
             args.push(OsString::from(arg));
         }
@@ -86,8 +83,7 @@ pub(super) fn validate_bundle(
     if !validate(blobs)? {
         return Ok(());
     }
-    let actual = store::resolve(OsStr::new("kissat"), Some(OsStr::new(tool_path)))
-        .ok_or_else(|| "the pinned Kissat is absent from the tool path".to_owned())?;
+    let actual = store::resolve(OsStr::new("kissat"), Some(OsStr::new(tool_path)))?;
     let expected = stage.join("bin/kissat");
     let pinned = crate::tools::bundle_file_sha256("bin/kissat")
         .ok_or_else(|| "the bundle has no Kissat digest".to_owned())?;

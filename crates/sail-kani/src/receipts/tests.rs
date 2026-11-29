@@ -647,6 +647,26 @@ fn solver_capture(args: &[&str]) -> Result<(String, Vec<u8>)> {
 }
 
 #[test]
+fn opaque_cbmc_arguments_in_any_kani_manifest_scope_refuse_a_receipt() -> Result {
+    let fixture = Fixture::new()?;
+    let manifest = fixture.project.join("Cargo.toml");
+    for table in [
+        "kani.flags",
+        "package.metadata.kani.flags",
+        "workspace.metadata.kani.flags",
+    ] {
+        write(
+            &manifest,
+            &format!("[{table}]\ncbmc-args = [\"--json-ui\"]\n"),
+        )?;
+        assert!(super::manifest_allows_receipt(&manifest).is_err());
+    }
+    write(&manifest, "[kani.flags]\nsolver = \"cadical\"\n")?;
+    assert!(super::manifest_allows_receipt(&manifest).is_ok());
+    Ok(())
+}
+
+#[test]
 fn receipts_require_the_pinned_effective_cbmc_route() -> Result {
     let default = solver_capture(&["program.out"])?;
     let cadical = solver_capture(&["--sat-solver", "cadical", "program.out"])?;
@@ -660,6 +680,9 @@ fn receipts_require_the_pinned_effective_cbmc_route() -> Result {
         &["--external-sat-solver=kissat"],
         &["--external-sat-solver", "kissat", "--sat-solver", "cadical"],
         &["--smt2"],
+        &["--cprover-smt2"],
+        &["-external-sat-solver", "kissat"],
+        &["-sat-solver", "cadical"],
     ] {
         assert!(routes::validate(&[solver_capture(args)?]).is_err());
     }
