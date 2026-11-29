@@ -376,11 +376,11 @@ mod tests {
         std::os::unix::fs::symlink(root.join("tool"), root.join("alias"))?;
         assert!(inventory(&root, &BTreeSet::new()).is_err());
         std::fs::remove_file(root.join("alias"))?;
-        rustix::fs::mkfifoat(
-            rustix::fs::CWD,
-            root.join("fifo"),
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-        )?;
+        let status = std::process::Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(root.join("fifo"))
+            .status()?;
+        assert!(status.success(), "mkfifo failed: {status}");
         assert!(inventory(&root, &BTreeSet::new()).is_err());
         std::fs::remove_dir_all(root)?;
         Ok(())

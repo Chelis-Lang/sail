@@ -23,6 +23,7 @@
 pub mod compare;
 pub mod corpus;
 pub mod record;
+#[cfg(target_os = "linux")]
 mod strict_json;
 
 #[cfg(target_os = "linux")]
@@ -71,6 +72,7 @@ impl Error {
             message: message.into(),
         }
     }
+    #[cfg(target_os = "linux")]
     pub(crate) fn arm(message: impl Into<String>) -> Self {
         Self {
             code: "SAIL6322",

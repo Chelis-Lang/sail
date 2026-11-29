@@ -5,6 +5,8 @@ semantic versioning once the API is published.
 
 ## Unreleased
 
+- The macOS performance-host helper accepts an alternate SSH config through `SAIL_PERF_SSH_CONFIG`, including paths with spaces.
+
 - The experimental Kani runtime is now the pinned bundle of Sail's Kani fork (`Chelis-Lang/kani` release `sail-kani-0.68.0-2`), whose CBMC input is byte-identical across rebuilds, including contract harnesses that use `old()`; stock Kani 0.68.0 is the conformance oracle ([ADR 0187](docs/decisions/0187-kani-deterministic-output-fork.md)). Parallel experimental Kani batches start the harnesses longest first by their previous times. Run `sail engine install --backend kani` again to install it.
 
 - Prepare explicit experimental Kani setup and fresh bounded CLI checks on native Linux x86-64 ([guide](docs/kani.md)). Unadvertised and uncached; Mac and release qualification remain pending.
