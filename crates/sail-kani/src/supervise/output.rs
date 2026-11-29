@@ -166,6 +166,9 @@ const SUMMARY_LIMIT: usize = 64 * 1024;
 
 /// Analyse captured CBMC output in a separate instance of the supervisor.
 pub(super) fn isolated(input: impl Into<Stdio>, deadline: Instant) -> Result<Output, String> {
+    if Instant::now() >= deadline {
+        return Err("the output parser reached its deadline".into());
+    }
     let program = std::env::current_exe()
         .map_err(|error| format!("cannot locate the output parser: {error}"))?;
     let mut worker = Command::new(program)

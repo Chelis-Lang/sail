@@ -333,8 +333,7 @@ impl<'a> Session<'a> {
         self.record.deadline_fired = watched.deadline_fired;
         self.record.leftover_processes = watched.leftovers;
         self.record.memory_peak_bytes = watched.peak;
-        let evidence_deadline = self.deadline.max(Instant::now() + Duration::from_secs(1));
-        self.record.output = forwarded.map(|forwarded| forwarded.analyse(evidence_deadline));
+        self.record.output = forwarded.map(|forwarded| forwarded.analyse(self.deadline));
         self.finish(watched.status)
     }
 
