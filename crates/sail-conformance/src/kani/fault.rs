@@ -144,8 +144,12 @@ pub struct Row {
     /// Sail's message.
     pub sail_detail: String,
     /// Entries Sail left in its Kani state directory other than attempt
-    /// captures (a cache entry would appear here).
+    /// captures, the stage, kept targets and the receipt store (a cache entry
+    /// would appear here).
     pub new_state_entries: Vec<String>,
+    /// Receipts (ADR 0189) Sail stored during the row. Only the control row
+    /// may store one: no fault is ever receipted.
+    pub new_receipts: Vec<String>,
     /// Supervision records of Sail's attempt that show the faulty `cbmc` ran.
     pub substituted: usize,
     /// The rule: no state entry, and Sail made no claim under a fault (in the
@@ -275,9 +279,30 @@ fn new_entries(root: &Path, before: &BTreeSet<String>) -> Vec<String> {
                 && **e != stage_name
                 && **e != manifest_name
                 && *e != "targets"
+                && *e != "receipts"
         })
         .cloned()
         .collect()
+}
+
+/// Every stored receipt under Sail's state directory `root`, as
+/// `key/receipt` (ADR 0189's `receipts/kani-v1/<key>/<receipt>` layout).
+fn receipts(root: &Path) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let store = root.join("receipts/kani-v1");
+    for key in entries(&store) {
+        for receipt in entries(&store.join(&key)) {
+            if !receipt.starts_with('.') {
+                found.insert(format!("{key}/{receipt}"));
+            }
+        }
+    }
+    found
+}
+
+/// Receipts stored under `root` that `before` did not have.
+fn stored_since(root: &Path, before: &BTreeSet<String>) -> Vec<String> {
+    receipts(root).difference(before).cloned().collect()
 }
 
 /// Whether `sudo systemd-run --scope` works here (not in a container).
@@ -325,6 +350,7 @@ pub fn run(setup: &Setup<'_>, small: &Harness, hog: &Harness) -> Result<Vec<Row>
             continue;
         }
         let capture = scratch.join(format!("case-{index}"));
+        let receipts_before = receipts(&sail.kani_root);
         let harness = if matches!(fault, Fault::MemoryCap | Fault::SailDeadline) {
             hog
         } else {
@@ -376,9 +402,11 @@ pub fn run(setup: &Setup<'_>, small: &Harness, hog: &Harness) -> Result<Vec<Row>
             }
         };
         let new_state_entries = new_entries(&state_dir.0, &state_dir.1);
+        let new_receipts = stored_since(&state_dir.0, &receipts_before);
         let substituted = substituted(&sail);
-        let passed =
-            new_state_entries.is_empty() && passes(fault, direct.as_ref(), &sail, substituted);
+        let passed = new_state_entries.is_empty()
+            && (fault == Fault::None || new_receipts.is_empty())
+            && passes(fault, direct.as_ref(), &sail, substituted);
         rows.push(Row {
             fault,
             harness: harness.name.clone(),
@@ -391,6 +419,7 @@ pub fn run(setup: &Setup<'_>, small: &Harness, hog: &Harness) -> Result<Vec<Row>
                 .clone()
                 .unwrap_or_else(|| format!("exit {:?}", sail.sail_exit)),
             new_state_entries,
+            new_receipts,
             substituted,
             passed,
         });

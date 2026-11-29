@@ -44,6 +44,7 @@ fn inspect() -> Result<(), Box<dyn std::error::Error>> {
             budget: None,
             harness_memory_max: None,
         },
+        receipts: None,
     };
     let cancel = AtomicBool::new(false);
     // The kept target lives beside the new output, under the same private parent.

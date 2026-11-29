@@ -262,6 +262,7 @@ fn kept_target_records_durations_and_orders_parallel_runs() -> Result<(), Box<dy
             budget: None,
             harness_memory_max: None,
         },
+        receipts: None,
     };
     // No prior times: Kani's own order, nothing passed.
     let mut argv = Vec::new();

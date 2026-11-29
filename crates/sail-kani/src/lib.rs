@@ -16,6 +16,8 @@ pub mod supervise;
 
 #[cfg(target_os = "linux")]
 pub mod execution;
+#[cfg(target_os = "linux")]
+pub mod receipts;
 
 #[cfg(unix)]
 pub mod tools;

@@ -1,8 +1,11 @@
-//! Bounded original-driver attempts, without source closure or reusable proofs.
+//! Bounded original-driver attempts, and their replay from closure receipts.
 //!
-//! Callers own immutable tool/source prefixes and a prepared Cargo home. Cargo
-//! configuration, dependencies and build scripts are not authenticated here.
-//! These captures cannot establish currentness or authorize cache reuse.
+//! Callers own immutable tool/source prefixes and a prepared Cargo home. With
+//! a receipt store, a request whose authenticated input closure is unchanged
+//! replays the stored captures instead of running the driver, and a live run
+//! whose every harness has a completed, supervised result is stored
+//! (ADR 0189, [`crate::receipts`]). Without one, captures establish no
+//! currentness and authorize no reuse.
 //!
 //! One driver runs per call: one exact harness (the original single-harness
 //! shape), several exact harnesses, or every harness, on a kept per-project
@@ -33,9 +36,11 @@ use sha2::{Digest as _, Sha256};
 
 pub use crate::arguments::{Argument, SOLVERS, UNSTABLE_FEATURES};
 use crate::discovery::{Attributes, Discovered};
+use crate::receipts::{Prepared, Status};
 use crate::supervise::verdict::{Supervision, Verdict};
 use crate::supervise::{Cgroup, Prior};
 use crate::{MAX_CAPTURE_BYTES, Observation, tools::Stage};
+use sail_api::bounded::Provenance;
 
 /// Maximum admitted bytes in a multi-harness run's export or output stream.
 pub const MAX_BATCH_CAPTURE_BYTES: usize = 256 * 1024 * 1024;
@@ -115,6 +120,8 @@ pub struct Request<'a> {
     pub process_limit: Duration,
     /// The integrity supervisor and memory limits.
     pub supervisor: Supervisor<'a>,
+    /// The local `kani-v1` receipt store (ADR 0189); `None` always runs.
+    pub receipts: Option<&'a crate::receipts::Store>,
 }
 
 /// Original raw captures and their strictly decoded bounded observation.
@@ -130,6 +137,41 @@ pub struct Captured {
     pub supervision: Verdict,
     /// Whether memory was supervised in a delegated cgroup, or why not.
     pub cgroup: Option<Cgroup>,
+    /// Whether the result was replayed from a receipt or stored as one.
+    pub receipt: Status,
+}
+
+impl Captured {
+    /// The shared bounded-evidence record: supervised, with its provenance.
+    ///
+    /// # Errors
+    /// `SAIL6301` if the record is inconsistent, which admission rules out.
+    pub fn bounded_evidence(
+        &self,
+        unwind_argument: Option<u32>,
+    ) -> Result<sail_api::bounded::Evidence, crate::Error> {
+        let evidence = self
+            .observation
+            .qualified_evidence(Some(&self.attributes), unwind_argument)
+            .and_then(|evidence| {
+                crate::supervise::verdict::supervised(evidence, &self.supervision)
+            })?;
+        provenanced(evidence, self.receipt.hit())
+    }
+}
+
+/// `evidence` replayed from a receipt when `replayed`: only a completed,
+/// supervised result can be (the record refuses anything else).
+fn provenanced(
+    evidence: sail_api::bounded::Evidence,
+    replayed: bool,
+) -> Result<sail_api::bounded::Evidence, crate::Error> {
+    if !replayed {
+        return Ok(evidence);
+    }
+    let mut parts = sail_api::bounded::Parts::from(evidence);
+    parts.provenance = Provenance::ReceiptLocal;
+    sail_api::bounded::Evidence::new(parts).map_err(crate::Error)
 }
 
 /// One harness of a multi-harness run.
@@ -142,6 +184,8 @@ pub struct Checked {
     /// Integrity supervision of the harness's CBMC processes. An observation
     /// is reported only when this is clean.
     pub supervision: Verdict,
+    /// Replayed from a receipt.
+    pub replayed: bool,
 }
 
 impl Checked {
@@ -177,12 +221,29 @@ impl Checked {
         &self,
         unwind_argument: Option<u32>,
     ) -> Result<sail_api::bounded::Evidence, crate::Error> {
-        crate::supervise::verdict::evidence(
+        let evidence = crate::supervise::verdict::evidence(
             &self.decoded,
             self.attributes.as_ref(),
             &self.supervision,
             unwind_argument,
-        )
+        )?;
+        provenanced(evidence, self.replayed)
+    }
+
+    /// Whether the harness's result can be stored: completed, admitted and
+    /// supervised. A no-claim never is.
+    fn receiptable(&self, unwind_argument: Option<u32>) -> bool {
+        self.admitted().is_some()
+            && crate::supervise::verdict::evidence(
+                &self.decoded,
+                self.attributes.as_ref(),
+                &self.supervision,
+                unwind_argument,
+            )
+            .is_ok_and(|evidence| {
+                evidence.outcome.completed()
+                    && evidence.integrity == sail_api::bounded::Integrity::Supervised
+            })
     }
 }
 
@@ -196,8 +257,10 @@ pub struct Batch {
     pub discovered: Discovered,
     /// Whether memory was supervised in a delegated cgroup, or why not.
     pub cgroup: Option<Cgroup>,
-    /// Processes still in the run's scope after the driver ended (killed).
+    /// Processes killed during cleanup of the original run's scope.
     pub scope_leftovers: Option<u64>,
+    /// Whether the results were replayed from a receipt or stored as one.
+    pub receipt: Status,
 }
 
 #[derive(Serialize)]
@@ -399,13 +462,21 @@ fn confirm(stage: &Stage, check: Check<'_>, before: bool) -> Result<(), Error> {
     }
 }
 
-struct Attempt {
+struct Attempt<'s> {
     directory: PathBuf,
     exit: i32,
     stdout: Vec<u8>,
     export: Vec<u8>,
     supervision: Supervision,
     scope_leftovers: Option<u64>,
+    /// `Hit` when replayed; otherwise the status recording starts from.
+    receipt: Status,
+    /// The keyed request, kept for recording after a live run.
+    prepared: Option<Prepared<'s>>,
+    project: PathBuf,
+    cargo_home: PathBuf,
+    /// A replay's recorded codegen metadata, by original path.
+    discovered: Option<Vec<(PathBuf, Vec<u8>)>>,
 }
 
 /// Prior CBMC peaks and times, kept beside the build in the kept target.
@@ -450,11 +521,7 @@ fn supervise(
             supervisor.binary.display()
         )));
     }
-    let budget = supervisor
-        .budget
-        .or_else(|| crate::supervise::host_memory().map(crate::supervise::default_budget))
-        .unwrap_or(16 << 30);
-    let harness_memory_max = supervisor.harness_memory_max.unwrap_or(budget);
+    let (budget, harness_memory_max) = limits(request);
     let grace =
         (request.process_limit / 20).clamp(Duration::from_millis(100), Duration::from_secs(30));
     let deadline = std::time::SystemTime::now() + request.process_limit.saturating_sub(grace);
@@ -485,6 +552,16 @@ fn supervise(
         budget,
         harness_memory_max,
     })
+}
+
+/// The run's memory budget and per-harness `memory.max`.
+fn limits(request: &Request<'_>) -> (u64, u64) {
+    let supervisor = request.supervisor;
+    let budget = supervisor
+        .budget
+        .or_else(|| crate::supervise::host_memory().map(crate::supervise::default_budget))
+        .unwrap_or(16 << 30);
+    (budget, supervisor.harness_memory_max.unwrap_or(budget))
 }
 
 /// The faulty `cbmc` the fault arm asks for, honoured only by a build with
@@ -531,18 +608,213 @@ fn driver_command(
     }
 }
 
-fn attempt(
+/// Key the request for receipts. `Err` is the status of a run that can use
+/// none.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the request's resolved parts, each bound into the key"
+)]
+fn keyed<'s>(
+    store: &'s crate::receipts::Store,
     stage: &Stage,
-    check: Check<'_>,
     target: &Target,
     request: &Request<'_>,
+    single: bool,
+    directory: &Path,
+    project: &Path,
+    cargo_home: &Path,
+) -> Result<Prepared<'s>, Status> {
+    let unkeyed = |reason: String| crate::receipts::Prepared::unkeyed(reason);
+    let (budget, harness_memory_max) = limits(request);
+    let tool_path = tool_path(stage).map_err(|e| unkeyed(e.to_string()))?;
+    let real_bin = text(&stage.root().join("bin")).map_err(|e| unkeyed(e.to_string()))?;
+    let stage_root = text(stage.root()).map_err(|e| unkeyed(e.to_string()))?;
+    let project_text = text(project).map_err(|e| unkeyed(e.to_string()))?;
+    let cargo_home_text = text(cargo_home).map_err(|e| unkeyed(e.to_string()))?;
+    let target_text = text(target.directory()).map_err(|e| unkeyed(e.to_string()))?;
+    let mut harnesses: Vec<&str> = request.harnesses.iter().map(String::as_str).collect();
+    harnesses.sort_unstable();
+    let identity = crate::receipts::Identity {
+        single,
+        tools: crate::tools::identity(),
+        stage: &stage_root,
+        supervisor_sha256: crate::receipts::file_sha256(request.supervisor.binary)
+            .map_err(unkeyed)?,
+        project: &project_text,
+        cargo_home: &cargo_home_text,
+        target: &target_text,
+        harnesses,
+        unwind: request.unwind,
+        jobs: request.jobs.map(|jobs| match jobs {
+            Jobs::Default => "default".to_owned(),
+            Jobs::Count(count) => count.to_string(),
+        }),
+        arguments: request
+            .arguments
+            .iter()
+            .flat_map(Argument::render)
+            .collect(),
+        process_limit_ms: request.process_limit.as_millis(),
+        budget,
+        harness_memory_max,
+        fault_substitute: fault_substitute(),
+        environment: vec![
+            ("LC_ALL", "C".into()),
+            ("CARGO_NET_OFFLINE", "true".into()),
+            ("PATH after the supervisor", tool_path.clone()),
+            (crate::supervise::ENV_REAL_BIN, real_bin),
+        ],
+    };
+    let scratch = directory.join("receipt");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&scratch)
+        .map_err(|e| unkeyed(e.to_string()))?;
+    let environment = [
+        ("LC_ALL", "C".to_owned()),
+        (
+            "HOME",
+            text(&directory.join("home")).map_err(|e| unkeyed(e.to_string()))?,
+        ),
+        (
+            "TMPDIR",
+            text(&directory.join("tmp")).map_err(|e| unkeyed(e.to_string()))?,
+        ),
+        ("CARGO_HOME", cargo_home_text.clone()),
+        ("CARGO_NET_OFFLINE", "true".into()),
+        ("PATH", tool_path),
+    ]
+    .map(|(name, value)| (name.to_owned(), value));
+    let manifest = project.join("Cargo.toml");
+    crate::receipts::prepare(
+        store,
+        &identity,
+        &crate::receipts::Metadata {
+            cargo: stage.root().join("toolchain/bin/cargo"),
+            manifest: &manifest,
+            environment: &environment,
+            directory: &scratch,
+        },
+    )
+}
+
+/// The original captures restored from a receipt, read as a live run's are.
+fn replayed<'s>(
+    directory: PathBuf,
+    bound: usize,
+    (status, discovered, scope_leftovers): ReplayedCapture,
+    project: PathBuf,
+    cargo_home: PathBuf,
+) -> Result<Attempt<'s>, Error> {
+    let exit = String::from_utf8(read_bounded(&directory.join("exit"), 64)?)
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+        .ok_or_else(|| refuse("the stored exit status is unreadable"))?;
+    let stdout = read_bounded(&directory.join("stdout"), bound)?;
+    read_bounded(&directory.join("stderr"), bound)?;
+    let export = read_bounded(&directory.join("export.json"), bound)?;
+    let supervision = Supervision::load(&directory.join("supervision"));
+    Ok(Attempt {
+        directory,
+        exit,
+        stdout,
+        export,
+        supervision,
+        scope_leftovers,
+        receipt: status,
+        prepared: None,
+        project,
+        cargo_home,
+        discovered: Some(discovered),
+    })
+}
+
+/// Move a capture whose replay was refused aside, keeping it as diagnostic
+/// material, so the live run gets the requested destination.
+fn set_aside(directory: &Path) -> Result<(), Error> {
+    let name = directory
+        .file_name()
+        .ok_or_else(|| refuse("missing capture name"))?
+        .to_string_lossy()
+        .into_owned();
+    for index in 0..1000 {
+        let aside = directory.with_file_name(format!("{name}.replay-refused-{index}"));
+        if std::fs::symlink_metadata(&aside).is_err() {
+            return std::fs::rename(directory, aside).map_err(refuse);
+        }
+    }
+    Err(refuse("too many refused replays"))
+}
+
+/// Create the run's private scratch directories inside its capture.
+fn scratch(directory: &Path, names: &[&str]) -> Result<(), Error> {
+    for name in names {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(directory.join(name))
+            .map_err(refuse)?;
+    }
+    Ok(())
+}
+
+type ReplayedCapture = (Status, Vec<(PathBuf, Vec<u8>)>, Option<u64>);
+
+enum Looked<'s> {
+    /// The receipt's captures are restored in this directory.
+    Hit(Box<Attempt<'s>>),
+    /// Run live in this directory; a matching receipt's refusal, if any.
+    Live(PathBuf, Option<Status>),
+}
+
+/// Look up a receipt for the keyed request and restore it into `directory`.
+/// A refused restore is set aside and a fresh directory made for the live run.
+fn lookup<'s>(
+    keyed: &Prepared<'_>,
+    directory: PathBuf,
     destination: &Path,
     cancel: &AtomicBool,
     bound: usize,
-) -> Result<Attempt, Error> {
-    validate(request, cancel)?;
-    confirm(stage, check, true)?;
+    project: &Path,
+    cargo_home: &Path,
+) -> Result<Looked<'s>, Error> {
+    let refused = match keyed.lookup() {
+        Ok(None) => return Ok(Looked::Live(directory, None)),
+        Ok(Some(hit)) => {
+            let restored = (|| {
+                let scope_leftovers = hit.scope_leftovers()?;
+                hit.restore(&directory)?;
+                replayed(
+                    directory.clone(),
+                    bound,
+                    (hit.status(), hit.discovered()?, scope_leftovers),
+                    project.to_path_buf(),
+                    cargo_home.to_path_buf(),
+                )
+                .map_err(|error| error.to_string())
+            })();
+            match restored {
+                Ok(attempt) if !cancel.load(Ordering::SeqCst) => {
+                    return Ok(Looked::Hit(Box::new(attempt)));
+                }
+                Ok(_) => return Err(refuse("execution cancelled during replay")),
+                Err(reason) => reason,
+            }
+        }
+        Err(reason) => reason,
+    };
+    set_aside(&directory)?;
     let directory = new_directory(destination)?;
+    scratch(&directory, &["home", "tmp", "receipt"])?;
+    Ok(Looked::Live(
+        directory,
+        Some(crate::receipts::refused_replay(
+            crate::receipts::Prepared::ineligible("not yet recorded"),
+            refused,
+        )),
+    ))
+}
+
+fn canonical_inputs(request: &Request<'_>) -> Result<(PathBuf, PathBuf), Error> {
     let project = request.project.canonicalize().map_err(refuse)?;
     let cargo_home = request.cargo_home.canonicalize().map_err(refuse)?;
     if !std::fs::symlink_metadata(project.join("Cargo.toml"))
@@ -552,6 +824,60 @@ fn attempt(
     {
         return Err(refuse("missing regular manifest or prepared Cargo home"));
     }
+    Ok((project, cargo_home))
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one attempt's fixed inputs, passed through from run and run_batch"
+)]
+fn attempt<'s>(
+    stage: &Stage,
+    check: Check<'_>,
+    target: &Target,
+    request: &Request<'s>,
+    destination: &Path,
+    cancel: &AtomicBool,
+    bound: usize,
+    replay: bool,
+) -> Result<Attempt<'s>, Error> {
+    validate(request, cancel)?;
+    confirm(stage, check, true)?;
+    let directory = new_directory(destination)?;
+    let (project, cargo_home) = canonical_inputs(request)?;
+    scratch(&directory, &["home", "tmp"])?;
+    let single = bound == MAX_CAPTURE_BYTES;
+    let (prepared, receipt) = match request.receipts {
+        None => (None, Status::Off),
+        Some(store) => match keyed(
+            store,
+            stage,
+            target,
+            request,
+            single,
+            &directory,
+            &project,
+            &cargo_home,
+        ) {
+            Ok(prepared) => (Some(prepared), Status::Off),
+            Err(status) => (None, status),
+        },
+    };
+    let (directory, receipt) = match (&prepared, replay) {
+        (Some(keyed), true) => match lookup(
+            keyed,
+            directory,
+            destination,
+            cancel,
+            bound,
+            &project,
+            &cargo_home,
+        )? {
+            Looked::Hit(attempt) => return Ok(*attempt),
+            Looked::Live(directory, refused) => (directory, refused.unwrap_or(receipt)),
+        },
+        _ => (directory, receipt),
+    };
     let supervised = supervise(target, request, &directory)?;
     let invocation = invocation(
         stage,
@@ -604,7 +930,50 @@ fn attempt(
         export,
         supervision,
         scope_leftovers,
+        receipt,
+        prepared,
+        project,
+        cargo_home,
+        discovered: None,
     })
+}
+
+/// The receipt status of a live run: stored when every harness has a
+/// completed, supervised result and the closure authenticates, otherwise why
+/// not. A replay refused earlier in this call stays recorded.
+fn record(
+    attempt: &Attempt<'_>,
+    target: &Target,
+    discovered: &[PathBuf],
+    harnesses: Vec<String>,
+    eligible: Result<(), String>,
+    cancel: &AtomicBool,
+) -> Status {
+    let Some(prepared) = &attempt.prepared else {
+        return attempt.receipt.clone();
+    };
+    let status = match eligible {
+        Err(reason) => crate::receipts::Prepared::ineligible(reason),
+        Ok(()) if cancel.load(Ordering::SeqCst) => {
+            crate::receipts::Prepared::ineligible("the run was cancelled")
+        }
+        Ok(()) => prepared.record(&crate::receipts::Run {
+            capture: &attempt.directory,
+            target: target.directory(),
+            project: &attempt.project,
+            cargo_home: &attempt.cargo_home,
+            discovered,
+            harnesses,
+            scope_leftovers: attempt.scope_leftovers,
+        }),
+    };
+    match &attempt.receipt {
+        Status::NotStored {
+            replay_refused: Some(reason),
+            ..
+        } => crate::receipts::refused_replay(status, reason.clone()),
+        _ => status,
+    }
 }
 
 /// The GOTO path of a single-harness export the decoder refused.
@@ -624,7 +993,8 @@ fn checks(observation: &Observation) -> usize {
 /// Execute one original staged Kani driver for exactly one harness and
 /// retain its complete raw streams. The new destination must have a private,
 /// caller-owned parent. All source, tool and Cargo-home inputs must remain
-/// caller-owned and immutable throughout.
+/// caller-owned and immutable throughout. With a receipt store, a request
+/// whose input closure is unchanged replays the stored run instead (ADR 0189).
 ///
 /// # Errors
 /// `SAIL6304` on invalid inputs, changed tools, cancellation, timeout, excessive
@@ -638,7 +1008,7 @@ pub fn run(
     destination: &Path,
     cancel: &AtomicBool,
 ) -> Result<Captured, Error> {
-    let [harness] = request.harnesses else {
+    let [_] = request.harnesses else {
         return Err(refuse("a single-harness run names exactly one harness"));
     };
     if request.jobs.is_some() {
@@ -646,7 +1016,7 @@ pub fn run(
             "a single-harness run uses Kani's sequential default",
         ));
     }
-    let attempt = attempt(
+    let first = attempt(
         stage,
         check,
         target,
@@ -654,7 +1024,46 @@ pub fn run(
         destination,
         cancel,
         MAX_CAPTURE_BYTES,
+        true,
     )?;
+    if !first.receipt.hit() {
+        return admit_single(target, request, &first, cancel);
+    }
+    let directory = first.directory.clone();
+    let reason = match admit_single(target, request, &first, cancel) {
+        Ok(captured) => match captured.bounded_evidence(request.unwind) {
+            Ok(_) => return Ok(captured),
+            Err(error) => error.to_string(),
+        },
+        Err(error) => error.to_string(),
+    };
+    set_aside(&directory)?;
+    let mut live = attempt(
+        stage,
+        check,
+        target,
+        request,
+        destination,
+        cancel,
+        MAX_CAPTURE_BYTES,
+        false,
+    )?;
+    live.receipt = crate::receipts::refused_replay(
+        crate::receipts::Prepared::ineligible("not yet recorded"),
+        reason,
+    );
+    admit_single(target, request, &live, cancel)
+}
+
+fn admit_single(
+    target: &Target,
+    request: &Request<'_>,
+    attempt: &Attempt<'_>,
+    cancel: &AtomicBool,
+) -> Result<Captured, Error> {
+    let [harness] = request.harnesses else {
+        return Err(refuse("a single-harness run names exactly one harness"));
+    };
     let decoded = crate::decode(harness, attempt.exit, &attempt.stdout, &attempt.export);
     if cancel.load(Ordering::SeqCst) {
         return Err(refuse("execution cancelled before observation admission"));
@@ -676,23 +1085,49 @@ pub fn run(
     }
     let observation = decoded.map_err(refuse)?;
     let goto_files = BTreeMap::from([(harness.clone(), goto)]);
-    let mut discovered =
-        crate::discovery::discover(target.directory(), &goto_files, false).map_err(refuse)?;
+    let mut discovered = match &attempt.discovered {
+        Some(recorded) => crate::discovery::discover_recorded(recorded, &goto_files, false),
+        None => crate::discovery::discover(target.directory(), &goto_files, false),
+    }
+    .map_err(refuse)?;
     let attributes = discovered
         .harnesses
         .remove(harness)
         .ok_or_else(|| refuse("SAIL6313: harness discovery: no codegen metadata"))?;
-    Ok(Captured {
-        directory: attempt.directory,
+    let mut captured = Captured {
+        directory: attempt.directory.clone(),
         observation,
         attributes,
         supervision,
         cgroup: attempt.supervision.cgroup().cloned(),
-    })
+        receipt: attempt.receipt.clone(),
+    };
+    if !captured.receipt.hit() {
+        let eligible = captured
+            .bounded_evidence(request.unwind)
+            .map_err(|error| error.to_string())
+            .and_then(|evidence| {
+                (evidence.outcome.completed()
+                    && evidence.integrity == sail_api::bounded::Integrity::Supervised)
+                    .then_some(())
+                    .ok_or_else(|| "the result is not completed and supervised".to_owned())
+            });
+        captured.receipt = record(
+            attempt,
+            target,
+            &discovered.files,
+            vec![harness.clone()],
+            eligible,
+            cancel,
+        );
+    }
+    Ok(captured)
 }
 
 /// Execute one original staged Kani driver over several exact harnesses or
-/// every harness, and decode each harness from the run's single export.
+/// every harness, and decode each harness from the run's single export. With
+/// a receipt store, a request whose input closure is unchanged replays the
+/// stored run instead (ADR 0189).
 ///
 /// # Errors
 /// `SAIL6304` on invalid inputs, changed tools, cancellation, timeout or
@@ -707,7 +1142,7 @@ pub fn run_batch(
     destination: &Path,
     cancel: &AtomicBool,
 ) -> Result<Batch, Error> {
-    let attempt = attempt(
+    let first = attempt(
         stage,
         check,
         target,
@@ -715,7 +1150,49 @@ pub fn run_batch(
         destination,
         cancel,
         MAX_BATCH_CAPTURE_BYTES,
+        true,
     )?;
+    if !first.receipt.hit() {
+        return admit_batch(target, request, &first, cancel);
+    }
+    let directory = first.directory.clone();
+    let reason = match admit_batch(target, request, &first, cancel) {
+        Ok(batch)
+            if batch
+                .harnesses
+                .iter()
+                .all(|checked| checked.receiptable(request.unwind)) =>
+        {
+            return Ok(batch);
+        }
+        Ok(_) => "a replayed harness has no completed, supervised result".to_owned(),
+        Err(error) => error.to_string(),
+    };
+    set_aside(&directory)?;
+    let mut live = attempt(
+        stage,
+        check,
+        target,
+        request,
+        destination,
+        cancel,
+        MAX_BATCH_CAPTURE_BYTES,
+        false,
+    )?;
+    live.receipt = crate::receipts::refused_replay(
+        crate::receipts::Prepared::ineligible("not yet recorded"),
+        reason,
+    );
+    admit_batch(target, request, &live, cancel)
+}
+
+fn admit_batch(
+    target: &Target,
+    request: &Request<'_>,
+    attempt: &Attempt<'_>,
+    cancel: &AtomicBool,
+) -> Result<Batch, Error> {
+    let replayed = attempt.receipt.hit();
     let selected = (!request.harnesses.is_empty()).then_some(request.harnesses);
     let decoded = crate::decode_batch(
         selected,
@@ -735,20 +1212,26 @@ pub fn run_batch(
                 .ok_or_else(|| refuse("SAIL6313: harness discovery: a harness has no GOTO path"))
         })
         .collect::<Result<_, _>>()?;
-    let discovered =
-        crate::discovery::discover(target.directory(), &goto_files, selected.is_none())
-            .map_err(refuse)?;
+    let discovered = match &attempt.discovered {
+        Some(recorded) => {
+            crate::discovery::discover_recorded(recorded, &goto_files, selected.is_none())
+        }
+        None => crate::discovery::discover(target.directory(), &goto_files, selected.is_none()),
+    }
+    .map_err(refuse)?;
     if cancel.load(Ordering::SeqCst) {
         return Err(refuse("execution cancelled before observation admission"));
     }
-    // Best effort: the record only orders the next batch's start times, so a
-    // failure to write it leaves this batch's results untouched.
-    let _ = target.record_durations(
-        decoded
-            .iter()
-            .filter_map(|harness| Some((harness.name.as_str(), harness.duration_ms?))),
-    );
-    let harnesses = decoded
+    if !replayed {
+        // Best effort: the record only orders the next batch's start times,
+        // so a failure to write it leaves this batch's results untouched.
+        let _ = target.record_durations(
+            decoded
+                .iter()
+                .filter_map(|harness| Some((harness.name.as_str(), harness.duration_ms?))),
+        );
+    }
+    let harnesses: Vec<Checked> = decoded
         .into_iter()
         .map(|decoded| {
             let supervision = attempt.supervision.judge(
@@ -759,15 +1242,41 @@ pub fn run_batch(
                 attributes: discovered.harnesses.get(&decoded.name).cloned(),
                 decoded,
                 supervision,
+                replayed,
             }
         })
         .collect();
+    let receipt = if replayed {
+        attempt.receipt.clone()
+    } else {
+        let eligible = harnesses
+            .iter()
+            .find(|checked| !checked.receiptable(request.unwind))
+            .map_or(Ok(()), |checked| {
+                Err(format!(
+                    "{} has no completed, supervised result",
+                    checked.decoded.name
+                ))
+            });
+        record(
+            attempt,
+            target,
+            &discovered.files,
+            harnesses
+                .iter()
+                .map(|checked| checked.decoded.name.clone())
+                .collect(),
+            eligible,
+            cancel,
+        )
+    };
     Ok(Batch {
-        directory: attempt.directory,
+        directory: attempt.directory.clone(),
         harnesses,
         discovered,
         cgroup: attempt.supervision.cgroup().cloned(),
         scope_leftovers: attempt.scope_leftovers,
+        receipt,
     })
 }
 
@@ -814,8 +1323,17 @@ const SYSTEM_PATH: [&str; 2] = ["/usr/bin", "/bin"];
 /// system entry must be a root-owned directory that only root can write. The
 /// supervisor runs the real tools from the staged bundle (ADR 0182).
 fn search_path(stage: &Stage, supervised: &Path) -> Result<String, Error> {
+    let supervised = text(supervised)?;
+    if supervised.contains(':') {
+        return Err(refuse("tool paths cannot contain PATH separators"));
+    }
+    Ok(format!("{supervised}:{}", tool_path(stage)?))
+}
+
+/// The driver's `PATH` after the supervisor's links: the staged toolchain and
+/// bundle, then the admitted system directories.
+fn tool_path(stage: &Stage) -> Result<String, Error> {
     let mut entries = vec![
-        text(supervised)?,
         text(&stage.root().join("toolchain").join("bin"))?,
         text(&stage.root().join("bin"))?,
     ];
@@ -849,12 +1367,6 @@ fn invocation<'a>(
     cargo_home: &Path,
     supervised: &Supervised,
 ) -> Result<Invocation<'a>, Error> {
-    for name in ["home", "tmp"] {
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(directory.join(name))
-            .map_err(refuse)?;
-    }
     let environment = BTreeMap::from([
         ("LC_ALL".into(), "C".into()),
         ("HOME".into(), text(&directory.join("home"))?),

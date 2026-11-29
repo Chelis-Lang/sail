@@ -1,4 +1,4 @@
-//! Experimental bounded Kani checks, separate from Verus jobs and receipts.
+//! Experimental bounded Kani checks, separate from Verus jobs and Verus receipts.
 //!
 //! One exact `--harness` keeps the original single-harness run and result
 //! document. Several `--harness` options, none, or `--jobs` run one original
@@ -6,7 +6,9 @@
 //! admitted `-Z` features, `--solver` and `--harness-timeout` pass through to
 //! the driver in order, as `cargo kani` takes them (ADR 0184). Every CBMC
 //! process runs under the integrity supervisor installed beside `sail`
-//! (ADR 0182).
+//! (ADR 0182). A run whose input closure is unchanged replays its local
+//! `kani-v1` receipt (ADR 0189); `--no-receipts` or `SAIL_KANI_RECEIPTS=off`
+//! always runs the tools.
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -26,6 +28,7 @@ struct Options {
     memory_max: Option<u64>,
     harness_memory_max: Option<u64>,
     json: bool,
+    receipts: bool,
 }
 
 impl Options {
@@ -100,8 +103,13 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut harnesses = Vec::new();
     let mut arguments: Vec<Argument> = Vec::new();
     let mut tokens = args.iter();
+    let mut receipts = std::env::var("SAIL_KANI_RECEIPTS").map_or(true, |value| value != "off");
     while let Some(flag) = tokens.next() {
         if pass_through(flag, &mut tokens, &mut arguments)? {
+            continue;
+        }
+        if flag == "--no-receipts" {
+            receipts = false;
             continue;
         }
         if !matches!(
@@ -188,6 +196,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         memory_max,
         harness_memory_max,
         json,
+        receipts,
     })
 }
 
@@ -298,6 +307,7 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
     )
     .map_err(|error| error.to_string())?;
     let attempt = crate::kani_setup::private_attempt(&root)?;
+    let (store, unavailable) = receipts(options, &root);
     let jobs = (!options.single()).then(|| {
         options
             .jobs
@@ -321,6 +331,7 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
             budget: options.memory_max,
             harness_memory_max: options.harness_memory_max,
         },
+        receipts: store.as_ref(),
     };
     let check = Check::Opened(&manifest);
     if options.single() {
@@ -333,6 +344,10 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
             &cancel,
         )
         .map_err(|error| error.to_string())?;
+        let mut capture = capture;
+        if let Some(status) = unavailable {
+            capture.receipt = status;
+        }
         return single(options, &capture, out);
     }
     let batch = sail_kani::execution::run_batch(
@@ -344,7 +359,37 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
         &cancel,
     )
     .map_err(|error| error.to_string())?;
+    let mut batch = batch;
+    if let Some(status) = unavailable {
+        batch.receipt = status;
+    }
     report(options, &batch, target.directory(), out)
+}
+
+/// The receipt store (ADR 0189), unless receipts are off. A store problem
+/// only turns them off, with the reason.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn receipts(
+    options: &Options,
+    root: &std::path::Path,
+) -> (
+    Option<sail_kani::receipts::Store>,
+    Option<sail_kani::receipts::Status>,
+) {
+    if !options.receipts {
+        return (None, None);
+    }
+    match sail_kani::receipts::Store::open(root) {
+        Ok(store) => (Some(store), None),
+        Err(error) => (
+            None,
+            Some(sail_kani::receipts::Status::NotStored {
+                code: "SAIL6360".into(),
+                reason: error.to_string(),
+                replay_refused: None,
+            }),
+        ),
+    }
 }
 
 /// A line saying memory was not supervised, when it was not.
@@ -424,8 +469,9 @@ fn report(
             "capture": batch.directory, "target": target,
             "memory_supervision": batch.cgroup, "scope_leftovers": batch.scope_leftovers,
             "discovered_from": batch.discovered.files,
-            "input_closure_authenticated": false, "proof_authority": false,
-            "currentness_authority": false, "cache_reused": false,
+            "input_closure_authenticated": batch.receipt.hit(), "proof_authority": false,
+            "currentness_authority": false, "cache_reused": batch.receipt.hit(),
+            "receipt": batch.receipt,
         });
         serde_json::to_writer(&mut *out, &result).map_err(|error| error.to_string())?;
         writeln!(out).map_err(|error| error.to_string())?;
@@ -452,14 +498,15 @@ fn report(
         write!(out, "{}", memory_note(batch.cgroup.as_ref())).map_err(|error| error.to_string())?;
         writeln!(
             out,
-            "{} harnesses: {} bounded_success, {} counterexample, {} bound_insufficient, {} expected_panic_missing, {} without an admitted result\nOriginal captures: {}\nNo reusable proof or source-currentness authority.",
+            "{} harnesses: {} bounded_success, {} counterexample, {} bound_insufficient, {} expected_panic_missing, {} without an admitted result\nOriginal captures: {}\n{}",
             batch.harnesses.len(),
             counts["bounded_success"],
             counts["counterexample"],
             counts["bound_insufficient"],
             counts["expected_panic_missing"],
             counts["refused"],
-            batch.directory.display()
+            batch.directory.display(),
+            authority(&batch.receipt)
         )
         .map_err(|error| error.to_string())?;
     }
@@ -474,11 +521,7 @@ fn single(
 ) -> Result<u8, String> {
     let success = capture.observation.outcome() == sail_kani::Outcome::BoundedSuccess;
     let evidence = capture
-        .observation
-        .qualified_evidence(Some(&capture.attributes), options.unwind)
-        .and_then(|evidence| {
-            sail_kani::supervise::verdict::supervised(evidence, &capture.supervision)
-        })
+        .bounded_evidence(options.unwind)
         .map_err(|error| error.to_string())?;
     if options.json {
         let result = serde_json::json!({
@@ -489,8 +532,9 @@ fn single(
             "solver": solver(&options.arguments, &capture.attributes, capture.observation.mode()),
             "evidence": evidence, "capture": capture.directory,
             "supervision": capture.supervision, "memory_supervision": capture.cgroup,
-            "input_closure_authenticated": false, "proof_authority": false,
-            "currentness_authority": false, "cache_reused": false,
+            "input_closure_authenticated": capture.receipt.hit(), "proof_authority": false,
+            "currentness_authority": false, "cache_reused": capture.receipt.hit(),
+            "receipt": capture.receipt,
         });
         serde_json::to_writer(&mut *out, &result).map_err(|error| error.to_string())?;
         writeln!(out).map_err(|error| error.to_string())?;
@@ -499,9 +543,28 @@ fn single(
             || "bounds as declared".to_owned(),
             |unwind| format!("unwind {unwind}"),
         );
-        writeln!(out, "experimental kani: {} for {} ({unwind})\n{}Original captures: {}\nNo reusable proof or source-currentness authority.", outcome_name(capture.observation.outcome()), options.harnesses[0], memory_note(capture.cgroup.as_ref()), capture.directory.display()).map_err(|error| error.to_string())?;
+        writeln!(
+            out,
+            "experimental kani: {} for {} ({unwind})\n{}Original captures: {}\n{}",
+            outcome_name(capture.observation.outcome()),
+            options.harnesses[0],
+            memory_note(capture.cgroup.as_ref()),
+            capture.directory.display(),
+            authority(&capture.receipt)
+        )
+        .map_err(|error| error.to_string())?;
     }
     Ok(u8::from(!success))
+}
+
+/// The last line of a text report: what the results may be used for.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn authority(receipt: &sail_kani::receipts::Status) -> &'static str {
+    if receipt.hit() {
+        "Replayed from a local kani-v1 receipt: nothing in the input closure changed since the run that produced these results."
+    } else {
+        "No reusable proof or source-currentness authority."
+    }
 }
 
 /// The solver CBMC ran and what chose it, by Kani's precedence: `--solver`
