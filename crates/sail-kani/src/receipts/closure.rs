@@ -2,8 +2,7 @@
 //!
 //! The closure is read after the run from what Cargo and the compiler wrote
 //! into the kept target, while the target lock is still held: every input the
-//! compiler's dep-info names, every input a build script declared, the
-//! manifest of each package those inputs belong to, the lockfile, every Cargo
+//! compiler's dep-info names, the manifest of each package those inputs belong to, the lockfile, every Cargo
 //! configuration file Cargo would read, the source directory listings module
 //! and target discovery depend on, and the codegen metadata the harnesses were
 //! discovered from. Each is probed as a file digest, a directory listing or
@@ -13,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::os::unix::fs::MetadataExt as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -35,8 +34,6 @@ pub(super) enum Probe {
     /// The sorted names and kinds of the directory's subdirectories and `.rs`
     /// files, or its absence.
     Directory,
-    /// The exact names and kinds of all entries in a declared input directory.
-    InputDirectory,
 }
 
 /// One observed closure path.
@@ -64,8 +61,7 @@ pub(super) const ABSENT: &str = "absent";
 pub(super) fn observe(probe: Probe, path: &Path) -> String {
     match probe {
         Probe::File => file_digest(path),
-        Probe::Directory => directory_digest(path, false),
-        Probe::InputDirectory => directory_digest(path, true),
+        Probe::Directory => directory_digest(path),
     }
 }
 
@@ -96,7 +92,7 @@ fn file_digest(path: &Path) -> String {
     format!("sha256:{:x}", digest.finalize())
 }
 
-fn directory_digest(path: &Path, complete: bool) -> String {
+fn directory_digest(path: &Path) -> String {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if !metadata.is_dir() => return "unsupported".into(),
         Ok(_) => {}
@@ -127,11 +123,6 @@ fn directory_digest(path: &Path, complete: bool) -> String {
         // `.rs` files, so an editor's swap file is not a change.
         if kind.is_dir() {
             names.insert(format!("d {name}"));
-        } else if complete {
-            if !kind.is_file() {
-                return "unsupported".into();
-            }
-            names.insert(format!("f {name}"));
         } else if suffixed(name, "rs") {
             names.insert(format!("f {name}"));
         }
@@ -222,56 +213,6 @@ fn split_escaped(line: &str) -> Vec<String> {
         tokens.push(current);
     }
     tokens
-}
-
-/// One build script's declarations from its run output.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct BuildScript {
-    /// `rerun-if-changed` paths, relative to the package root.
-    pub(super) changed: Vec<String>,
-    /// Environment variables declared as build-script inputs.
-    pub(super) environment: Vec<String>,
-    /// Native linking directives, which name inputs outside the closure.
-    pub(super) native: bool,
-}
-
-/// Parse a build script's directives (`cargo:` and `cargo::` forms).
-pub(super) fn parse_build_script(text: &str) -> BuildScript {
-    let mut script = BuildScript::default();
-    for line in text.lines() {
-        let Some(rest) = line
-            .strip_prefix("cargo::")
-            .or_else(|| line.strip_prefix("cargo:"))
-        else {
-            continue;
-        };
-        let (key, value) = rest.split_once('=').unwrap_or((rest, ""));
-        match key {
-            "rerun-if-changed" => script.changed.push(value.to_owned()),
-            "rerun-if-env-changed" => script.environment.push(value.to_owned()),
-            "rustc-link-lib"
-            | "rustc-link-search"
-            | "rustc-link-arg"
-            | "rustc-cdylib-link-arg"
-            | "rustc-link-arg-bins"
-            | "rustc-link-arg-bin"
-            | "rustc-link-arg-tests"
-            | "rustc-link-arg-examples"
-            | "rustc-link-arg-benches"
-            | "rustc-flags" => script.native = true,
-            _ => {}
-        }
-    }
-    script
-}
-
-/// A path relative to its package that stays inside it.
-pub(super) fn contained(relative: &str) -> bool {
-    let path = Path::new(relative);
-    !relative.is_empty()
-        && path
-            .components()
-            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
 }
 
 /// What the closure is collected from.
@@ -370,24 +311,30 @@ fn absolute(path: &str, base: &Path) -> PathBuf {
 /// Collect and observe the closure of the run that just finished.
 ///
 /// # Errors
-/// [`Refusal::Ineligible`] when an input cannot be authenticated (a build
-/// script that declares no inputs, declares one outside its package or links
-/// native code, no dep-info for the project, an unreadable record);
+/// [`Refusal::Ineligible`] when the run used an unobserved custom build
+/// executable or native compiler plug-in, or its compiler observations
+/// are incomplete.
 /// [`Refusal::Changed`] when an input outside the kept target changed after
 /// the run started.
 pub(super) fn collect(sources: &Sources<'_>) -> Result<Vec<Entry>, Refusal> {
-    let native_macros = walk(sources.target, "out", |name| {
+    if let Some(path) = walk(sources.target, "out", |name| {
         suffixed(name, "so") || suffixed(name, "dylib")
-    })?;
-    if let Some(path) = native_macros.first() {
+    })?
+    .first()
+    {
         return Err(Refusal::Ineligible(format!(
             "compiler-loaded native code has no authenticated read closure: {}",
             path.display()
         )));
     }
+    if let Some(path) = walk(sources.target, "run", |name| name == "stdout")?.first() {
+        return Err(Refusal::Ineligible(format!(
+            "the custom build script has no authenticated read closure: {}",
+            path.display()
+        )));
+    }
     let mut paths = Paths::default();
-    let script_sources = paths.compiler_inputs(sources)?;
-    paths.build_scripts(sources, &script_sources)?;
+    paths.compiler_inputs(sources)?;
     paths.packages(sources);
     paths.observe(sources)
 }
@@ -399,34 +346,28 @@ struct Paths {
     /// Inputs a compiler or build script read: they existed during the run.
     required: BTreeSet<PathBuf>,
     directories: BTreeSet<PathBuf>,
-    input_directories: BTreeSet<PathBuf>,
     roots: BTreeMap<PathBuf, Option<PathBuf>>,
 }
 
 impl Paths {
-    /// Compiler inputs of every unit in the kept target. Units of earlier
-    /// configurations only add probes, which can cause a miss, never a hit.
-    /// Returns each package's build-script sources, by package name.
-    fn compiler_inputs(
-        &mut self,
-        sources: &Sources<'_>,
-    ) -> Result<BTreeMap<String, BTreeSet<PathBuf>>, Refusal> {
-        let mut script_sources: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+    /// Compiler inputs of every unit in the kept target. Older units may add
+    /// probes and cause a miss, but cannot authorize reuse on their own.
+    fn compiler_inputs(&mut self, sources: &Sources<'_>) -> Result<(), Refusal> {
         let mut project_read = false;
         for dep_info in walk(sources.target, "out", |name| suffixed(name, "d"))? {
+            if dep_info
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("build_script_"))
+            {
+                return Err(Refusal::Ineligible(format!(
+                    "the custom build script has no authenticated read closure: {}",
+                    dep_info.display()
+                )));
+            }
             let info = parse_dep_info(&read_text(&dep_info)?);
             let observed = std::fs::metadata(&dep_info)
                 .and_then(|metadata| metadata.modified())
                 .map_err(|e| Refusal::Ineligible(format!("{}: {e}", dep_info.display())))?;
-            // `build/<package>/<unit>/out/<file>.d`
-            let package = dep_info
-                .ancestors()
-                .nth(3)
-                .and_then(Path::file_name)
-                .map(|name| name.to_string_lossy().into_owned());
-            let script = dep_info
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("build_script_"));
             for input in &info.inputs {
                 let path = absolute(input, sources.workspace_root);
                 // Cargo treats some registry sources as immutable and may skip
@@ -443,108 +384,17 @@ impl Paths {
                     }
                     project_read = true;
                 }
-                if script && let Some(package) = &package {
-                    script_sources
-                        .entry(package.clone())
-                        .or_default()
-                        .insert(path.clone());
-                }
                 self.files.insert(path.clone());
                 self.required.insert(path);
             }
         }
         if project_read {
-            Ok(script_sources)
+            Ok(())
         } else {
             Err(Refusal::Ineligible(
                 "no compiler dep-info names the project's sources".into(),
             ))
         }
-    }
-
-    /// Build scripts: their declared inputs, inside their own package.
-    fn build_scripts(
-        &mut self,
-        sources: &Sources<'_>,
-        script_sources: &BTreeMap<String, BTreeSet<PathBuf>>,
-    ) -> Result<(), Refusal> {
-        for output in walk(sources.target, "run", |name| name == "stdout")? {
-            // `build/<package>/<unit>/run/stdout`
-            let package = output
-                .ancestors()
-                .nth(3)
-                .and_then(Path::file_name)
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let script = parse_build_script(&read_text(&output)?);
-            if script.native {
-                return Err(Refusal::Ineligible(format!(
-                    "the build script of {package} links native code"
-                )));
-            }
-            if script.changed.is_empty() {
-                return Err(Refusal::Ineligible(format!(
-                    "the build script of {package} declares no inputs"
-                )));
-            }
-            if let Some(variable) = script.environment.iter().find(|variable| {
-                !matches!(
-                    variable.as_str(),
-                    "CARGO_HOME" | "CARGO_NET_OFFLINE" | "LC_ALL"
-                )
-            }) {
-                return Err(Refusal::Ineligible(format!(
-                    "the build script of {package} declares an input outside the authenticated environment: {variable}"
-                )));
-            }
-            if let Some(outside) = script.changed.iter().find(|path| !contained(path)) {
-                return Err(Refusal::Ineligible(format!(
-                    "the build script of {package} declares the input {outside} outside its package"
-                )));
-            }
-            let package_roots: BTreeSet<PathBuf> = script_sources
-                .get(&package)
-                .into_iter()
-                .flatten()
-                .filter(|path| !path.starts_with(sources.target))
-                .filter_map(|path| package_root(path, &mut self.roots))
-                .collect();
-            if package_roots.is_empty() {
-                return Err(Refusal::Ineligible(format!(
-                    "the package of the build script of {package} is not known"
-                )));
-            }
-            let output_time = std::fs::metadata(&output)
-                .and_then(|metadata| metadata.modified())
-                .map_err(|e| Refusal::Ineligible(format!("{}: {e}", output.display())))?;
-            for root in &package_roots {
-                for changed in &script.changed {
-                    let path = root.join(changed);
-                    let canonical = path
-                        .canonicalize()
-                        .map_err(|e| Refusal::Ineligible(format!("{}: {e}", path.display())))?;
-                    if !canonical.starts_with(root) {
-                        return Err(Refusal::Ineligible(format!(
-                            "declared build-script input {} resolves outside its package",
-                            path.display()
-                        )));
-                    }
-                    build_input_fresh(&path, output_time)?;
-                    if canonical.is_dir() {
-                        tree(
-                            &path,
-                            output_time,
-                            &mut self.files,
-                            &mut self.input_directories,
-                        )?;
-                    } else {
-                        self.files.insert(path.clone());
-                        self.required.insert(path);
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Manifests and source directories of every package with an input,
@@ -599,7 +449,7 @@ impl Paths {
     /// Probe every path, refusing a closure that changed during the run.
     fn observe(&self, sources: &Sources<'_>) -> Result<Vec<Entry>, Refusal> {
         let target = sources.target;
-        let total = self.files.len() + self.directories.len() + self.input_directories.len();
+        let total = self.files.len() + self.directories.len();
         if total > MAX_PROBES {
             return Err(Refusal::Ineligible(format!(
                 "the input closure has {total} paths, more than {MAX_PROBES}"
@@ -608,7 +458,6 @@ impl Paths {
         let mut entries = Vec::with_capacity(total);
         for (probe, set) in [
             (Probe::Directory, &self.directories),
-            (Probe::InputDirectory, &self.input_directories),
             (Probe::File, &self.files),
         ] {
             for path in set {
@@ -651,62 +500,6 @@ fn compiler_input_fresh(path: &Path, observed: SystemTime) -> Result<(), Refusal
     if !metadata.is_file() || modified_or_changed_after(&metadata, observed) {
         return Err(Refusal::Ineligible(format!(
             "the compiler input {} is unsupported or newer than its dep-info observation",
-            path.display()
-        )));
-    }
-    Ok(())
-}
-
-/// Add every file and directory below `root` (a declared directory input).
-fn tree(
-    root: &Path,
-    output_time: SystemTime,
-    files: &mut BTreeSet<PathBuf>,
-    directories: &mut BTreeSet<PathBuf>,
-) -> Result<(), Refusal> {
-    let mut pending = vec![root.to_path_buf()];
-    let mut seen = 0_usize;
-    while let Some(directory) = pending.pop() {
-        directories.insert(directory.clone());
-        let entries = std::fs::read_dir(&directory)
-            .map_err(|e| Refusal::Ineligible(format!("{}: {e}", directory.display())))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| Refusal::Ineligible(e.to_string()))?;
-            seen += 1;
-            if seen > MAX_WALK {
-                return Err(Refusal::Ineligible(format!(
-                    "the declared input {} is too large",
-                    root.display()
-                )));
-            }
-            let path = entry.path();
-            build_input_fresh(&path, output_time)?;
-            let kind = entry
-                .file_type()
-                .map_err(|e| Refusal::Ineligible(e.to_string()))?;
-            if kind.is_dir() {
-                pending.push(path);
-            } else if kind.is_file() {
-                files.insert(path);
-            } else {
-                return Err(Refusal::Ineligible(format!(
-                    "declared build-script directory contains an unsupported input: {}",
-                    path.display()
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Cargo's build-script watch dates may miss an edit which preserves mtime.
-/// Bind only outputs whose declared inputs have older observation stamps.
-fn build_input_fresh(path: &Path, output_time: SystemTime) -> Result<(), Refusal> {
-    let metadata = std::fs::symlink_metadata(path)
-        .map_err(|e| Refusal::Ineligible(format!("{}: {e}", path.display())))?;
-    if metadata.is_symlink() || modified_or_changed_after(&metadata, output_time) {
-        return Err(Refusal::Ineligible(format!(
-            "the declared input {} is linked or newer than the build-script observation",
             path.display()
         )));
     }

@@ -18,16 +18,13 @@ that the original request and its entire admitted input closure are current.
   home, kept target, exact harness selection, options, limits and the staged
   Cargo's offline workspace metadata. Hold the target lock across lookup and
   the live run.
-- Bind compiler dep-info, manifests, lock and configuration files, source
-  directory listings, and the paths declared by Cargo build scripts. A
-  declared directory binds every entry and file, including non-Rust files.
-  Require known package roots, package-contained paths, regular inputs and
-  compiler evidence for the project. Use the pinned Cargo's checksum
-  freshness for live runs and require the compiler's source observations.
-  A build-script receipt also requires its declared
-  input timestamps to predate the recorded script output and its declared
-  environment inputs to be bound. Reject native linkage and native
-  compiler plug-ins for which Sail has no authenticated input observation.
+- Bind compiler dep-info, manifests, lock and configuration files and source
+  directory listings. Use the pinned Cargo's checksum freshness for live runs
+  and require the compiler's source observations for the project. Custom build
+  scripts and native compiler plug-ins are ineligible without authenticated
+  read observations. Cargo's declared build-script paths alone provide
+  insufficient evidence of what a script read. An admitted future observer
+  must bind full membership of any input directory, including non-Rust files.
 - Publish a complete receipt only when every harness has an admitted,
   integrity-clean outcome and the input observations are current. A receipt
   binds the original streams, export, supervision records, cleanup

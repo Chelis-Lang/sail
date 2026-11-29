@@ -151,6 +151,7 @@ pub(crate) struct Metadata<'a> {
 
 const METADATA_LIMIT: Duration = Duration::from_secs(60);
 const MAX_METADATA_BYTES: u64 = 64 * 1024 * 1024;
+const ELIGIBILITY_REVISION: u32 = 2;
 
 fn metadata(request: &Metadata<'_>) -> Result<Vec<u8>, String> {
     let output = request.directory.join("cargo-metadata.json");
@@ -226,6 +227,7 @@ pub(crate) fn prepare<'s>(
         .unwrap_or_default();
     let framed = serde_json::to_vec(&(
         NAMESPACE,
+        ELIGIBILITY_REVISION,
         env!("CARGO_PKG_VERSION"),
         identity,
         sha256(&described),

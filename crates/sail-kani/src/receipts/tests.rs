@@ -45,25 +45,6 @@ fn dep_info_inputs_include_every_rule_and_escaped_spaces() {
 }
 
 #[test]
-fn build_script_declarations_are_parsed_in_both_forms() {
-    let script = closure::parse_build_script(
-        "cargo:rerun-if-changed=build.rs\ncargo::rerun-if-changed=src/probe.rs\n\
-         cargo:rustc-cfg=fast\ncargo:rerun-if-env-changed=X\nnoise\n",
-    );
-    assert_eq!(script.changed, ["build.rs", "src/probe.rs"]);
-    assert_eq!(script.environment, ["X"]);
-    assert!(!script.native);
-    assert!(closure::parse_build_script("cargo:rustc-link-lib=ssl\n").native);
-    assert!(closure::parse_build_script("cargo::rustc-link-search=/usr/lib\n").native);
-    for inside in ["build.rs", "src/probe.rs", "./x"] {
-        assert!(closure::contained(inside), "{inside}");
-    }
-    for outside in ["", "/usr/include/x.h", "../other/build.rs", "src/../../x"] {
-        assert!(!closure::contained(outside), "{outside}");
-    }
-}
-
-#[test]
 fn probes_observe_content_listings_and_absence() -> Result {
     let root = directory()?;
     let file = root.join("lib.rs");
@@ -118,7 +99,6 @@ impl Fixture {
             "[package]\nname = \"dep\"\n",
         )?;
         write(&dependency.join("src/lib.rs"), "pub fn g() {}\n")?;
-        write(&dependency.join("build.rs"), "fn main() {}\n")?;
         let unit = target.join("kani/x86_64-unknown-linux-gnu/debug/build");
         write(
             &unit.join("pkg/aaaa/out/pkg-aaaa.d"),
@@ -136,15 +116,6 @@ impl Fixture {
                 "x.d: {0}/src/lib.rs\n\n{0}/src/lib.rs:\n",
                 dependency.display()
             ),
-        )?;
-        let host = target.join("kani/debug/build");
-        write(
-            &host.join("dep/cccc/out/build_script_build.d"),
-            &format!("x.d: {0}/build.rs\n\n{0}/build.rs:\n", dependency.display()),
-        )?;
-        write(
-            &host.join("dep/dddd/run/stdout"),
-            "cargo:rerun-if-changed=build.rs\ncargo:rustc-cfg=x\n",
         )?;
         let manifests = vec![project.join("Cargo.toml")];
         Ok(Self {
@@ -195,7 +166,6 @@ fn closure_binds_inputs_manifests_configuration_and_listings() -> Result {
         fixture.project.join("src"),
         fixture.project.join("src/bin"),
         dependency.join("src/lib.rs"),
-        dependency.join("build.rs"),
         dependency.join("Cargo.toml"),
         fixture.cargo_home.join("config.toml"),
     ] {
@@ -239,40 +209,19 @@ fn any_closure_change_is_observed_and_a_revert_is_current_again() -> Result {
         }
         assert!(current(), "{}", created.display());
     }
-    write(
-        &fixture
-            .cargo_home
-            .join("registry/src/index/dep-1.0.0/build.rs"),
-        "fn main() { }\n",
-    )?;
-    assert!(!current());
     Ok(())
 }
 
 #[test]
-fn declared_directory_covers_new_non_rust_inputs() -> Result {
-    let fixture = Fixture::new()?;
-    let assets = fixture
-        .cargo_home
-        .join("registry/src/index/dep-1.0.0/assets");
-    write(&assets.join("first.txt"), "first")?;
-    write(
-        &fixture.target.join("kani/debug/build/dep/dddd/run/stdout"),
-        "cargo:rerun-if-changed=assets\n",
-    )?;
-    let entries = fixture
-        .collect(Fixture::later())
-        .map_err(|e| format!("{e:?}"))?;
-    let current = || closure::current(&entries, &mut BTreeMap::new());
-    assert!(current());
-    write(&assets.join("new.txt"), "new")?;
-    assert!(!current());
-    std::fs::remove_file(assets.join("new.txt"))?;
-    assert!(current());
+fn a_directory_link_cannot_reuse_a_recorded_listing() -> Result {
+    let root = directory()?;
+    let assets = root.join("assets");
+    write(&assets.join("file.rs"), "")?;
+    let original = closure::observe(Probe::Directory, &assets);
     let replacement = assets.with_file_name("replacement");
     std::fs::rename(&assets, &replacement)?;
     std::os::unix::fs::symlink(replacement, &assets)?;
-    assert!(!current());
+    assert_ne!(closure::observe(Probe::Directory, &assets), original);
     Ok(())
 }
 
@@ -288,31 +237,6 @@ fn compiler_loaded_native_code_needs_observed_reads() -> Result {
     assert!(matches!(
         fixture.collect(Fixture::later()),
         Err(Refusal::Ineligible(reason)) if reason.contains("authenticated read closure")
-    ));
-    Ok(())
-}
-
-#[test]
-fn stale_build_script_observation_is_ineligible() -> Result {
-    let fixture = Fixture::new()?;
-    let path = fixture
-        .cargo_home
-        .join("registry/src/index/dep-1.0.0/asset.txt");
-    write(&path, "old")?;
-    write(
-        &fixture.target.join("kani/debug/build/dep/dddd/run/stdout"),
-        "cargo:rerun-if-changed=asset.txt\n",
-    )?;
-    let before = std::fs::metadata(&path)?.modified()?;
-    std::thread::sleep(Duration::from_millis(5));
-    write(&path, "new")?;
-    std::fs::File::options()
-        .write(true)
-        .open(&path)?
-        .set_modified(before)?;
-    assert!(matches!(
-        fixture.collect(Fixture::later()),
-        Err(Refusal::Ineligible(reason)) if reason.contains("newer than the build-script observation")
     ));
     Ok(())
 }
@@ -346,25 +270,24 @@ fn an_input_changed_after_the_run_started_is_never_bound() -> Result {
 }
 
 #[test]
-fn build_scripts_must_declare_inputs_inside_their_package() -> Result {
-    let run = |text: &str| -> Result<std::result::Result<Vec<Entry>, Refusal>> {
+fn a_build_script_declaration_cannot_authorize_unobserved_reads() -> Result {
+    for (path, text) in [
+        ("run/stdout", "cargo:rerun-if-changed=assets\n"),
+        (
+            "out/build_script_build.d",
+            "build_script_build.d: build.rs\n",
+        ),
+    ] {
         let fixture = Fixture::new()?;
         write(
-            &fixture.target.join("kani/debug/build/dep/dddd/run/stdout"),
+            &fixture.target.join("kani/debug/build/dep/bbbb").join(path),
             text,
         )?;
-        Ok(fixture.collect(Fixture::later()))
-    };
-    for text in [
-        "cargo:rustc-cfg=x\n",
-        "cargo:rerun-if-changed=/usr/include/zlib.h\n",
-        "cargo:rerun-if-changed=../elsewhere\n",
-        "cargo:rerun-if-changed=build.rs\ncargo:rustc-link-lib=z\n",
-        "cargo:rerun-if-changed=build.rs\ncargo:rerun-if-env-changed=HOME\n",
-    ] {
-        assert!(matches!(run(text)?, Err(Refusal::Ineligible(_))), "{text}");
+        assert!(matches!(
+            fixture.collect(Fixture::later()),
+            Err(Refusal::Ineligible(reason)) if reason.contains("custom build script has no authenticated read closure")
+        ));
     }
-    assert!(run("cargo::rerun-if-changed=build.rs\n")?.is_ok());
     Ok(())
 }
 

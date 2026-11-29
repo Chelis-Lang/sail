@@ -146,7 +146,7 @@ A run whose whole input closure is unchanged replays the stored results of
 the run that produced them, without building or running CBMC
 ([ADR 0189](decisions/0189-kani-closure-receipts.md)). The closure includes
 compiler dependency records, each package's `Cargo.toml`, the lockfile,
-Cargo configuration, source directory listings and declared build-script inputs,
+Cargo configuration and source directory listings,
 together with the tools, the supervisor, the paths, the harness selection,
 the options, the limits and the workspace's `cargo metadata`. A result is
 stored only when every harness of the run has a completed result with clean
@@ -159,10 +159,8 @@ bounded-evidence record has provenance `receipt_local`. Otherwise `receipt`
 says whether the run's results were `stored`, or `not_stored` with the reason
 (`SAIL6361` to `SAIL6365`). Receipts live under Sail's cache
 (`kani/receipts/kani-v1/`), at most eight per request; removing them is always
-safe. Sail runs live when a build script's inputs are absent, undeclared, or
-outside its package, when a declared input is newer than its observed
-script output, or when a build script links native code. Sail also runs live
-when the compiler loads a proc macro whose reads Sail cannot authenticate.
+safe. Sail runs live when a custom build script or a compiler-loaded native
+plug-in such as a proc macro lacks authenticated input observations.
 `--no-receipts`, or `SAIL_KANI_RECEIPTS=off`, runs the tools every time.
 
 These results never mean ordinary `verified`. They establish neither an
