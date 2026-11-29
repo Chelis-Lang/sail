@@ -30,6 +30,7 @@ struct Options {
 
 impl Options {
     /// The original single-harness shape: one exact harness, no `--jobs`.
+    #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
     fn single(&self) -> bool {
         self.harnesses.len() == 1 && self.jobs.is_none()
     }
