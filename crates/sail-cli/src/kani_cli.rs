@@ -274,6 +274,17 @@ pub(crate) fn verify(args: &[String], out: &mut dyn Write, err: &mut dyn Write) 
     }
 }
 
+/// The report's tier for one harness, in the vocabulary of a Verus function
+/// report's `evidence_tier`: `bounded` exactly when the bounded-evidence
+/// record carries the tier (a supervised success or counterexample), `null`
+/// for every no-claim and tierless result.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn evidence_tier(
+    evidence: &sail_api::bounded::Evidence,
+) -> Option<sail_api::output::EvidenceTierName> {
+    evidence.tier.map(Into::into)
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn outcome_name(outcome: sail_kani::Outcome) -> &'static str {
     match outcome {
@@ -531,6 +542,8 @@ fn report(
         *counts.entry(outcome.unwrap_or("refused")).or_insert(0) += 1;
         harnesses.push(serde_json::json!({
             "harness": harness.name,
+            "backend": "kani",
+            "evidence_tier": evidence_tier(&evidence),
             "outcome": outcome,
             "native_status": harness.native_status,
             "native_exit_status": harness.native_exit_status,
@@ -618,6 +631,7 @@ fn single(
             "arguments": options.arguments,
             "observation": capture.observation, "attributes": capture.attributes,
             "solver": solver(&options.arguments, &capture.attributes, capture.observation.mode()),
+            "evidence_tier": evidence_tier(&evidence),
             "evidence": evidence, "capture": capture.directory,
             "supervision": capture.supervision, "memory_supervision": capture.cgroup,
             "result_store": capture.store,

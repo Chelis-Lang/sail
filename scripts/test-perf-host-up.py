@@ -84,14 +84,16 @@ class Host:
         self.state.mkdir(exist_ok=True)
         (self.state / f"{lane}.env").write_text(text)
 
-    def run(self, responses, *command, region=None):
+    def run(self, responses, *command, region=None, extra=None):
         self.responses.write_text(json.dumps(responses))
         if self.calls.exists():
             self.calls.unlink()
         env = dict(os.environ)
         env.pop("AWS_REGION", None)
+        env.pop("SAIL_PERF_SSH_CONFIG", None)
         if region:
             env["AWS_REGION"] = region
+        env.update(extra or {})
         env.update(PATH=f"{self.bin}:{env['PATH']}", SAIL_PERF_STATE_DIR=str(self.state),
                    SAIL_FAKE_AWS_CALLS=str(self.calls), SAIL_FAKE_AWS_RESPONSES=str(self.responses))
         result = subprocess.run(["bash", str(SCRIPT), *command], env=env,
@@ -167,11 +169,7 @@ class Launch(unittest.TestCase):
         self.assertNotIn("id=", before_launch)
 
     def with_env(self, name, value, responses):
-        os.environ[name] = value
-        try:
-            return self.host.run(responses, "up", "fixture", "t3.small")
-        finally:
-            del os.environ[name]
+        return self.host.run(responses, "up", "fixture", "t3.small", extra={name: value})
 
     def test_on_demand_by_default_and_spot_when_requested(self):
         _, calls = self.host.run(launch(), "up", "fixture", "t3.small")
@@ -197,12 +195,56 @@ class Launch(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(calls, [])
 
-    def test_ssh_config_override_reaches_every_connection(self):
+    def logging_ssh(self):
+        """A fake ssh recording each call's arguments, one per line."""
         log = self.host.root / "ssh.log"
-        self.host.tool("ssh", f'#!/bin/sh\necho "$@" >>{log}\nexit 0\n')
-        result, _ = self.with_env("SAIL_PERF_SSH_CONFIG", "/dev/null", launch())
+        self.host.tool("ssh", f'#!/bin/sh\nprintf "%s\\n" "$@" >>"{log}"\necho --- >>"{log}"\nexit 0\n')
+
+        def calls():
+            text = log.read_text() if log.exists() else ""
+            log.unlink(missing_ok=True)
+            return [call.strip("\n").split("\n") for call in text.split("---\n") if call.strip()]
+        return calls
+
+    def test_ssh_config_override_reaches_every_connection(self):
+        calls = self.logging_ssh()
+        config = str(self.host.root / "ssh config")
+        result, _ = self.with_env("SAIL_PERF_SSH_CONFIG", config, launch())
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(log.read_text().startswith("-F /dev/null -i "), log.read_text())
+        readiness = calls()
+        self.assertEqual(len(readiness), 1, readiness)
+        self.assertEqual(readiness[0][:3], ["-F", config, "-i"], readiness)
+        self.assertIn("ssh_config=", (self.host.state / "fixture.env").read_text())
+        # Every later subcommand on the lane uses the recorded config without the variable.
+        for command in (("run", "fixture", "true"), ("ssh", "fixture", "true"),
+                        ("extend", "fixture", "60")):
+            with self.subTest(command=command):
+                result, _ = self.host.run({}, *command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                made = calls()
+                self.assertEqual(len(made), 1, made)
+                self.assertEqual(made[0][:3], ["-F", config, "-i"], made)
+        # The sync helper gets the same options (a fake python3 records its arguments;
+        # the fake AWS CLI needs no python3 for this subcommand).
+        self.host.tool("python3", (self.host.bin / "ssh").read_text())
+        result, _ = self.host.run({}, "sync", "fixture")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        helper = calls()[0]
+        command = helper[helper.index("--ssh-command") + 1]
+        self.assertTrue(command.startswith(f"ssh '-F' '{config}' '-i' "), command)
+        # A set variable takes precedence over the recorded config.
+        result, _ = self.host.run({}, "ssh", "fixture", "true", extra={"SAIL_PERF_SSH_CONFIG": "/dev/null"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls()[0][:2], ["-F", "/dev/null"])
+
+    def test_no_ssh_config_by_default(self):
+        calls = self.logging_ssh()
+        result, _ = self.host.run(launch(), "up", "fixture", "t3.small")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("ssh_config", self.host.env())
+        self.assertEqual(calls()[0][0], "-i")
+        result, _ = self.host.run({}, "run", "fixture", "true")
+        self.assertEqual(calls()[0][0], "-i")
 
     def test_user_data_installs_unzip(self):
         _, calls = self.host.run(launch(), "up", "fixture", "t3.small")
@@ -281,10 +323,13 @@ class Launch(unittest.TestCase):
         self.assertEqual(self.host.env()["id"], "i-new")
 
     def test_readiness_timeout_keeps_state_and_deletes_nothing(self):
-        self.host.ssh_status(255)
+        self.host.tool("ssh", "#!/bin/sh\necho 'Bad owner or permissions on /etc/ssh/ssh_config' >&2\nexit 255\n")
         result, calls = self.host.run(launch(), "up", "fixture", "t3.small")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("did not become ready", result.stderr)
+        # The last ssh error and the opt-in override are named, not swallowed.
+        self.assertIn("Bad owner or permissions on /etc/ssh/ssh_config", result.stderr)
+        self.assertIn("SAIL_PERF_SSH_CONFIG=/dev/null", result.stderr)
         self.assertIn("down fixture", result.stderr)
         self.assertFalse(any(op.startswith(("delete-", "terminate-")) for op in operations(calls)), calls)
         self.assertEqual(self.host.env()["addr"], "203.0.113.7")

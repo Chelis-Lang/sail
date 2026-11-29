@@ -69,7 +69,7 @@ def main():
             for listener in sockets:listener.close()
         release = root/'sail-fixture';bundle = release/'deps/variant'
         (release/'bin').mkdir(parents=True)
-        for name in ('sail', 'sail-z3', 'sail-runtime-worker'):
+        for name in ('sail', 'sail-z3', 'sail-runtime-worker', 'sail-kani-supervise'):
             path = release/'bin'/name;path.write_bytes(b'fixture executable');path.chmod(0o755)
         (release/'bin/sail-runtime-worker.json').write_text(json.dumps({'version':1,'protocol':1,'sha256':module.digest(release/'bin/sail-runtime-worker')}))
         runtime = release/'engine/variant';runtime.mkdir(parents=True)
@@ -133,6 +133,13 @@ def main():
         pack.write_bytes(held[:-1]+b'X');refuses(lambda:module.verify(release));pack.write_bytes(held)
         stray = replies/'other.pub';stray.write_text('x');refuses(lambda:module.verify(release));stray.unlink()
         module.verify(release)
+        # A release without the Kani tool supervisor beside sail (ADR 0182) fails,
+        # even when its index is consistent with the missing file.
+        supervisor = release/'bin/sail-kani-supervise';held_supervisor = supervisor.read_bytes();supervisor.unlink()
+        (release/module.INDEX).write_text(json.dumps(dict(index, files=module.inventory(release))))
+        refuses(lambda:module.verify(release))
+        supervisor.write_bytes(held_supervisor);supervisor.chmod(0o755)
+        (release/module.INDEX).write_text(json.dumps(index));module.verify(release)
         for broken in (module.PACK_MAGIC, held[:-1], held+b'x', module.PACK_MAGIC+record+record):
             pack.write_bytes(broken);refuses(lambda:module.check_replies(replies))
         pack.write_bytes(held)
@@ -335,7 +342,7 @@ else:raise SystemExit(3)
                 stage=root/('producer-'+case)
                 (stage/'bin').mkdir(parents=True)
                 shutil.copytree(runtime,stage/'engine/variant')
-                for name in ('sail','sail-z3','sail-runtime-worker'):
+                for name in ('sail','sail-z3','sail-runtime-worker','sail-kani-supervise'):
                     path=stage/'bin'/name;path.write_text(executable);path.chmod(0o755)
                 (stage/'bin/sail-runtime-worker.json').write_text(json.dumps({'version':1,'protocol':1,'sha256':module.digest(stage/'bin/sail-runtime-worker')}))
                 pid_record=root/(case+'-server-pid')

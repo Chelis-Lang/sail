@@ -79,7 +79,8 @@ driver.
 
 Every `cbmc` and `goto-instrument` process runs under Sail's integrity
 supervisor, `sail-kani-supervise`, which must be installed beside `sail`
-([ADR 0182](decisions/0182-kani-integrity-supervision.md)). It forwards the
+([ADR 0182](decisions/0182-kani-integrity-supervision.md)). Release archives
+ship it in `bin/`, and `cargo install sail-solve` installs it. It forwards the
 tools' bytes unchanged and records how each process ended. A harness gets a
 result only when its CBMC process exited normally with complete output, no
 signal, no out-of-memory kill and nothing left running, before Sail's
@@ -115,11 +116,16 @@ explicit backend, harness and unwind bound (`null` when not given), the
 pass-through `arguments`, the original decoded observation, codegen
 `attributes`, the `solver`, a bounded-evidence record and a capture path. A
 batch document has kind `sail-kani-bounded-batch`, the selection, `arguments`,
-`counts`, and one entry per harness: `outcome`, Kani's `native_status`, its
+`counts`, and one entry per harness: its `backend` (`kani`), `evidence_tier`,
+`outcome`, Kani's `native_status`, its
 `duration_ms`, codegen `attributes` (declared unwind, solver, stubs and
 verified stubs), the `solver`, the `observation` or a `refusal`, its
 `supervision` verdict, and a bounded-evidence record. Both documents carry
-`memory_supervision`: delegated, or unavailable with the reason. Read `outcome`:
+`memory_supervision`: delegated, or unavailable with the reason.
+`evidence_tier` uses the values of a Verus function report's field of the same
+name: `bounded` for a supervised `bounded_success` or `counterexample`, and
+`null` for every other result, including timeouts, out-of-memory kills and
+crashes. The single-harness document carries it at the top level. Read `outcome`:
 
 | Outcome | Meaning |
 |---|---|

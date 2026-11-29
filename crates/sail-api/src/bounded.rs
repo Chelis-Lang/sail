@@ -34,6 +34,14 @@ impl From<Tier> for EvidenceTier {
     }
 }
 
+/// The output report's tier name, so a bounded result carries the same
+/// `evidence_tier` value a Verus function report uses for its tier.
+impl From<Tier> for crate::output::EvidenceTierName {
+    fn from(_: Tier) -> Self {
+        Self::Bounded
+    }
+}
+
 /// Backend that produced the record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

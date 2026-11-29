@@ -58,6 +58,13 @@ self_check() {
     *) die "sail mcp does not report version ${reported#sail }" ;;
   esac
   [ -x "$out/bin/sail-z3" ] || die "sail-z3 missing from $out"
+  # `sail kani` runs CBMC through the supervisor installed beside sail
+  # (ADR 0182); called by its own name it refuses with SAIL6344.
+  [ -x "$out/bin/sail-kani-supervise" ] || die "sail-kani-supervise missing from $out"
+  case "$("$out/bin/sail-kani-supervise" 2>&1 >/dev/null; echo "exit $?")" in
+    *"error[SAIL6344]"*"exit 2") ;;
+    *) die "sail-kani-supervise in $out is not Sail's Kani tool supervisor" ;;
+  esac
   # Native temporal checking ships in every archive (ADR 0172): the linked
   # backend must authenticate the staged worker against its manifest.
   scratch="$(mktemp -d)"
@@ -77,7 +84,8 @@ self_check() {
   echo "$status"
 }
 
-# stage OUT ENGINE_BUILD: bin/{sail,sail-z3}, the native temporal worker
+# stage OUT ENGINE_BUILD: bin/{sail,sail-z3}, the Kani tool supervisor
+# bin/sail-kani-supervise (ADR 0182), the native temporal worker
 # bin/sail-runtime-worker with its installation manifest (ADR 0172), and
 # engine/<variant>/ holding exactly the runtime files the manifest binds
 # (sail-build.json and verus/source/target-verus/release/*). The variant name
@@ -89,6 +97,8 @@ stage() {
   local runtime=verus/source/target-verus/release variant
   [ -x target/release/sail-runtime-worker ] \
     || die "target/release/sail-runtime-worker is missing: build the sail-solve package's binaries"
+  [ -x target/release/sail-kani-supervise ] \
+    || die "target/release/sail-kani-supervise is missing: build the sail-solve package's binaries"
   rm -rf "$out"
   mkdir -p "$out/bin"
   # Sail's licence and the notices for everything else the archive
@@ -100,12 +110,13 @@ stage() {
     || die "THIRD-PARTY-NOTICES is stale: regenerate it with scripts/third-party-notices.py"
   rm -rf "$notices"
   cp LICENSE THIRD-PARTY-NOTICES "$out/"
-  cp target/release/sail target/release/sail-z3 target/release/sail-runtime-worker "$out/bin/"
-  chmod 755 "$out/bin/sail" "$out/bin/sail-z3" "$out/bin/sail-runtime-worker"
+  cp target/release/sail target/release/sail-z3 target/release/sail-runtime-worker \
+    target/release/sail-kani-supervise "$out/bin/"
+  chmod 755 "$out/bin/sail" "$out/bin/sail-z3" "$out/bin/sail-runtime-worker" "$out/bin/sail-kani-supervise"
   # Drop the release profile's line tables from the shipped binaries (symbols
   # stay, so backtraces still name functions). Only Sail's own binaries: the
   # engine runtime files are bound to their manifest digests.
-  strip -S "$out/bin/sail" "$out/bin/sail-z3" "$out/bin/sail-runtime-worker"
+  strip -S "$out/bin/sail" "$out/bin/sail-z3" "$out/bin/sail-runtime-worker" "$out/bin/sail-kani-supervise"
   # The manifest binds the final stripped worker bytes.
   "$release_python" -B scripts/stage-temporal-worker.py "$out/bin/sail-runtime-worker" "$out/bin"
   build="$(cd "$build" && pwd -P)"

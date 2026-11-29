@@ -123,7 +123,7 @@ Each runs in its own worktree under `.claude/worktrees/`, lands by PR, and ships
 | WS | Scope | Needs | Gate |
 |---|---|---|---|
 | W0 | Rebase and land `feat/v030-kani-cli` (executor, stage, CLI, ADRs 0152–0156); remove forced `--unwind`; authenticated PATH. **Can start now.** | — | Nine direct pairs Same; default Verus conformance unchanged |
-| W1 | Bounded-evidence types in `sail-api`, backend and tier in the ledger. **Can start now** so the D.I.V.E. symbolic pickup lands on them. | — | Round-trips Kani and D.I.V.E. symbolic outcomes |
+| W1 | Bounded-evidence types in `sail-api`, backend and tier in the ledger. **Can start now** so the D.I.V.E. symbolic pickup lands on them. Types landed (ADR 0185); Kani reports carry `backend` and `evidence_tier` per harness; the cross-backend ledger moves to W7's receipts. | — | Round-trips Kani and D.I.V.E. symbolic outcomes |
 | W2 | Fleet tooling (section 7) | — | A 60-commit replay survives a killed node and resumes |
 | W3 | Kani corpus (`corpus/kani-corpus.toml`), `KaniRunRecord`, per-harness and per-check conformance beside `crates/sail-conformance`, fault-injection arm with fake `cbmc`, `sail-bench` cold, warm, edit, history-replay and CI-rerun arms | W0 | Fast tier Same over three rounds |
 | W4 | Batch execution on a shared target, `kani list` discovery, harness kinds as run modes, supervision and scheduler | W0, S1, S5, S6 | S1 threshold in product; injected OOM and timeout never yield success |
