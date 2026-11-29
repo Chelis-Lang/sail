@@ -8,7 +8,7 @@
 //! the key is normalized: two calls share an entry only when CBMC would read
 //! the same bytes with the same arguments from the same binaries.
 //!
-//! Each entry is one file, `<root>/v3/<k0k1>/<key>`: the header digest and
+//! Each entry is one file, `<root>/v4/<k0k1>/<key>`: the header digest and
 //! JSON header each occupy one line, then bounded, losslessly packed streams. Writes are
 //! atomic (a private temporary file, then a rename), so concurrent runs see a
 //! whole record from one original run. A
@@ -30,7 +30,7 @@ use sha2::{Digest as _, Sha256};
 use super::{Memory, Record};
 
 /// Store layout and key version.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// Entry header kind.
 const ENTRY_KIND: &str = "sail-kani-cbmc-entry";
 /// Maximum expanded output of one entry, stdout and stderr together.

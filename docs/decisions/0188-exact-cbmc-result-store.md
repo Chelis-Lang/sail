@@ -40,7 +40,8 @@ blocks with `lz4_flex` 0.14.2, the version already locked through D.I.V.E.
 This adds a direct `sail-kani` dependency using the safe, checked block
 codec. There is no frame dependency. Reject any block with invalid lengths
 and rehash the fully expanded streams before replay. The entry allows up to
-2 GiB expanded and charges the packed bytes against the disk budget. Blocks
+2 GiB expanded and charges the packed bytes against the disk budget. A live
+run with more than 64 MiB on stderr skips publication. Blocks
 are preserved verbatim when compression does not shrink them. No solver
 input or output is normalized.
 
