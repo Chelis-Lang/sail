@@ -6,6 +6,7 @@ semantic versioning once the API is published.
 ## Unreleased
 
 - Update the shared-cache signature dependencies to address [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html). Existing signed entries remain compatible.
+- Quiet bare-metal performance setup verifies the frequency policy for every online CPU and skips offline SMT siblings.
 
 - The macOS performance-host helper accepts an alternate SSH config through `SAIL_PERF_SSH_CONFIG`, including paths with spaces.
 

@@ -224,6 +224,43 @@ class Pure(unittest.TestCase):
         self.assertIn("numactl --membind=0", fleet.JOB_SH)
         self.assertIn("finish 125 steal", fleet.JOB_SH)
 
+    def test_quiet_configures_online_policies_and_invalidates_a_stale_marker(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cpu_root = root / "cpu"
+            (cpu_root / "smt").mkdir(parents=True)
+            (cpu_root / "smt/active").write_text("0\n")
+            (cpu_root / "intel_pstate").mkdir()
+            (cpu_root / "intel_pstate/no_turbo").write_text("0\n")
+            online = cpu_root / "cpu0/cpufreq"
+            online.mkdir(parents=True)
+            for name, value in (("scaling_governor", "powersave"),
+                                ("scaling_min_freq", "2600000"),
+                                ("scaling_max_freq", "3200000")):
+                (online / name).write_text(value + "\n")
+            offline = cpu_root / "cpu48"
+            (offline / "cpufreq").mkdir(parents=True)
+            (offline / "online").write_text("0\n")
+            marker = root / "quiet"
+            script = (fleet.quiet_script(2400000)
+                      .replace("/sys/devices/system/cpu", str(cpu_root))
+                      .replace("/run/sail-fleet-quiet", str(marker))
+                      .replace("systemctl stop", "true"))
+            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(marker.is_file())
+            self.assertIn("cpus=1", result.stdout)
+            self.assertEqual((online / "scaling_min_freq").read_text(), "2400000\n")
+            self.assertEqual((online / "scaling_max_freq").read_text(), "2400000\n")
+            self.assertEqual(list((offline / "cpufreq").iterdir()), [])
+
+            # An online CPU with no cpufreq policy prevents qualification.
+            (cpu_root / "cpu1").mkdir()
+            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("missing frequency policy", result.stderr)
+            self.assertFalse(marker.exists())
+
     def test_job_unit_has_memory_limit_no_swap_and_kill_after(self):
         for text in ('-p MemoryMax="$mem"', "-p MemorySwapMax=0", 'timeout --kill-after="$grace"',
                      "/usr/bin/time -v", '-p TimeoutStopSec="$grace"', '-p BindsTo="$parent"'):

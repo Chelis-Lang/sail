@@ -86,8 +86,30 @@ The heartbeat reset `kani-fleet-1`'s scheduled poweroff to 119 minutes ahead
 (`--heartbeat 120`). The vCPU precheck ran its degraded path: `servicequotas`
 was denied, so it reported the quota as unknown, 0 spot vCPUs in use and 24
 needed. All three spot requests were filled, so the on-demand fallback ran only
-in `scripts/test-perf-fleet.py`. The quiet bare-metal profile was tested only
-with `--dry-run` and in the unit tests; no metal host was launched.
+in `scripts/test-perf-fleet.py`. The original run used the dry-run quiet
+profile controls.
+
+## Native quiet profile
+
+On 2026-11-29 a native `c7i.metal-24xl` in `us-east-2` exposed offline SMT
+siblings with existing cpufreq paths. The first setup at `05f77f71` stopped
+before timing because writing an offline sibling returned `Device or resource
+busy`. Initial log SHA-256
+`c0cd486adeea7675a9d4ef4364cac6d76a7212a5684f016e899b2085668fc659`.
+
+The revised helper configured all 48 online CPUs and verified the governor,
+2.4 GHz minimum and maximum settings, disabled SMT and disabled turbo before
+publishing the quiet marker. CPU affinity 0–15 was available. Setup log
+SHA-256 `aa8f1141e76f8d06971cf78eebb65d87bc620bb1e2969ab3daeafd6f57a8a46d`.
+All 21 fleet-tool tests passed, including offline siblings and removal of an
+old marker when an online CPU has no usable policy. The workload's timings
+are recorded separately.
+
+Native Linux pre-push on `f08f133df719fdbdd983c39ee266717b9b515fab`
+included the quiet helper and the patched signature dependency. The
+workspace gate passed 1,594 tests. Pinned solver tests, all end-to-end
+phases and Verus fast PR conformance passed. Archive SHA-256
+`b9746bc5e1541eec7f1221e0852cfb315ea0a2b8b04972a650dc97f898d0e16b`.
 
 ## Teardown
 
