@@ -2,6 +2,47 @@
 
 use super::*;
 
+#[test]
+fn receipt_provenance_wraps_an_original_cbmc_store_record() -> Result<(), Box<dyn std::error::Error>>
+{
+    use sail_api::bounded::{
+        Backend, Cost, Evidence, Integrity, Outcome, Parts, Strength, Subject, SubjectKind,
+        Sufficiency, Tool,
+    };
+
+    let original = Evidence::new(Parts {
+        subject: Subject {
+            backend: Backend::Kani,
+            kind: SubjectKind::Harness,
+            id: "fixture::property".into(),
+        },
+        outcome: Outcome::Success,
+        tier: Outcome::Success.tier(),
+        strength: Some(Strength::Bounded),
+        bounds: Vec::new(),
+        sufficiency: Sufficiency::NotEstablished,
+        assumptions: Vec::new(),
+        modes: Vec::new(),
+        checks: BTreeMap::new(),
+        witness: None,
+        tools: vec![Tool {
+            name: "cbmc".into(),
+            version: Some("6.11.0".into()),
+            sha256: None,
+        }],
+        integrity: Integrity::Supervised,
+        provenance: Provenance::StoreLocal,
+        cost: Cost::default(),
+    })?;
+    assert_eq!(provenanced(original.clone(), false)?, original);
+    let replay = provenanced(original.clone(), true)?;
+    assert_eq!(replay.provenance, Provenance::ReceiptLocal);
+    assert_eq!(original.provenance, Provenance::StoreLocal);
+    assert_eq!(replay.outcome, original.outcome);
+    assert_eq!(replay.cost, original.cost);
+    Ok(())
+}
+
 fn directory() -> Result<PathBuf, Box<dyn std::error::Error>> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
@@ -263,6 +304,7 @@ fn kept_target_records_durations_and_orders_parallel_runs() -> Result<(), Box<dy
             harness_memory_max: None,
             store: None,
         },
+        receipts: None,
     };
     // No prior times: Kani's own order, nothing passed.
     let mut argv = Vec::new();

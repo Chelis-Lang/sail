@@ -1,0 +1,548 @@
+//! `kani-v1` closure receipts (ADR 0189): a run whose whole input closure is
+//! unchanged replays the stored results of the run that established it,
+//! without building or running CBMC.
+//!
+//! A receipt binds a request key and a file closure. The request key covers
+//! everything that is not a file: the tool identity, the supervisor binary,
+//! the project, Cargo home and kept target paths, the exact harness selection
+//! and Kani arguments, the bounds and limits, the driver's fixed environment
+//! and the workspace as `cargo metadata --no-deps` describes it. The closure
+//! is read from the kept target after the run (see `closure`). A receipt
+//! is stored only when every harness has a completed result with clean
+//! supervision evidence (ADR 0182), and only when nothing outside the kept
+//! target changed after the run started. A timeout, out-of-memory, crash or
+//! any other no-claim is never stored, and nothing is stored for a run with
+//! one.
+//!
+//! A hit restores the original captures into the new capture directory and
+//! is decoded, judged and discovered by the same code as a live run, so its
+//! output is the stored run's output. Any store, closure or replay problem is
+//! a miss: the real tools run.
+
+mod closure;
+mod store;
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub use store::Store;
+use store::{Blob, NAMESPACE, Receipt, sha256};
+
+/// A receipt store that cannot be used; runs proceed without receipts.
+#[derive(Debug)]
+pub struct Error(String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(output, "warning[SAIL6360]: Kani receipt store: {}", self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// What one run did with receipts. Only [`Status::Hit`] replays results.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Status {
+    /// Receipts were not requested.
+    Off,
+    /// Results replayed from a local receipt: nothing in the input closure
+    /// changed since the run that established it.
+    Hit {
+        /// The request key.
+        key: String,
+        /// The receipt: the SHA-256 of its closure.
+        receipt: String,
+        /// The original run's capture directory.
+        original_capture: String,
+        /// How many closure paths were checked.
+        closure_paths: usize,
+    },
+    /// The run ran and its results were stored as a receipt.
+    Stored {
+        /// The request key.
+        key: String,
+        /// The receipt.
+        receipt: String,
+        /// How many closure paths it binds.
+        closure_paths: usize,
+    },
+    /// The run ran and nothing was stored, for this reason.
+    NotStored {
+        /// `SAIL6361` ineligible inputs, `SAIL6362` a no-claim or incomplete
+        /// result, `SAIL6363` an input changed during the run, `SAIL6364` a
+        /// store error, `SAIL6365` the request could not be keyed.
+        code: String,
+        /// Why.
+        reason: String,
+        /// Why a stored receipt was not replayed, when one matched.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        replay_refused: Option<String>,
+    },
+}
+
+impl Status {
+    fn not_stored(code: &str, reason: impl Into<String>) -> Self {
+        Self::NotStored {
+            code: code.into(),
+            reason: reason.into(),
+            replay_refused: None,
+        }
+    }
+
+    /// Whether the results were replayed from a receipt.
+    #[must_use]
+    pub fn hit(&self) -> bool {
+        matches!(self, Self::Hit { .. })
+    }
+}
+
+/// Everything a request key binds besides the file closure.
+#[derive(Serialize)]
+pub(crate) struct Identity<'a> {
+    pub(crate) single: bool,
+    pub(crate) tools: String,
+    pub(crate) stage: &'a str,
+    pub(crate) supervisor_sha256: String,
+    pub(crate) project: &'a str,
+    pub(crate) cargo_home: &'a str,
+    pub(crate) target: &'a str,
+    pub(crate) harnesses: Vec<&'a str>,
+    pub(crate) unwind: Option<u32>,
+    pub(crate) jobs: Option<String>,
+    pub(crate) arguments: Vec<String>,
+    pub(crate) process_limit_ms: u128,
+    pub(crate) budget: u64,
+    pub(crate) harness_memory_max: u64,
+    pub(crate) fault_substitute: Option<String>,
+    pub(crate) cbmc_store: Option<(String, u64)>,
+    pub(crate) environment: Vec<(&'a str, String)>,
+}
+
+/// A request keyed and ready for lookup and, after a live run, recording.
+pub(crate) struct Prepared<'s> {
+    store: &'s Store,
+    key: String,
+    started: SystemTime,
+    workspace_root: PathBuf,
+    manifests: Vec<PathBuf>,
+}
+
+/// SHA-256 of a file, streamed.
+pub(crate) fn file_sha256(path: &Path) -> Result<String, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut digest = <sha2::Sha256 as sha2::Digest>::new();
+    std::io::copy(&mut file, &mut digest).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(format!("{:x}", sha2::Digest::finalize(digest)))
+}
+
+/// How the workspace is described: `cargo metadata --no-deps --offline` run
+/// with the staged Cargo and the driver's environment.
+pub(crate) struct Metadata<'a> {
+    pub(crate) cargo: PathBuf,
+    pub(crate) project: &'a Path,
+    pub(crate) manifest: &'a Path,
+    pub(crate) environment: &'a [(String, String)],
+    pub(crate) directory: &'a Path,
+}
+
+const METADATA_LIMIT: Duration = Duration::from_secs(60);
+const MAX_METADATA_BYTES: u64 = 64 * 1024 * 1024;
+const ELIGIBILITY_REVISION: u32 = 7;
+
+fn metadata(request: &Metadata<'_>) -> Result<Vec<u8>, String> {
+    let output = request.directory.join("cargo-metadata.json");
+    let errors = request.directory.join("cargo-metadata.stderr");
+    let mut child = Command::new(&request.cargo)
+        .args([
+            "metadata",
+            "--no-deps",
+            "--offline",
+            "--format-version",
+            "1",
+        ])
+        .arg("--manifest-path")
+        .arg(request.manifest)
+        .current_dir(request.project)
+        .env_clear()
+        .envs(request.environment.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(&output).map_err(|e| e.to_string())?)
+        .stderr(std::fs::File::create(&errors).map_err(|e| e.to_string())?)
+        .spawn()
+        .map_err(|e| format!("cargo metadata: {e}"))?;
+    let deadline = Instant::now() + METADATA_LIMIT;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("cargo metadata did not finish".into());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    if !status.success() {
+        return Err(format!("cargo metadata exited {status}"));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&output)
+        .map_err(|e| e.to_string())?
+        .take(MAX_METADATA_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_METADATA_BYTES {
+        return Err("cargo metadata output exceeds its bound".into());
+    }
+    Ok(bytes)
+}
+
+/// Key the request. `Err` is the reason no receipt can be used or stored.
+pub(crate) fn prepare<'s>(
+    store: &'s Store,
+    identity: &Identity<'_>,
+    request: &Metadata<'_>,
+) -> Result<Prepared<'s>, Status> {
+    let started = SystemTime::now();
+    let unkeyed = |reason: String| Status::not_stored("SAIL6365", reason);
+    let described = metadata(request).map_err(unkeyed)?;
+    let value: Value =
+        serde_json::from_slice(&described).map_err(|e| unkeyed(format!("cargo metadata: {e}")))?;
+    let workspace_root = value["workspace_root"]
+        .as_str()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| unkeyed("cargo metadata names no workspace root".into()))?;
+    let manifests = value["packages"]
+        .as_array()
+        .map(|packages| {
+            packages
+                .iter()
+                .filter_map(|package| package["manifest_path"].as_str().map(PathBuf::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let framed = serde_json::to_vec(&(
+        NAMESPACE,
+        ELIGIBILITY_REVISION,
+        env!("CARGO_PKG_VERSION"),
+        identity,
+        sha256(&described),
+    ))
+    .map_err(|e| unkeyed(e.to_string()))?;
+    Ok(Prepared {
+        store,
+        key: sha256(&framed),
+        started,
+        workspace_root,
+        manifests,
+    })
+}
+
+/// A matching receipt with its verified captures.
+pub(crate) struct Hit {
+    status: Status,
+    receipt: Receipt,
+    blobs: Vec<(String, Vec<u8>)>,
+}
+
+/// Run-level observations that remain about the original attempt on replay.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct RunObservations {
+    pub(crate) scope_leftovers: Option<u64>,
+    pub(crate) cbmc_store_used: bool,
+}
+
+impl Hit {
+    /// Original run-level observations, verified with the other captures.
+    pub(crate) fn observations(&self) -> Result<RunObservations, String> {
+        let (_, bytes) = self
+            .blobs
+            .iter()
+            .find(|(name, _)| name == "run-observations.json")
+            .ok_or_else(|| "the receipt lacks run-observations.json".to_owned())?;
+        serde_json::from_slice(bytes).map_err(|e| format!("run-observations.json: {e}"))
+    }
+
+    /// The status a successful replay reports.
+    pub(crate) fn status(&self) -> Status {
+        self.status.clone()
+    }
+
+    /// The codegen metadata the original run discovered its harnesses from,
+    /// by original path.
+    pub(crate) fn discovered(&self) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+        self.receipt
+            .discovered
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                let name = format!("discovered/{index}.kani-metadata.json");
+                self.blobs
+                    .iter()
+                    .find(|(stored, _)| *stored == name)
+                    .map(|(_, bytes)| (PathBuf::from(path), bytes.clone()))
+                    .ok_or_else(|| format!("the receipt lacks {name}"))
+            })
+            .collect()
+    }
+
+    /// Write the original captures into the new capture `directory`.
+    /// `request.json` is Sail's own record of the invocation: it is moved to
+    /// the new directory and names the receipt it was replayed from.
+    pub(crate) fn restore(&self, directory: &Path) -> Result<(), String> {
+        let new = directory
+            .to_str()
+            .ok_or_else(|| "capture path is not UTF-8".to_owned())?;
+        for (name, bytes) in &self.blobs {
+            let path = directory.join(name);
+            if let Some(parent) = path.parent() {
+                std::os::unix::fs::DirBuilderExt::mode(
+                    std::fs::DirBuilder::new().recursive(true),
+                    0o700,
+                )
+                .create(parent)
+                .map_err(|e| e.to_string())?;
+            }
+            let bytes = if name == "request.json" {
+                let mut value: Value =
+                    serde_json::from_slice(bytes).map_err(|e| format!("request.json: {e}"))?;
+                relocate(&mut value, &self.receipt.capture, new);
+                value["input_closure_authenticated"] = Value::Bool(true);
+                value["replayed_from"] = serde_json::json!({
+                    "namespace": NAMESPACE,
+                    "key": self.receipt.key,
+                    "receipt": self.receipt.closure_sha256,
+                    "capture": self.receipt.capture,
+                });
+                serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?
+            } else {
+                bytes.clone()
+            };
+            let mut file = std::fs::OpenOptions::new();
+            std::os::unix::fs::OpenOptionsExt::mode(file.write(true).create_new(true), 0o600);
+            std::io::Write::write_all(&mut file.open(&path).map_err(|e| e.to_string())?, &bytes)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+fn relocate(value: &mut Value, old: &str, new: &str) {
+    match value {
+        Value::String(text) if text.contains(old) => *text = text.replace(old, new),
+        Value::Array(items) => items.iter_mut().for_each(|item| relocate(item, old, new)),
+        Value::Object(map) => map.values_mut().for_each(|item| relocate(item, old, new)),
+        _ => {}
+    }
+}
+
+/// The captures a receipt keeps: everything the decoder, the supervision
+/// judge and the conformance harness read.
+fn captured(
+    directory: &Path,
+    discovered: &[PathBuf],
+    observations: &RunObservations,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut names: Vec<String> = ["request.json", "stdout", "stderr", "exit", "export.json"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    if directory.join("harness-order").is_file() {
+        names.push("harness-order".into());
+    }
+    names.push("supervision/cgroup.json".into());
+    let records = directory.join("supervision/records");
+    let mut found: Vec<String> = std::fs::read_dir(&records)
+        .map_err(|e| format!("{}: {e}", records.display()))?
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with('.') && closure::suffixed(name, "json"))
+        .map(|name| format!("supervision/records/{name}"))
+        .collect();
+    found.sort();
+    names.extend(found);
+    if names.len() + discovered.len() + 1 > store::MAX_BLOBS {
+        return Err("too many capture files".into());
+    }
+    let mut blobs = names
+        .into_iter()
+        .map(|name| {
+            if !store::valid_name(&name) {
+                return Err(format!("unsupported capture name {name}"));
+            }
+            let path = directory.join(&name);
+            let metadata =
+                std::fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if !metadata.is_file()
+                || metadata.len() > crate::execution::MAX_BATCH_CAPTURE_BYTES as u64
+            {
+                return Err(format!("{} is not a bounded regular file", path.display()));
+            }
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok((name, bytes))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    blobs.push((
+        "run-observations.json".into(),
+        serde_json::to_vec(observations).map_err(|e| e.to_string())?,
+    ));
+    for (index, path) in discovered.iter().enumerate() {
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        blobs.push((format!("discovered/{index}.kani-metadata.json"), bytes));
+    }
+    Ok(blobs)
+}
+
+/// What a live run recorded, for [`Prepared::record`].
+pub(crate) struct Run<'a> {
+    pub(crate) capture: &'a Path,
+    pub(crate) target: &'a Path,
+    pub(crate) project: &'a Path,
+    pub(crate) cargo_home: &'a Path,
+    pub(crate) discovered: &'a [PathBuf],
+    pub(crate) harnesses: Vec<String>,
+    pub(crate) observations: RunObservations,
+}
+
+impl Prepared<'_> {
+    /// Repair contradicted Cargo freshness before invoking the real driver.
+    pub(crate) fn refresh_target(&self, target: &Path) -> Result<(), Status> {
+        closure::invalidate_stale(target, &self.workspace_root)
+            .map_err(|reason| Status::not_stored("SAIL6361", reason))
+    }
+
+    /// The newest receipt of this request whose closure is current, with its
+    /// captures verified. `Err` holds why a current receipt was refused.
+    pub(crate) fn lookup(&self) -> Result<Option<Hit>, String> {
+        let mut memo = std::collections::BTreeMap::new();
+        for (directory, receipt) in self.store.candidates(&self.key) {
+            if !closure::current(&receipt.closure, &mut memo) {
+                continue;
+            }
+            let blobs = Store::blobs(&directory, &receipt)?;
+            let status = Status::Hit {
+                key: self.key.clone(),
+                receipt: receipt.closure_sha256.clone(),
+                original_capture: receipt.capture.clone(),
+                closure_paths: receipt.closure.len(),
+            };
+            return Ok(Some(Hit {
+                status,
+                receipt,
+                blobs,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Bind the finished run's results to its closure. Call only when every
+    /// harness has a completed, supervised result; never for a no-claim.
+    pub(crate) fn record(&self, run: &Run<'_>) -> Status {
+        let sources = closure::Sources {
+            target: run.target,
+            project: run.project,
+            cargo_home: run.cargo_home,
+            workspace_root: &self.workspace_root,
+            manifests: &self.manifests,
+            discovered: run.discovered,
+            started: self.started,
+        };
+        let entries = match closure::collect(&sources) {
+            Ok(entries) => entries,
+            Err(closure::Refusal::Ineligible(reason)) => {
+                return Status::not_stored("SAIL6361", reason);
+            }
+            Err(closure::Refusal::Changed(reason)) => {
+                return Status::not_stored("SAIL6363", reason);
+            }
+        };
+        let stored = (|| {
+            let blobs = captured(run.capture, run.discovered, &run.observations)?;
+            let closure_sha256 = store::closure_sha256(&entries)?;
+            let capture = run
+                .capture
+                .to_str()
+                .ok_or_else(|| "capture path is not UTF-8".to_owned())?
+                .to_owned();
+            let receipt = Receipt {
+                kind: store::KIND.into(),
+                version: 1,
+                namespace: NAMESPACE.into(),
+                key: self.key.clone(),
+                closure_sha256: closure_sha256.clone(),
+                closure: entries,
+                capture,
+                created_unix_ms: SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .map_or(0, |since| {
+                        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+                    }),
+                harnesses: run.harnesses.clone(),
+                discovered: run
+                    .discovered
+                    .iter()
+                    .map(|path| {
+                        path.to_str()
+                            .map(str::to_owned)
+                            .ok_or_else(|| "metadata path is not UTF-8".to_owned())
+                    })
+                    .collect::<Result<_, _>>()?,
+                files: blobs
+                    .iter()
+                    .map(|(name, bytes)| Blob {
+                        name: name.clone(),
+                        sha256: sha256(bytes),
+                        bytes: bytes.len() as u64,
+                    })
+                    .collect(),
+            };
+            let paths = receipt.closure.len();
+            self.store.publish(&receipt, &blobs)?;
+            Ok::<_, String>((closure_sha256, paths))
+        })();
+        match stored {
+            Ok((receipt, closure_paths)) => Status::Stored {
+                key: self.key.clone(),
+                receipt,
+                closure_paths,
+            },
+            Err(reason) => Status::not_stored("SAIL6364", reason),
+        }
+    }
+
+    /// The status of a run whose request could not be keyed.
+    pub(crate) fn unkeyed(reason: impl Into<String>) -> Status {
+        Status::not_stored("SAIL6365", reason)
+    }
+
+    /// The status of a live run that had no eligible results.
+    pub(crate) fn ineligible(reason: impl Into<String>) -> Status {
+        Status::not_stored("SAIL6362", reason)
+    }
+}
+
+/// Mark a status with the reason a matching receipt was not replayed.
+pub(crate) fn refused_replay(status: Status, reason: String) -> Status {
+    match status {
+        Status::NotStored {
+            code,
+            reason: why,
+            replay_refused: None,
+        } => Status::NotStored {
+            code,
+            reason: why,
+            replay_refused: Some(reason),
+        },
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests;

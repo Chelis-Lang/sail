@@ -136,46 +136,105 @@ pub fn discover(
                 continue;
             }
             let document = read(&path).map_err(|error| discovery(error.to_string()))?;
-            let harnesses = document["proof_harnesses"]
-                .as_array()
-                .ok_or_else(|| discovery("codegen metadata lacks proof harnesses"))?;
-            let ours = harnesses.iter().any(|harness| {
-                harness["goto_file"]
-                    .as_str()
-                    .is_some_and(|goto| wanted.contains_key(&directory.join(goto_name(goto))))
-            });
-            if !ours {
-                continue;
-            }
-            for harness in harnesses {
-                let name = harness["pretty_name"]
-                    .as_str()
-                    .ok_or_else(|| discovery("codegen harness lacks its name"))?;
-                let attributes = &harness["attributes"];
-                let unwind = &attributes["unwind_value"];
-                let record = Attributes {
-                    unwind: if unwind.is_null() {
-                        None
-                    } else {
-                        Some(
-                            unwind
-                                .as_u64()
-                                .ok_or_else(|| discovery("codegen unwind value is not a count"))?,
-                        )
-                    },
-                    solver: Some(attributes["solver"].clone()).filter(|value| !value.is_null()),
-                    stubs: stubs(&attributes["stubs"])
-                        .ok_or_else(|| discovery("codegen stubs are malformed"))?,
-                    verified_stubs: text_list(&attributes["verified_stubs"])
-                        .ok_or_else(|| discovery("codegen verified stubs are malformed"))?,
-                };
-                if found.harnesses.insert(name.to_owned(), record).is_some() {
-                    return Err(discovery("a harness has two codegen records"));
-                }
-            }
-            found.files.push(path);
+            admit(&mut found, &wanted, &directory, path, &document)?;
         }
     }
+    finish(found, goto_files, complete)
+}
+
+/// Discover a replayed run's harnesses from the metadata documents its
+/// receipt kept, by their original paths (ADR 0189), with the same rules as
+/// [`discover`].
+///
+/// # Errors
+/// `SAIL6313` when a document is malformed, a harness has no metadata or two
+/// records, or the inventories disagree.
+pub fn discover_recorded(
+    recorded: &[(PathBuf, Vec<u8>)],
+    goto_files: &BTreeMap<String, String>,
+    complete: bool,
+) -> Result<Discovered, Error> {
+    let mut wanted = BTreeMap::new();
+    for (harness, goto) in goto_files {
+        let path = PathBuf::from(goto);
+        let directory = path
+            .parent()
+            .ok_or_else(|| discovery("GOTO path has no directory"))?;
+        let directory = directory
+            .canonicalize()
+            .unwrap_or_else(|_| directory.to_path_buf());
+        let goto = directory.join(
+            path.file_name()
+                .ok_or_else(|| discovery("GOTO path has no name"))?,
+        );
+        wanted.insert(goto, harness.as_str());
+    }
+    let mut found = Discovered::default();
+    for (path, bytes) in recorded {
+        let directory = path
+            .parent()
+            .ok_or_else(|| discovery("recorded metadata has no directory"))?;
+        let document =
+            crate::strict_json::parse(bytes).map_err(|error| discovery(error.to_string()))?;
+        admit(&mut found, &wanted, directory, path.clone(), &document)?;
+    }
+    finish(found, goto_files, complete)
+}
+
+/// Add one metadata document's harnesses when it belongs to this run.
+fn admit(
+    found: &mut Discovered,
+    wanted: &BTreeMap<PathBuf, &str>,
+    directory: &Path,
+    path: PathBuf,
+    document: &Value,
+) -> Result<(), Error> {
+    let harnesses = document["proof_harnesses"]
+        .as_array()
+        .ok_or_else(|| discovery("codegen metadata lacks proof harnesses"))?;
+    let ours = harnesses.iter().any(|harness| {
+        harness["goto_file"]
+            .as_str()
+            .is_some_and(|goto| wanted.contains_key(&directory.join(goto_name(goto))))
+    });
+    if !ours {
+        return Ok(());
+    }
+    for harness in harnesses {
+        let name = harness["pretty_name"]
+            .as_str()
+            .ok_or_else(|| discovery("codegen harness lacks its name"))?;
+        let attributes = &harness["attributes"];
+        let unwind = &attributes["unwind_value"];
+        let record = Attributes {
+            unwind: if unwind.is_null() {
+                None
+            } else {
+                Some(
+                    unwind
+                        .as_u64()
+                        .ok_or_else(|| discovery("codegen unwind value is not a count"))?,
+                )
+            },
+            solver: Some(attributes["solver"].clone()).filter(|value| !value.is_null()),
+            stubs: stubs(&attributes["stubs"])
+                .ok_or_else(|| discovery("codegen stubs are malformed"))?,
+            verified_stubs: text_list(&attributes["verified_stubs"])
+                .ok_or_else(|| discovery("codegen verified stubs are malformed"))?,
+        };
+        if found.harnesses.insert(name.to_owned(), record).is_some() {
+            return Err(discovery("a harness has two codegen records"));
+        }
+    }
+    found.files.push(path);
+    Ok(())
+}
+
+fn finish(
+    found: Discovered,
+    goto_files: &BTreeMap<String, String>,
+    complete: bool,
+) -> Result<Discovered, Error> {
     let reported: BTreeSet<&str> = goto_files.keys().map(String::as_str).collect();
     let discovered: BTreeSet<&str> = found.harnesses.keys().map(String::as_str).collect();
     if !reported.is_subset(&discovered) {

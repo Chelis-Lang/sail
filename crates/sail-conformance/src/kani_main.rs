@@ -337,17 +337,19 @@ mod imp {
         )
         .map_err(|e| e.to_string())?;
         println!(
-            "| Fault | Direct Kani | Decoder alone | Sail | Sail detail | State entries | Pass |\n|---|---|---|---|---|---|---|"
+            "| Fault | Direct Kani | Decoder alone | Sail | Sail detail | State entries | Receipts stored | CBMC entries stored | Pass |\n|---|---|---|---|---|---|---|---|---|"
         );
         for r in &rows {
             println!(
-                "| {:?} | {} | {} | {:?} | {} | {} | {} |",
+                "| {:?} | {} | {} | {:?} | {} | {} | {} | {} | {} |",
                 r.fault,
                 r.direct_detail.as_deref().unwrap_or("not run"),
                 r.decoder_alone.as_deref().unwrap_or("not run"),
                 r.sail,
                 r.sail_detail.lines().last().unwrap_or("").replace('|', "/"),
                 r.new_state_entries.len(),
+                r.new_receipts.len(),
+                r.new_cbmc_entries.len(),
                 r.passed
             );
         }

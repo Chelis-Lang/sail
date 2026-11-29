@@ -1,4 +1,4 @@
-//! Experimental bounded Kani checks, separate from Verus jobs and receipts.
+//! Experimental bounded Kani checks, separate from Verus jobs and Verus receipts.
 //!
 //! One exact `--harness` keeps the original single-harness run and result
 //! document. Several `--harness` options, none, or `--jobs` run one original
@@ -10,6 +10,9 @@
 //! stored clean run replays that run's exact bytes and exit status from the
 //! machine's result store instead of running (ADR 0188); `--no-store` turns
 //! the store off for a run and `--store-max` bounds its size.
+//! A run whose input closure is unchanged can also replay a local
+//! `kani-v1` receipt (ADR 0189). Use `--no-receipts` or
+//! `SAIL_KANI_RECEIPTS=off` to run the Kani driver.
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -33,6 +36,7 @@ struct Options {
     /// The result store's size bound; `None` with `--no-store`.
     store_max: Option<u64>,
     json: bool,
+    receipts: bool,
 }
 
 impl Options {
@@ -109,14 +113,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut arguments: Vec<Argument> = Vec::new();
     let mut tokens = args.iter();
     let mut no_store = false;
+    let mut receipts = std::env::var("SAIL_KANI_RECEIPTS").map_or(true, |value| value != "off");
     while let Some(flag) = tokens.next() {
         if pass_through(flag, &mut tokens, &mut arguments)? {
             continue;
         }
-        if flag == "--no-store" {
-            if std::mem::replace(&mut no_store, true) {
-                return Err(format!("duplicate Kani option `{flag}`"));
-            }
+        if reuse_control(flag, &mut no_store, &mut receipts)? {
             continue;
         }
         if !matches!(
@@ -199,7 +201,21 @@ fn parse(args: &[String]) -> Result<Options, String> {
         harness_memory_max,
         store_max,
         json,
+        receipts,
     })
+}
+
+fn reuse_control(flag: &str, no_store: &mut bool, receipts: &mut bool) -> Result<bool, String> {
+    match flag {
+        "--no-store" => {
+            if std::mem::replace(no_store, true) {
+                return Err(format!("duplicate Kani option `{flag}`"));
+            }
+        }
+        "--no-receipts" => *receipts = false,
+        _ => return Ok(false),
+    }
+    Ok(true)
 }
 
 /// A memory size option's value.
@@ -334,6 +350,7 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
     )
     .map_err(|error| error.to_string())?;
     let attempt = crate::kani_setup::private_attempt(&root)?;
+    let (store, unavailable) = receipts(options, &root);
     let jobs = (!options.single()).then(|| {
         options
             .jobs
@@ -364,6 +381,7 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
                     max_bytes,
                 }),
         },
+        receipts: store.as_ref(),
     };
     let check = Check::Opened(&manifest);
     if options.single() {
@@ -376,6 +394,10 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
             &cancel,
         )
         .map_err(|error| error.to_string())?;
+        let mut capture = capture;
+        if let Some(status) = unavailable {
+            capture.receipt = status;
+        }
         return single(options, &capture, out);
     }
     let batch = sail_kani::execution::run_batch(
@@ -387,7 +409,37 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
         &cancel,
     )
     .map_err(|error| error.to_string())?;
+    let mut batch = batch;
+    if let Some(status) = unavailable {
+        batch.receipt = status;
+    }
     report(options, &batch, target.directory(), out)
+}
+
+/// The receipt store (ADR 0189), unless receipts are off. A store problem
+/// only turns them off, with the reason.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn receipts(
+    options: &Options,
+    root: &std::path::Path,
+) -> (
+    Option<sail_kani::receipts::Store>,
+    Option<sail_kani::receipts::Status>,
+) {
+    if !options.receipts {
+        return (None, None);
+    }
+    match sail_kani::receipts::Store::open(root) {
+        Ok(store) => (Some(store), None),
+        Err(error) => (
+            None,
+            Some(sail_kani::receipts::Status::NotStored {
+                code: "SAIL6360".into(),
+                reason: error.to_string(),
+                replay_refused: None,
+            }),
+        ),
+    }
 }
 
 /// A line saying memory was not supervised, when it was not.
@@ -426,17 +478,24 @@ fn batch_document(
         "memory_supervision": batch.cgroup, "scope_leftovers": batch.scope_leftovers,
         "discovered_from": batch.discovered.files,
         "result_store": batch.store,
-        "input_closure_authenticated": false, "proof_authority": false,
-        "currentness_authority": false, "cache_reused": batch.store.replayed > 0,
+        "input_closure_authenticated": batch.receipt.hit(), "proof_authority": false,
+        "currentness_authority": false,
+        "cache_reused": batch.receipt.hit() || batch.store.replayed > 0,
+        "receipt": batch.receipt,
     })
 }
 
 /// A line saying what the result store did, when the run used it.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn store_note(store: &sail_kani::execution::StoreSummary) -> String {
+fn store_note(store: &sail_kani::execution::StoreSummary, receipt_hit: bool) -> String {
     if store.used {
+        let label = if receipt_hit {
+            "Original result store"
+        } else {
+            "Result store"
+        };
         format!(
-            "Result store: {} cbmc runs replayed, {} stored.\n",
+            "{label}: {} cbmc runs replayed, {} stored.\n",
             store.replayed, store.stored
         )
     } else {
@@ -522,19 +581,20 @@ fn report(
             out,
             "{}{}",
             memory_note(batch.cgroup.as_ref()),
-            store_note(&batch.store)
+            store_note(&batch.store, batch.receipt.hit())
         )
         .map_err(|error| error.to_string())?;
         writeln!(
             out,
-            "{} harnesses: {} bounded_success, {} counterexample, {} bound_insufficient, {} expected_panic_missing, {} without an admitted result\nOriginal captures: {}\nNo reusable proof or source-currentness authority.",
+            "{} harnesses: {} bounded_success, {} counterexample, {} bound_insufficient, {} expected_panic_missing, {} without an admitted result\nOriginal captures: {}\n{}",
             batch.harnesses.len(),
             counts["bounded_success"],
             counts["counterexample"],
             counts["bound_insufficient"],
             counts["expected_panic_missing"],
             counts["refused"],
-            batch.directory.display()
+            batch.directory.display(),
+            authority(&batch.receipt)
         )
         .map_err(|error| error.to_string())?;
     }
@@ -549,11 +609,7 @@ fn single(
 ) -> Result<u8, String> {
     let success = capture.observation.outcome() == sail_kani::Outcome::BoundedSuccess;
     let evidence = capture
-        .observation
-        .qualified_evidence(Some(&capture.attributes), options.unwind)
-        .and_then(|evidence| {
-            sail_kani::supervise::verdict::supervised(evidence, &capture.supervision)
-        })
+        .bounded_evidence(options.unwind)
         .map_err(|error| error.to_string())?;
     if options.json {
         let result = serde_json::json!({
@@ -565,8 +621,10 @@ fn single(
             "evidence": evidence, "capture": capture.directory,
             "supervision": capture.supervision, "memory_supervision": capture.cgroup,
             "result_store": capture.store,
-            "input_closure_authenticated": false, "proof_authority": false,
-            "currentness_authority": false, "cache_reused": capture.store.replayed > 0,
+            "input_closure_authenticated": capture.receipt.hit(), "proof_authority": false,
+            "currentness_authority": false,
+            "cache_reused": capture.receipt.hit() || capture.store.replayed > 0,
+            "receipt": capture.receipt,
         });
         serde_json::to_writer(&mut *out, &result).map_err(|error| error.to_string())?;
         writeln!(out).map_err(|error| error.to_string())?;
@@ -575,9 +633,29 @@ fn single(
             || "bounds as declared".to_owned(),
             |unwind| format!("unwind {unwind}"),
         );
-        writeln!(out, "experimental kani: {} for {} ({unwind})\n{}Original captures: {}\nNo reusable proof or source-currentness authority.", outcome_name(capture.observation.outcome()), options.harnesses[0], memory_note(capture.cgroup.as_ref()), capture.directory.display()).map_err(|error| error.to_string())?;
+        writeln!(
+            out,
+            "experimental kani: {} for {} ({unwind})\n{}{}Original captures: {}\n{}",
+            outcome_name(capture.observation.outcome()),
+            options.harnesses[0],
+            memory_note(capture.cgroup.as_ref()),
+            store_note(&capture.store, capture.receipt.hit()),
+            capture.directory.display(),
+            authority(&capture.receipt)
+        )
+        .map_err(|error| error.to_string())?;
     }
     Ok(u8::from(!success))
+}
+
+/// The last line of a text report: what the results may be used for.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn authority(receipt: &sail_kani::receipts::Status) -> &'static str {
+    if receipt.hit() {
+        "Replayed from a local kani-v1 receipt: nothing in the input closure changed since the run that produced these results."
+    } else {
+        "No reusable proof or source-currentness authority."
+    }
 }
 
 /// The solver CBMC ran and what chose it, by Kani's precedence: `--solver`
@@ -708,6 +786,21 @@ mod tests {
         ] {
             assert!(parse(&args(text)).is_err(), "{text}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn the_two_reuse_controls_compose_independently() -> Result<(), String> {
+        let store_only = parse(&args(
+            "--backend kani --cargo-home p --no-receipts --store-max 64M",
+        ))?;
+        assert!(!store_only.receipts);
+        assert_eq!(store_only.store_max, Some(64 << 20));
+        let both_off = parse(&args(
+            "--backend kani --cargo-home p --no-store --no-receipts",
+        ))?;
+        assert!(!both_off.receipts);
+        assert_eq!(both_off.store_max, None);
         Ok(())
     }
 
