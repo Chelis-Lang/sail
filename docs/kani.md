@@ -161,6 +161,9 @@ says whether the run's results were `stored`, or `not_stored` with the reason
 (`kani/receipts/kani-v1/`), at most eight per request; removing them is always
 safe. Sail runs live when a custom build script or a compiler-loaded native
 plug-in such as a proc macro lacks authenticated input observations.
+Sail follows the Cargo unit graph from the observed harnesses. It omits the
+source paths of well-formed inactive units. Unknown or incomplete unit
+metadata can make the run ineligible for a receipt.
 `--no-receipts`, or `SAIL_KANI_RECEIPTS=off`, runs the tools every time.
 
 These results never mean ordinary `verified`. They establish neither an

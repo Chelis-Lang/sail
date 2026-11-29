@@ -65,6 +65,16 @@ of timing.
   exit, while driver wall varied from 5.21 to 5.93 s. Raw timings govern the
   gate. Evidence is in `2026-11-29-kani-receipts-observed-unit-gate.tar.gz`,
   SHA-256 `15e5b37d7942e04a81a4f9a2c08f8c85e5cb996eaebba581bb50b0b52a420912`.
+  Strict native cold/warm comparisons returned 234 Same with 27 receipt
+  hits in each warm round. The edit pass returned 156 Same with 27
+  hits in the second round. Both fault arms passed 7 of 7, with zero
+  receipts from induced failures. Evidence archives and SHA-256 digests are
+  `2026-11-29-kani-receipts-cold-warm.tar.gz`,
+  `be3a5ff72f74f4116329d01f9764346f4484954b43e00b72340fb7a6259a8a56`,
+  and `2026-11-29-kani-receipts-edit.tar.gz`,
+  `98542034e5fdc026d5a90653051a7d4e6c3ff7bee5e356c198ed841cb4bef817`.
+  These runs predate the transitive Cargo fingerprint graph and remain
+  evidence for `ea4d959d` only.
 
 Current support for declared build-script inputs and compiler prerequisites
 is defined in [ADR 0189](../decisions/0189-kani-closure-receipts.md). Until

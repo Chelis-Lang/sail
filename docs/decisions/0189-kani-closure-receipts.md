@@ -22,9 +22,11 @@ that the original request and its entire admitted input closure are current.
   directory listings. Require paired dep-info and invocation stamps from the
   pinned Cargo layout. Choose the harness package units through the actual
   GOTO paths and their codegen metadata, then follow their transitive pinned
-  Cargo fingerprint graph. Missing or ambiguous reachable dependencies
-  refuse storage. This covers a library reached from a binary in the same
-  package, and excludes unrelated prior selections. When a file changed after
+  Cargo fingerprint graph. This covers a library reached from a binary in
+  the same package. Source paths of well-formed inactive prior units stay
+  outside the closure. Unknown or incomplete unit metadata can decline
+  the receipt, and missing or ambiguous reachable dependencies always do.
+  When a file changed after
   the invocation but its mtime
   could still make Cargo consider it fresh, invalidate that owned Cargo unit's
   fingerprint before running the ordinary driver. Accept compiler
