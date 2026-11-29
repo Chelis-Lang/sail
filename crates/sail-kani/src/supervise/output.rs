@@ -1,11 +1,16 @@
 //! What the stand-in saw of `cbmc --json-ui` standard output.
 //!
-//! The bytes are forwarded unchanged; a private copy is parsed afterwards,
-//! streaming, so large traces are skipped without being held.
+//! The bytes are forwarded unchanged. A separate process parses the private
+//! copy so a parser failure cannot interrupt forwarding or change tool exit.
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::{Read as _, Write as _};
+use std::os::unix::process::CommandExt as _;
+#[cfg(test)]
 use std::path::Path;
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
 use serde::de::{Deserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -64,7 +69,7 @@ struct Property {
 }
 
 #[derive(Default)]
-struct Summary {
+pub(super) struct Summary {
     statuses: Vec<String>,
     results: Vec<Vec<Property>>,
     errors: Vec<String>,
@@ -141,27 +146,163 @@ fn hidden(property: &Property) -> bool {
         || class.contains("pointer_primitives")
 }
 
+/// The result of parsing one `cbmc` output stream.
+pub(super) struct Parsed(Result<Summary, String>);
+
+/// Parse a whole `cbmc --json-ui` stream: one JSON array and nothing after it.
+pub(super) fn parse(reader: impl std::io::Read) -> Parsed {
+    parse_json(serde_json::Deserializer::from_reader(reader))
+}
+
+fn parse_json<'de, R: serde_json::de::Read<'de>>(
+    mut deserializer: serde_json::Deserializer<R>,
+) -> Parsed {
+    Parsed(
+        Summary::deserialize(&mut deserializer)
+            .and_then(|summary| {
+                deserializer.end()?;
+                Ok(summary)
+            })
+            .map_err(|error| format!("output is not one JSON array: {error}")),
+    )
+}
+
+const SUMMARY_LIMIT: usize = 64 * 1024;
+const SMALL_CAPTURE_LIMIT: usize = 32 * 1024 * 1024;
+
+/// Analyse captured CBMC output in a separate instance of the supervisor.
+pub(super) fn isolated(input: impl Into<Stdio>, deadline: Instant) -> Result<Output, String> {
+    if Instant::now() >= deadline {
+        return Err("the output parser reached its deadline".into());
+    }
+    let program = std::env::current_exe()
+        .map_err(|error| format!("cannot locate the output parser: {error}"))?;
+    let mut worker = Command::new(program)
+        .arg0(super::BINARY)
+        .arg("parse-cbmc-output")
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("cannot start the output parser: {error}"))?;
+    let read_summary = worker.stdout.take().and_then(|stdout| {
+        std::thread::Builder::new()
+            .name("parse-summary".into())
+            .spawn(move || {
+                let mut bytes = Vec::new();
+                stdout
+                    .take((SUMMARY_LIMIT + 1) as u64)
+                    .read_to_end(&mut bytes)
+                    .map(|_| bytes)
+            })
+            .ok()
+    });
+    let Some(read_summary) = read_summary else {
+        stop(&mut worker);
+        return Err("cannot read the output parser summary".into());
+    };
+    loop {
+        match worker.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(status)) => return Err(format!("the output parser failed ({status})")),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(None) => {
+                stop(&mut worker);
+                return Err("the output parser reached its deadline".into());
+            }
+            Err(error) => {
+                stop(&mut worker);
+                return Err(format!("cannot wait for the output parser: {error}"));
+            }
+        }
+    }
+    let bytes = read_summary
+        .join()
+        .map_err(|_| "the output parser reader failed".to_owned())?
+        .map_err(|error| format!("unreadable output parser summary: {error}"))?;
+    if bytes.len() > SUMMARY_LIMIT {
+        return Err("the output parser summary exceeds its bound".into());
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|error| format!("unreadable output parser summary: {error}"))
+}
+
+fn stop(worker: &mut std::process::Child) {
+    if worker.kill().is_ok() {
+        let _ = worker.wait();
+    }
+}
+
+/// Process stdin and report a bounded observation on stdout.
+pub(super) fn worker() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if std::fs::write("/proc/self/oom_score_adj", "1000").is_err() {
+        return ExitCode::FAILURE;
+    }
+    let mut output = Output {
+        forwarded: true,
+        ended: true,
+        ..Output::default()
+    };
+    let stdin = std::io::stdin();
+    let input = stdin.lock();
+    let small_size = rustix::fs::fstat(&stdin)
+        .ok()
+        .filter(|stat| {
+            rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile
+        })
+        .and_then(|stat| usize::try_from(stat.st_size).ok())
+        .filter(|size| *size <= SMALL_CAPTURE_LIMIT);
+    let mut bytes = Vec::new();
+    let parsed = if small_size.is_some_and(|size| bytes.try_reserve_exact(size + 1).is_ok()) {
+        // A capture is complete before the worker opens it. Cap even a file
+        // that grows after fstat. Borrowing the bytes is faster than serde's
+        // reader path and the whole allocation lives in the worker.
+        if input
+            .take((SMALL_CAPTURE_LIMIT + 1) as u64)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() > SMALL_CAPTURE_LIMIT
+        {
+            return ExitCode::FAILURE;
+        }
+        parse_json(serde_json::Deserializer::from_slice(&bytes))
+    } else {
+        parse(input)
+    };
+    output.apply(parsed);
+    if let Ok(bytes) = serde_json::to_vec(&output)
+        && bytes.len() <= SUMMARY_LIMIT
+        && std::io::stdout().lock().write_all(&bytes).is_ok()
+    {
+        return ExitCode::SUCCESS;
+    }
+    ExitCode::FAILURE
+}
+
 impl Output {
     /// Parse the private copy at `path` into this record.
+    #[cfg(test)]
     pub(super) fn parse(&mut self, path: &Path) {
-        let file = match std::fs::File::open(path) {
-            Ok(file) => file,
-            Err(error) => {
-                self.problems
-                    .push(format!("output copy unreadable: {error}"));
-                return;
+        match std::fs::File::open(path) {
+            Ok(file) => {
+                let parsed = parse(std::io::BufReader::with_capacity(1 << 16, file));
+                self.apply(parsed);
             }
-        };
-        let mut deserializer =
-            serde_json::Deserializer::from_reader(std::io::BufReader::with_capacity(1 << 16, file));
-        let summary = match Summary::deserialize(&mut deserializer).and_then(|summary| {
-            deserializer.end()?;
-            Ok(summary)
-        }) {
+            Err(error) => self
+                .problems
+                .push(format!("output copy unreadable: {error}")),
+        }
+    }
+
+    /// Record a parse of the stream.
+    pub(super) fn apply(&mut self, parsed: Parsed) {
+        let summary = match parsed.0 {
             Ok(summary) => summary,
-            Err(error) => {
-                self.problems
-                    .push(format!("output is not one JSON array: {error}"));
+            Err(problem) => {
+                self.problems.push(problem);
                 return;
             }
         };

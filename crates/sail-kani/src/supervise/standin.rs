@@ -13,7 +13,8 @@
 //! plain reads and writes on the main thread; evidence is gathered beside it.
 
 use std::ffi::OsString;
-use std::io::{Read as _, Write as _};
+use std::io::{Read as _, Seek as _, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
@@ -317,7 +318,7 @@ impl<'a> Session<'a> {
         let monitor = std::thread::Builder::new()
             .name("watch".into())
             .spawn(move || observer.watch(child));
-        let output = stdout.map(|stdout| forward(stdout, &self.path.with_extension("stdout")));
+        let forwarded = stdout.map(|stdout| forward(stdout, &self.path.with_extension("stdout")));
         let joined = match monitor {
             Ok(handle) => handle.join().ok(),
             Err(_) => None,
@@ -332,12 +333,7 @@ impl<'a> Session<'a> {
         self.record.deadline_fired = watched.deadline_fired;
         self.record.leftover_processes = watched.leftovers;
         self.record.memory_peak_bytes = watched.peak;
-        if let Some(mut output) = output {
-            let copy = self.path.with_extension("stdout");
-            output.parse(&copy);
-            let _ = std::fs::remove_file(&copy);
-            self.record.output = Some(output);
-        }
+        self.record.output = forwarded.map(|forwarded| forwarded.analyse(self.deadline));
         self.finish(watched.status)
     }
 
@@ -391,20 +387,28 @@ fn mirror(signal: i32) -> ExitCode {
     ExitCode::from(u8::try_from((128 + signal) & 0xff).unwrap_or(1))
 }
 
-/// Copy the tool's output to the driver unchanged, keeping a private copy
-/// and a digest. A failed write to the driver stops forwarding but not
-/// draining; a failed copy only makes the evidence incomplete.
-fn forward(mut stdout: std::process::ChildStdout, copy: &Path) -> Output {
+struct Forwarded {
+    output: Output,
+    copy: Option<std::fs::File>,
+}
+
+/// Forward each byte before making a private copy for integrity evidence.
+fn forward(mut stdout: std::process::ChildStdout, path: &Path) -> Forwarded {
     let mut output = Output {
         forwarded: true,
         ..Output::default()
     };
-    let mut file = std::fs::OpenOptions::new()
+    let mut copy = std::fs::OpenOptions::new()
+        .read(true)
         .write(true)
         .create_new(true)
-        .open(copy)
+        .mode(0o600)
+        .open(path)
+        .and_then(|file| {
+            std::fs::remove_file(path)?;
+            Ok(file)
+        })
         .ok();
-    let mut copied = file.is_some();
     let mut sink = std::io::stdout().lock();
     let mut digest = Sha256::new();
     let mut buffer = vec![0_u8; 1 << 16];
@@ -422,22 +426,103 @@ fn forward(mut stdout: std::process::ChildStdout, copy: &Path) -> Output {
         if output.forwarded && sink.write_all(bytes).and_then(|()| sink.flush()).is_err() {
             output.forwarded = false;
         }
-        if copied
-            && let Some(file) = file.as_mut()
-            && file.write_all(bytes).is_err()
-        {
-            copied = false;
-        }
         digest.update(bytes);
         output.bytes += count as u64;
+        if copy
+            .as_mut()
+            .is_some_and(|file| file.write_all(bytes).is_err())
+        {
+            copy = None;
+        }
     }
     output.sha256 = format!("{:x}", digest.finalize());
-    if !copied {
-        output
-            .problems
-            .push("the private output copy could not be written".into());
+    Forwarded { output, copy }
+}
+
+impl Forwarded {
+    /// Start the parser only after the observer has reaped the tool and
+    /// cleaned up its descendants.
+    fn analyse(self, deadline: Instant) -> Output {
+        let Self { mut output, copy } = self;
+        let evidence = if let Some(mut copy) = copy {
+            copy.rewind()
+                .map_err(|error| format!("cannot read the private output copy: {error}"))
+                .and_then(|()| super::output::isolated(copy, deadline))
+        } else {
+            Err("the private output copy could not be written".to_owned())
+        };
+        match evidence {
+            Ok(parsed) => Output {
+                bytes: output.bytes,
+                sha256: output.sha256,
+                forwarded: output.forwarded,
+                ended: output.ended,
+                complete: parsed.complete && output.forwarded && output.ended,
+                ..parsed
+            },
+            Err(problem) => {
+                output.problems.push(problem);
+                output
+            }
+        }
     }
-    output
+}
+
+/// How often the observer samples a process's resident size.
+const SAMPLE: Duration = Duration::from_millis(200);
+
+/// Waits for a child's exit. On Linux a pidfd wakes the observer as soon as
+/// the child exits; elsewhere, or when no pidfd can be opened, it polls.
+struct Exited {
+    #[cfg(target_os = "linux")]
+    pidfd: Option<rustix::fd::OwnedFd>,
+}
+
+impl Exited {
+    fn open(pid: u32) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let pidfd = i32::try_from(pid)
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+                .and_then(|pid| {
+                    rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok()
+                });
+            Self { pidfd }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = pid;
+            Self {}
+        }
+    }
+
+    /// Return when the child has exited or `wait` has passed, whichever is
+    /// first (or after at most 10 ms without a pidfd).
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(
+            clippy::unused_self,
+            reason = "the portable wait uses the same interface"
+        )
+    )]
+    fn wait(&self, wait: Duration) {
+        #[cfg(target_os = "linux")]
+        if let Some(pidfd) = &self.pidfd {
+            let timeout = rustix::event::Timespec {
+                tv_sec: i64::try_from(wait.as_secs()).unwrap_or(i64::MAX),
+                tv_nsec: wait.subsec_nanos().into(),
+            };
+            let mut fds = [rustix::event::PollFd::new(
+                pidfd,
+                rustix::event::PollFlags::IN,
+            )];
+            if rustix::event::poll(&mut fds, Some(&timeout)).is_ok() {
+                return;
+            }
+        }
+        std::thread::sleep(wait.min(Duration::from_millis(10)));
+    }
 }
 
 struct Observer {
@@ -482,6 +567,7 @@ impl Observer {
             peak: None,
         };
         let pid = child.id();
+        let exited = Exited::open(pid);
         let mut sampled = Instant::now();
         loop {
             match child.try_wait() {
@@ -492,17 +578,23 @@ impl Observer {
                 Ok(None) => {}
                 Err(_) => break,
             }
-            if !watched.deadline_fired && Instant::now() >= self.deadline {
+            let now = Instant::now();
+            if !watched.deadline_fired && now >= self.deadline {
                 watched.deadline_fired = true;
                 self.kill(&mut child);
             }
-            if sampled.elapsed() >= Duration::from_millis(200) {
+            if sampled.elapsed() >= SAMPLE {
                 sampled = Instant::now();
                 if let Some(peak) = super::admission::peak_resident(pid) {
                     watched.peak = Some(watched.peak.unwrap_or(0).max(peak));
                 }
             }
-            std::thread::sleep(Duration::from_millis(10));
+            // Wake at the child's exit, the next sample or the deadline.
+            let mut wait = SAMPLE.saturating_sub(sampled.elapsed());
+            if !watched.deadline_fired {
+                wait = wait.min(self.deadline.saturating_duration_since(now));
+            }
+            exited.wait(wait);
         }
         watched.leftovers = self.leftovers();
         watched
@@ -545,5 +637,35 @@ impl Observer {
         {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_observer_wakes_when_the_child_exits() -> Result<(), Box<dyn std::error::Error>> {
+        let child = Command::new("sleep").arg("0.05").spawn()?;
+        let observer = Observer {
+            deadline: Instant::now() + Duration::from_secs(30),
+            #[cfg(target_os = "linux")]
+            leaf: None,
+        };
+        let started = Instant::now();
+        let watched = observer.watch(child);
+        assert!(watched.status.is_some_and(|status| status.success()));
+        assert!(!watched.deadline_fired);
+        // Not held for a whole sampling interval after the exit.
+        assert!(started.elapsed() < SAMPLE + Duration::from_millis(150));
+        let child = Command::new("sleep").arg("30").spawn()?;
+        let observer = Observer {
+            deadline: Instant::now() + Duration::from_millis(100),
+            #[cfg(target_os = "linux")]
+            leaf: None,
+        };
+        let watched = observer.watch(child);
+        assert!(watched.deadline_fired);
+        Ok(())
     }
 }

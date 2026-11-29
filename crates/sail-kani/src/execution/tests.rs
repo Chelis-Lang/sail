@@ -308,3 +308,33 @@ fn kept_target_records_durations_and_orders_parallel_runs() -> Result<(), Box<dy
     }
     Ok(())
 }
+
+#[test]
+fn a_working_delegation_probe_is_remembered_only_under_its_key()
+-> Result<(), Box<dyn std::error::Error>> {
+    let parent = directory()?;
+    let project = directory()?;
+    let cancel = AtomicBool::new(false);
+    let target = Target::acquire(&parent, &project, "tools", Duration::from_secs(1), &cancel)?;
+    assert!(!delegation_known(&target, Some("k1")));
+    assert!(!delegation_known(&target, None));
+    remember_delegation(&target, Some("k1"));
+    assert!(delegation_known(&target, Some("k1")));
+    // Another boot, session or binary is another key: probe again.
+    assert!(!delegation_known(&target, Some("k2")));
+    assert!(!delegation_known(&target, None));
+    // A scope that could not be made forgets the probe.
+    remember_delegation(&target, None);
+    assert!(!delegation_known(&target, Some("k1")));
+    // The key changes with the supervisor binary it names.
+    let one = project.join("one");
+    std::fs::write(&one, b"a")?;
+    let two = project.join("two");
+    std::fs::write(&two, b"b")?;
+    if let (Some(first), Some(second)) = (delegation_key(&one), delegation_key(&two)) {
+        assert_ne!(first, second);
+        assert_eq!(delegation_key(&one), Some(first));
+    }
+    assert_eq!(delegation_key(&project.join("missing")), None);
+    Ok(())
+}

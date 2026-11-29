@@ -496,19 +496,90 @@ fn fault_substitute() -> Option<String> {
     None
 }
 
+/// Where a successful delegation probe is remembered, in the kept target.
+const DELEGATION: &str = "sail-kani-delegation";
+
+/// What a remembered probe stands for: this boot, user, user session,
+/// `systemd-run` and supervisor binary. A change in any of them probes again.
+fn delegation_key(supervisor: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let mut digest = Sha256::new();
+    digest.update(b"sail-kani-delegation-v1\n");
+    let boot = std::fs::read("/proc/sys/kernel/random/boot_id").ok()?;
+    digest.update(&boot);
+    digest.update(rustix::process::geteuid().as_raw().to_le_bytes());
+    for name in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+        digest.update(std::env::var_os(name)?.as_encoded_bytes());
+        digest.update([0]);
+    }
+    for path in [Path::new("/usr/bin/systemd-run"), supervisor] {
+        let metadata = std::fs::metadata(path).ok()?;
+        for value in [
+            metadata.dev(),
+            metadata.ino(),
+            metadata.size(),
+            metadata.mtime().cast_unsigned(),
+            metadata.mtime_nsec().cast_unsigned(),
+        ] {
+            digest.update(value.to_le_bytes());
+        }
+    }
+    Some(format!("{:x}", digest.finalize()))
+}
+
+/// Whether delegation was already probed and worked under `key`.
+fn delegation_known(target: &Target, key: Option<&str>) -> bool {
+    key.is_some_and(|key| {
+        read_bounded(&target.directory().join(DELEGATION), 128)
+            .is_ok_and(|bytes| bytes == key.as_bytes())
+    })
+}
+
+/// Remember (or, with `None`, forget) a working delegation probe. Best
+/// effort: losing it only means the next run probes again.
+fn remember_delegation(target: &Target, key: Option<&str>) {
+    let path = target.directory().join(DELEGATION);
+    let Some(key) = key else {
+        let _ = std::fs::remove_file(path);
+        return;
+    };
+    let temporary = target.directory().join(format!(".{DELEGATION}.tmp"));
+    let _ = std::fs::remove_file(&temporary);
+    if let Ok(mut file) = output(&temporary)
+        && file.write_all(key.as_bytes()).is_ok()
+    {
+        let _ = std::fs::rename(&temporary, path);
+    }
+}
+
 /// The driver command: inside a delegated user scope when one can be made,
-/// otherwise directly, with the reason recorded.
+/// otherwise directly, with the reason recorded. A delegation probe that
+/// worked before in the same boot and session is not repeated; if the scope
+/// then cannot be made, the launcher stops before starting the driver,
+/// and the remembered probe is forgotten.
 fn driver_command(
     stage: &Stage,
+    target: &Target,
     request: &Request<'_>,
     supervised: &Supervised,
-) -> Result<Command, Error> {
+) -> Result<(Command, bool), Error> {
     let setup = |error: std::io::Error| {
         refuse(format!(
             "SAIL6341: Kani integrity supervision setup: {error}"
         ))
     };
-    match crate::supervise::launch::available(request.supervisor.binary) {
+    let key = delegation_key(request.supervisor.binary);
+    let known = delegation_known(target, key.as_deref());
+    let available = if known {
+        Ok(())
+    } else {
+        let probed = crate::supervise::launch::available(request.supervisor.binary);
+        if probed.is_ok() {
+            remember_delegation(target, key.as_deref());
+        }
+        probed
+    };
+    match available {
         Ok(()) => {
             let mut command = crate::supervise::launch::command(
                 request.supervisor.binary,
@@ -519,14 +590,14 @@ fn driver_command(
             .map_err(refuse)?;
             command.env_clear();
             crate::supervise::launch::session(&mut command);
-            Ok(command)
+            Ok((command, true))
         }
         Err(reason) => {
             crate::supervise::write_cgroup(&supervised.directory, &Cgroup::Unavailable { reason })
                 .map_err(setup)?;
             let mut command = Command::new(stage.driver());
             command.env_clear();
-            Ok(command)
+            Ok((command, false))
         }
     }
 }
@@ -565,7 +636,7 @@ fn attempt(
     output(&directory.join("request.json"))?
         .write_all(&serde_json::to_vec_pretty(&invocation).map_err(refuse)?)
         .map_err(refuse)?;
-    let mut command = driver_command(stage, request, &supervised)?;
+    let (mut command, expects_delegation) = driver_command(stage, target, request, &supervised)?;
     command
         .args(&invocation.argv)
         .current_dir(&project)
@@ -580,6 +651,9 @@ fn attempt(
     // Whatever the driver's fate, the scope is emptied and the evidence kept.
     let scope_leftovers = crate::supervise::launch::clean(&supervised.directory);
     let supervision = Supervision::load(&supervised.directory);
+    if expects_delegation && !matches!(supervision.cgroup(), Some(Cgroup::Delegated { .. })) {
+        remember_delegation(target, None);
+    }
     let mut priors = read_priors(target);
     crate::supervise::merge_priors(
         &mut priors,
