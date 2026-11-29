@@ -284,6 +284,10 @@ pub enum Provenance {
     ReceiptLocal,
     /// Replayed from a signed receipt in a shared store.
     ReceiptShared,
+    /// Its solver step replayed from this machine's exact-bytes result store
+    /// at the tool boundary; the rest of the run executed now (Kani's CBMC
+    /// boundary, ADR 0188).
+    StoreLocal,
 }
 
 /// Measured cost of the original run; absent values were not measured.

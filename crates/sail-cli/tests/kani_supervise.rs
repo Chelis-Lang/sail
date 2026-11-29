@@ -39,6 +39,16 @@ fn setup_with(
     deadline_ms: u64,
     memory: u64,
 ) -> Result<Run, Box<dyn std::error::Error>> {
+    setup_full(name, script, deadline_ms, memory, false)
+}
+
+fn setup_full(
+    name: &str,
+    script: &str,
+    deadline_ms: u64,
+    memory: u64,
+    store: bool,
+) -> Result<Run, Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("sail-kani-sup-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("real"))?;
@@ -61,6 +71,13 @@ fn setup_with(
         headroom_percent: 115,
         priors: std::collections::BTreeMap::new(),
         fault_substitute: None,
+        store: store.then(|| supervise::store::Settings {
+            root: root.join("store").to_string_lossy().into_owned(),
+            namespace: "default".into(),
+            tools: "test-tools".into(),
+            max_bytes: 1 << 30,
+            harness_timeout_ms: None,
+        }),
     };
     let bin = supervise::prepare(
         &directory,
@@ -103,6 +120,37 @@ impl Run {
             command.env(supervise::ENV_DIRECTORY, &self.directory);
         }
         command
+    }
+
+    fn delegated_cbmc(
+        &self,
+        unwind: Option<u32>,
+    ) -> Result<std::process::Output, Box<dyn std::error::Error>> {
+        let supervisor = Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise"));
+        let driver = self.root.join("driver");
+        std::fs::write(
+            &driver,
+            "#!/bin/bash\nif [[ -n \"$TEST_UNWIND\" ]]; then exec cbmc --json-ui \"$GOTO\" --unwind \"$TEST_UNWIND\"; fi\nexec cbmc --json-ui \"$GOTO\"\n",
+        )?;
+        std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))?;
+        let mut command =
+            supervise::launch::command(supervisor, &self.directory, &driver, 4 << 30)?;
+        command.env_clear();
+        supervise::launch::session(&mut command);
+        let output = command
+            .env(
+                "TEST_UNWIND",
+                unwind.map_or_else(String::new, |unwind| unwind.to_string()),
+            )
+            .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
+            .env("GOTO", &self.goto)
+            .env("COMPLETE", self.root.join("complete.json"))
+            .env(supervise::ENV_REAL_BIN, &self.real)
+            .env(supervise::ENV_DIRECTORY, &self.directory)
+            .stdin(Stdio::null())
+            .output()?;
+        assert_eq!(supervise::launch::clean(&self.directory), Some(0));
+        Ok(output)
     }
 
     fn records(&self) -> Result<Vec<Record>, Box<dyn std::error::Error>> {
@@ -392,5 +440,164 @@ fn a_delegated_leaf_enforces_memory_and_records_the_kill() -> Result<(), Box<dyn
         "{verdict:?}"
     );
     assert_eq!(supervise::launch::clean(&run.directory), Some(0));
+    Ok(())
+}
+
+/// Every entry file in a test run's store.
+fn entries(run: &Run) -> usize {
+    let Ok(shards) = std::fs::read_dir(run.root.join("store").join("v1")) else {
+        return 0;
+    };
+    shards
+        .flatten()
+        .filter(|shard| shard.file_name().len() == 2)
+        .filter_map(|shard| std::fs::read_dir(shard.path()).ok())
+        .map(Iterator::count)
+        .sum()
+}
+
+/// The real tool counts its runs in `runs`.
+const COUNTED: &str = r#"echo run >> "$COMPLETE.runs""#;
+
+fn runs(run: &Run) -> usize {
+    std::fs::read_to_string(run.root.join("complete.json.runs"))
+        .map_or(0, |text| text.lines().count())
+}
+
+fn store_outcome(record: &Record) -> Option<supervise::StoreOutcome> {
+    record.store.as_ref().map(|store| store.outcome.clone())
+}
+
+#[test]
+fn a_clean_run_is_stored_then_replayed_byte_for_byte() -> Result<(), Box<dyn std::error::Error>> {
+    if let Err(reason) =
+        supervise::launch::available(Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise")))
+    {
+        eprintln!("skipped: {reason}");
+        return Ok(());
+    }
+    let script = format!(r#"{COUNTED}; cat "$COMPLETE"; echo warning >&2; exit 0"#);
+    let run = setup_full("store", &script, 60_000, 1 << 30, true)?;
+    let first = run.delegated_cbmc(None)?;
+    assert_eq!(runs(&run), 1);
+    assert_eq!(entries(&run), 1, "{:?}", run.records()?);
+    let second = run.delegated_cbmc(None)?;
+    assert_eq!(runs(&run), 1, "the replay ran no cbmc");
+    assert_eq!(second.stdout, first.stdout);
+    assert_eq!(second.stdout, COMPLETE.as_bytes());
+    assert_eq!(second.stderr, b"warning\n");
+    assert_eq!(second.status.code(), Some(0));
+    let mut records = run.records()?;
+    records.sort_by_key(|record| record.started_unix_ms);
+    assert_eq!(records.len(), 2);
+    assert_eq!(
+        store_outcome(&records[0]),
+        Some(supervise::StoreOutcome::Stored)
+    );
+    assert_eq!(
+        store_outcome(&records[1]),
+        Some(supervise::StoreOutcome::Replayed)
+    );
+    assert_eq!(
+        records[0].store.as_ref().map(|s| &s.key),
+        records[1].store.as_ref().map(|s| &s.key)
+    );
+    // The replay's evidence is judged by the same rule, and passes.
+    std::fs::remove_file(
+        supervise::records(&run.directory).join(format!("cbmc-{}.json", records[0].pid)),
+    )?;
+    let verdict = supervise::verdict::Supervision::load(&run.directory).judge(&run.goto, Some(1));
+    assert!(verdict.clean() && verdict.replayed(), "{verdict:?}");
+    // Changed GOTO bytes are another key: the real tool runs.
+    std::fs::write(&run.goto, b"another goto program")?;
+    let third = run.delegated_cbmc(None)?;
+    assert_eq!(runs(&run), 2);
+    assert_eq!(third.stdout, COMPLETE.as_bytes());
+    assert_eq!(entries(&run), 2);
+    // So does another argv.
+    let fourth = run.delegated_cbmc(Some(3))?;
+    assert_eq!(runs(&run), 3);
+    assert_eq!(fourth.status.code(), Some(0));
+    Ok(())
+}
+
+#[test]
+fn a_damaged_entry_is_a_miss_and_the_real_tool_runs() -> Result<(), Box<dyn std::error::Error>> {
+    if let Err(reason) =
+        supervise::launch::available(Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise")))
+    {
+        eprintln!("skipped: {reason}");
+        return Ok(());
+    }
+    let script = format!(r#"{COUNTED}; cat "$COMPLETE"; exit 0"#);
+    let run = setup_full("damaged", &script, 60_000, 1 << 30, true)?;
+    run.delegated_cbmc(None)?;
+    let shard = std::fs::read_dir(run.root.join("store").join("v1"))?
+        .flatten()
+        .find(|shard| shard.file_name().len() == 2)
+        .ok_or("no shard")?;
+    let entry = std::fs::read_dir(shard.path())?
+        .flatten()
+        .next()
+        .ok_or("no entry")?;
+    let mut bytes = std::fs::read(entry.path())?;
+    let last = bytes.len() - 2;
+    bytes[last] ^= 0x20;
+    std::fs::write(entry.path(), bytes)?;
+    let again = run.delegated_cbmc(None)?;
+    assert_eq!(runs(&run), 2);
+    assert_eq!(again.stdout, COMPLETE.as_bytes());
+    Ok(())
+}
+
+#[test]
+fn no_fault_is_ever_stored() -> Result<(), Box<dyn std::error::Error>> {
+    let supervisor = Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise"));
+    if let Err(reason) = supervise::launch::available(supervisor) {
+        eprintln!("skipped: {reason}");
+        return Ok(());
+    }
+    let faults = [
+        // Results cut, then CBMC's out-of-memory error and exit 6.
+        r#"printf '[{"result": []}, {"messageText": "Out of memory", "messageType": "ERROR"}]\n'; exit 6"#,
+        // Complete results, then SIGKILL.
+        r#"cat "$COMPLETE"; kill -KILL $$"#,
+        // Complete results with an exit that contradicts them.
+        r#"cat "$COMPLETE"; exit 10"#,
+        // A hang that Sail's deadline ends.
+        r#"cat "$COMPLETE"; sleep 30"#,
+        // Complete results, then a process left behind.
+        r#"cat "$COMPLETE"; (sleep 30 &) ; exit 0"#,
+    ];
+    for (index, fault) in faults.iter().enumerate() {
+        let script = format!("{COUNTED}; {fault}");
+        let run = setup_full(&format!("fault-{index}"), &script, 1_500, 1 << 30, true)?;
+        run.delegated_cbmc(None)?;
+        assert_eq!(entries(&run), 0, "fault {index} was stored");
+        let record = run.one()?;
+        assert_eq!(
+            store_outcome(&record),
+            Some(supervise::StoreOutcome::NotStored),
+            "fault {index}: {record:?}"
+        );
+        let config_path = run.directory.join("config.json");
+        let mut config: Config = serde_json::from_slice(&std::fs::read(&config_path)?)?;
+        config.deadline_unix_ms = now_ms() + 1_500;
+        std::fs::write(config_path, serde_json::to_vec(&config)?)?;
+        run.delegated_cbmc(None)?;
+        assert_eq!(runs(&run), 2, "fault {index} was replayed");
+    }
+    Ok(())
+}
+
+#[test]
+fn goto_instrument_is_never_stored() -> Result<(), Box<dyn std::error::Error>> {
+    let script = format!("{COUNTED}; exit 0");
+    let run = setup_full("instrument", &script, 60_000, 1 << 30, true)?;
+    run.command("goto-instrument", true).output()?;
+    run.command("goto-instrument", true).output()?;
+    assert_eq!(runs(&run), 2);
+    assert_eq!(entries(&run), 0);
+    assert!(run.records()?.iter().all(|record| record.store.is_none()));
     Ok(())
 }

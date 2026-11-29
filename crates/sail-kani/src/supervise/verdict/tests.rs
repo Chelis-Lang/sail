@@ -82,6 +82,7 @@ fn clean_evidence_for_every_process_is_required() -> Result<(), Box<dyn std::err
             peak_memory_bytes: Some(1 << 30),
             cbmc_ms: Some(4_000),
             memory: Memory::Cgroup,
+            replayed: false,
         }
     );
     assert!(verdict.message().is_none());
@@ -262,5 +263,96 @@ fn priors_record_peaks_and_the_limit_after_running_out() -> Result<(), Box<dyn s
     crate::supervise::merge_priors(&mut kept, BTreeMap::from([(GOTO.to_owned(), priors[GOTO])]));
     assert_eq!(kept[GOTO].peak_bytes, 1 << 30);
     std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+fn replayed(pid: u32) -> Record {
+    let mut record = clean("cbmc", pid);
+    record.store = Some(crate::supervise::StoreUse {
+        key: Some("a".repeat(64)),
+        outcome: crate::supervise::StoreOutcome::Replayed,
+        reason: None,
+        stored_unix_ms: Some(10),
+        stored_cbmc_ms: Some(90_000),
+    });
+    record
+}
+
+#[test]
+fn a_replayed_run_is_judged_by_the_same_rule_and_marked() -> Result<(), Box<dyn std::error::Error>>
+{
+    let verdict = judged("replayed", &[clean("goto-instrument", 1), replayed(2)])?;
+    assert_eq!(
+        verdict,
+        Verdict::Clean {
+            peak_memory_bytes: Some(1 << 30),
+            cbmc_ms: Some(90_000),
+            memory: Memory::Cgroup,
+            replayed: true,
+        }
+    );
+    assert!(verdict.replayed());
+    // Replayed bytes that do not reconcile are no claim, as a real run's.
+    let mut cut = replayed(2);
+    if let Some(output) = cut.output.as_mut() {
+        output.complete = false;
+    }
+    assert!(!judged("replayed-cut", &[cut])?.clean());
+    let mut wrong = replayed(2);
+    wrong.exit_code = Some(0);
+    assert!(!judged("replayed-exit", &[wrong])?.clean());
+    // A replay ran nothing, so it leaves the kept prior alone.
+    let root = directory("replayed-priors")?;
+    std::fs::write(
+        records(&root).join("cbmc-2.json"),
+        serde_json::to_vec(&replayed(2))?,
+    )?;
+    assert!(Supervision::load(&root).priors(1 << 40).is_empty());
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn a_replayed_result_carries_store_provenance() -> Result<(), Box<dyn std::error::Error>> {
+    use sail_api::bounded::{Provenance, Subject, Tier};
+    let parts = Parts {
+        subject: Subject {
+            backend: sail_api::bounded::Backend::Kani,
+            kind: sail_api::bounded::SubjectKind::Harness,
+            id: "h".into(),
+        },
+        outcome: Outcome::Success,
+        tier: Some(Tier::Bounded),
+        strength: Some(sail_api::bounded::Strength::Bounded),
+        bounds: Vec::new(),
+        sufficiency: Sufficiency::NotEstablished,
+        assumptions: Vec::new(),
+        modes: Vec::new(),
+        checks: BTreeMap::new(),
+        witness: None,
+        tools: vec![sail_api::bounded::Tool {
+            name: "cbmc".into(),
+            version: None,
+            sha256: None,
+        }],
+        integrity: Integrity::Reconciled,
+        provenance: Provenance::Fresh,
+        cost: sail_api::bounded::Cost::default(),
+    };
+    let evidence = Evidence::new(parts)?;
+    let clean = |replayed| Verdict::Clean {
+        peak_memory_bytes: Some(5),
+        cbmc_ms: Some(1),
+        memory: Memory::Cgroup,
+        replayed,
+    };
+    assert_eq!(
+        supervised(evidence.clone(), &clean(true))?.provenance,
+        Provenance::StoreLocal
+    );
+    assert_eq!(
+        supervised(evidence, &clean(false))?.provenance,
+        Provenance::Fresh
+    );
     Ok(())
 }

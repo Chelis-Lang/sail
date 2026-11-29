@@ -22,9 +22,10 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256};
 
+use super::store::{self, Entry, Store};
 use super::{
-    Cgroup, Config, ENV_DIRECTORY, ENV_REAL_BIN, Memory, Output, RECORD_KIND, Record, records,
-    replace, unix_ms,
+    Cgroup, Config, ENV_DIRECTORY, ENV_REAL_BIN, Memory, Output, RECORD_KIND, Record, StoreOutcome,
+    StoreUse, records, replace, unix_ms,
 };
 
 pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
@@ -115,6 +116,180 @@ struct Session<'a> {
     #[cfg(target_os = "linux")]
     home: Option<PathBuf>,
     ticket: Option<super::admission::Ticket>,
+    plan: Plan,
+}
+
+/// What the result store does for one process (ADR 0188).
+enum Plan {
+    /// Not used: anything but `cbmc`, no store in the run, or a reason.
+    Off(String),
+    /// Run the real `cbmc`, and store its run if it is clean and completed.
+    Miss {
+        store: Store,
+        key: String,
+        reason: Option<String>,
+    },
+    /// Replay a stored run instead of running `cbmc`.
+    Hit {
+        key: String,
+        entry: Box<Entry>,
+        output: Box<Output>,
+    },
+}
+
+/// Whether this process's standard output and error are the same file, so
+/// that their relative order would be observable.
+fn one_stream() -> bool {
+    match (
+        rustix::fs::fstat(std::io::stdout()),
+        rustix::fs::fstat(std::io::stderr()),
+    ) {
+        (Ok(out), Ok(err)) => out.st_dev == err.st_dev && out.st_ino == err.st_ino,
+        _ => true,
+    }
+}
+
+/// The store's plan for a `cbmc` process: a key, then a hit that fits this
+/// run's limits, or a miss. Any problem leaves the store out of this
+/// process, and the real binary runs as without a store.
+fn plan(
+    config: &Config,
+    args: &[OsString],
+    record: &Record,
+    deadline: Instant,
+    memory_delegated: bool,
+) -> Plan {
+    let Some(settings) = &config.store else {
+        return Plan::Off("the run does not use the store".into());
+    };
+    if record.fault_substituted {
+        return Plan::Off("fault injection".into());
+    }
+    if !memory_delegated {
+        return Plan::Off("memory delegation unavailable".into());
+    }
+    let Some(goto) = &record.goto_sha256 else {
+        return Plan::Off("the GOTO input could not be hashed".into());
+    };
+    if one_stream() {
+        return Plan::Off("standard output and standard error are one stream".into());
+    }
+    let solver = match store::solver(args, std::env::var_os("PATH").as_deref()) {
+        Ok(solver) => solver,
+        Err(reason) => return Plan::Off(reason),
+    };
+    let key = store::key(settings, args, goto, &solver);
+    let store = match Store::open(settings) {
+        Ok(store) => store,
+        Err(reason) => return Plan::Off(format!("store unavailable: {reason}")),
+    };
+    let Some(entry) = store.get(&key) else {
+        return Plan::Miss {
+            store,
+            key,
+            reason: None,
+        };
+    };
+    let fits = || {
+        let remaining = u64::try_from(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
+        store::fits(
+            &entry.header,
+            config.harness_memory_max.min(config.budget),
+            remaining,
+            settings.harness_timeout_ms,
+        )
+    };
+    let candidate = fits()
+        .and_then(|()| cached_output(&entry, deadline))
+        .and_then(|output| fits().map(|()| output));
+    match candidate {
+        Ok(output) => Plan::Hit {
+            key,
+            entry: Box::new(entry),
+            output: Box::new(output),
+        },
+        Err(reason) => Plan::Miss {
+            store,
+            key,
+            reason: Some(reason),
+        },
+    }
+}
+
+/// Validate the already authenticated bytes without risking the forwarder.
+fn cached_output(entry: &Entry, deadline: Instant) -> Result<Output, String> {
+    let (reader, mut writer) = std::io::pipe().map_err(|error| error.to_string())?;
+    let mut output = std::thread::scope(|scope| {
+        let feed = std::thread::Builder::new()
+            .name("cache-parser-input".into())
+            .spawn_scoped(scope, move || writer.write_all(&entry.stdout))
+            .map_err(|error| error.to_string())?;
+        let result = super::output::isolated(reader, deadline);
+        feed.join()
+            .map_err(|_| "the cache parser input could not be written".to_owned())?
+            .map_err(|error| error.to_string())?;
+        result
+    })?;
+    if !output.complete
+        || !matches!(
+            (output.cprover_status.as_deref(), entry.header.exit_code),
+            (Some("success"), 0) | (Some("failure"), 10)
+        )
+    {
+        return Err("stored CBMC output and exit do not agree".into());
+    }
+    output.bytes = entry.header.stdout_bytes;
+    output.sha256.clone_from(&entry.header.stdout_sha256);
+    Ok(output)
+}
+
+/// Why a finished real run may not be stored, if it may not: every clause of
+/// ADR 0182's clean evidence the stand-in can see, a completed CBMC status,
+/// and a GOTO input unchanged since the key was made.
+fn storable(record: &Record, goto_now: Option<&str>) -> Result<(), String> {
+    if !record.supervised || !record.unsupervised.is_empty() {
+        return Err("supervision was incomplete".into());
+    }
+    if record.fault_substituted {
+        return Err("fault injection".into());
+    }
+    if record.deadline_fired {
+        return Err("Sail's deadline fired".into());
+    }
+    if let Some(signal) = record.signal {
+        return Err(format!("terminated by signal {signal}"));
+    }
+    let code = record.exit_code.ok_or("exit status not observed")?;
+    if record.memory == Some(Memory::Cgroup)
+        && (record.oom_events != Some(0) || record.oom_kill_events != Some(0))
+    {
+        return Err("memory events not clean".into());
+    }
+    if record.leftover_processes != Some(0) {
+        return Err("processes were left behind or not observed".into());
+    }
+    let output = record.output.as_ref().ok_or("output not observed")?;
+    if !output.complete {
+        return Err("output incomplete".into());
+    }
+    if !matches!(
+        (output.cprover_status.as_deref(), code),
+        (Some("success"), 0) | (Some("failure"), 10)
+    ) {
+        return Err("CBMC status and exit do not agree".into());
+    }
+    if record.memory != Some(Memory::Cgroup) || record.memory_peak_bytes.is_none() {
+        return Err("peak memory not observed".into());
+    }
+    if goto_now.is_none() || goto_now != record.goto_sha256.as_deref() {
+        return Err("the GOTO input changed during the run".into());
+    }
+    Ok(())
 }
 
 fn store(path: &Path, record: &Record) -> Result<(), String> {
@@ -169,6 +344,37 @@ impl<'a> Session<'a> {
             program = PathBuf::from(substitute);
             record.fault_substituted = true;
         }
+        let plan = if tool == "cbmc" {
+            plan(
+                &config,
+                args,
+                &record,
+                deadline,
+                matches!(cgroup, Cgroup::Delegated { .. }),
+            )
+        } else {
+            Plan::Off(String::new())
+        };
+        if let Plan::Hit { entry, .. } = &plan {
+            // A replay starts no process: no leaf and no memory admission.
+            record.memory = Some(entry.header.memory);
+            return Ok(Self {
+                tool,
+                program,
+                real,
+                args,
+                path: path.to_path_buf(),
+                record,
+                config,
+                deadline,
+                #[cfg(target_os = "linux")]
+                leaf: None,
+                #[cfg(target_os = "linux")]
+                home: None,
+                ticket: None,
+                plan,
+            });
+        }
         #[cfg(target_os = "linux")]
         let (leaf, home) = match &cgroup {
             Cgroup::Delegated { root } => {
@@ -205,6 +411,7 @@ impl<'a> Session<'a> {
             #[cfg(target_os = "linux")]
             home,
             ticket: None,
+            plan,
         };
         if tool == "cbmc" {
             session.admit(directory)?;
@@ -233,13 +440,13 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    fn command(&self) -> Command {
+    fn command(&self, stderr: Stdio) -> Command {
         let mut command = Command::new(&self.program);
         command
             .arg0(self.tool)
             .args(self.args)
             .stdin(Stdio::inherit())
-            .stderr(Stdio::inherit())
+            .stderr(stderr)
             .stdout(if self.tool == "cbmc" {
                 Stdio::piped()
             } else {
@@ -253,11 +460,11 @@ impl<'a> Session<'a> {
 
     /// Start the real binary inside its leaf. The stand-in enters the leaf,
     /// spawns, and leaves it again, so the leaf holds only the tool.
-    fn spawn(&mut self) -> std::io::Result<Child> {
+    fn spawn(&mut self, stderr: Stdio) -> std::io::Result<Child> {
         #[cfg(target_os = "linux")]
         if let (Some(leaf), Some(home)) = (&self.leaf, &self.home) {
             super::cgroup::enter(&leaf.path, 0)?;
-            let child = self.command().spawn();
+            let child = self.command(stderr).spawn();
             if let Err(error) = super::cgroup::enter(home, 0) {
                 self.record.supervised = false;
                 self.record.unsupervised.push(format!(
@@ -284,16 +491,27 @@ impl<'a> Session<'a> {
                 },
             );
         }
-        self.command().spawn()
+        self.command(stderr).spawn()
     }
 
     fn run(mut self) -> ExitCode {
+        if matches!(self.plan, Plan::Hit { .. }) {
+            return self.replay();
+        }
         if Instant::now() >= self.deadline || self.ticket.is_none() && self.tool == "cbmc" {
             // The deadline passed before the process could start.
             self.record.deadline_fired = true;
-            return self.finish(None);
+            return self.finish(None, None);
         }
-        let mut child = match self.spawn() {
+        // Only interpose on stderr after establishing a reader. A failed
+        // optional cache relay leaves the real tool's stderr inherited.
+        let collect = matches!(self.plan, Plan::Miss { .. });
+        let capture = collect.then(stderr_capture).flatten();
+        let (stderr, errors) = capture.map_or_else(
+            || (Stdio::inherit(), None),
+            |(writer, relay)| (Stdio::from(writer), Some(relay)),
+        );
+        let mut child = match self.spawn(stderr) {
             Ok(child) => child,
             Err(error) => {
                 self.record.supervised = false;
@@ -328,13 +546,134 @@ impl<'a> Session<'a> {
             self.record
                 .unsupervised
                 .push("the process could not be watched".into());
-            return self.finish(None);
+            return self.finish(None, None);
         };
         self.record.deadline_fired = watched.deadline_fired;
         self.record.leftover_processes = watched.leftovers;
         self.record.memory_peak_bytes = watched.peak;
-        self.record.output = forwarded.map(|forwarded| forwarded.analyse(self.deadline));
-        self.finish(watched.status)
+        let (output, captured) = forwarded.map_or((None, None), |forwarded| {
+            let (output, captured) = forwarded.analyse(self.deadline, collect);
+            (Some(output), captured)
+        });
+        let errors = errors.and_then(|relay| relay.join().ok().flatten());
+        self.record.output = output;
+        self.finish(watched.status, captured.zip(errors))
+    }
+
+    /// Replay a stored run: its exact standard output and error bytes and
+    /// its exit status. The record says so, and is judged by the same rule
+    /// as a real run's, from the replayed bytes.
+    fn replay(mut self) -> ExitCode {
+        let Plan::Hit { key, entry, output } =
+            std::mem::replace(&mut self.plan, Plan::Off(String::new()))
+        else {
+            return self.finish(None, None);
+        };
+        let mut output = *output;
+        {
+            let mut sink = std::io::stdout().lock();
+            if sink
+                .write_all(&entry.stdout)
+                .and_then(|()| sink.flush())
+                .is_err()
+            {
+                output.forwarded = false;
+            }
+        }
+        let errors = {
+            let mut sink = std::io::stderr().lock();
+            sink.write_all(&entry.stderr).and_then(|()| sink.flush())
+        };
+        output.complete &= output.forwarded;
+        if errors.is_err() {
+            output.complete = false;
+            output
+                .problems
+                .push("the stored standard error could not be written".into());
+        }
+        let header = &entry.header;
+        let record = &mut self.record;
+        record.output = Some(output);
+        record.memory = Some(header.memory);
+        if header.memory == Memory::Cgroup {
+            record.oom_events = Some(0);
+            record.oom_kill_events = Some(0);
+        }
+        record.memory_peak_bytes = Some(header.peak_bytes);
+        record.leftover_processes = Some(0);
+        record.exit_code = Some(header.exit_code);
+        record.ended_unix_ms = Some(unix_ms());
+        record.store = Some(StoreUse {
+            key: Some(key),
+            outcome: StoreOutcome::Replayed,
+            reason: None,
+            stored_unix_ms: Some(header.created_unix_ms),
+            stored_cbmc_ms: Some(header.cbmc_ms),
+        });
+        let _ = store(&self.path, &finished(self.record.clone()));
+        ExitCode::from(u8::try_from(header.exit_code & 0xff).unwrap_or(1))
+    }
+
+    /// The store's part once the real run's record is final: store a clean,
+    /// completed run; record why not otherwise.
+    fn keep(&mut self, captured: Option<(Vec<u8>, Vec<u8>)>) {
+        let plan = std::mem::replace(&mut self.plan, Plan::Off(String::new()));
+        let use_of = |key, outcome, reason| StoreUse {
+            key,
+            outcome,
+            reason,
+            stored_unix_ms: None,
+            stored_cbmc_ms: None,
+        };
+        self.record.store = match plan {
+            Plan::Off(reason) if self.tool == "cbmc" => {
+                Some(use_of(None, StoreOutcome::Off, Some(reason)))
+            }
+            Plan::Off(_) | Plan::Hit { .. } => None,
+            Plan::Miss { store, key, reason } => {
+                let kept = captured
+                    .ok_or_else(|| "the output was not captured whole".to_owned())
+                    .and_then(|(stdout, stderr)| {
+                        let goto_now = hash(Path::new(&self.record.goto_file));
+                        storable(&self.record, goto_now.as_deref())?;
+                        let settings =
+                            self.config.store.as_ref().ok_or("store settings missing")?;
+                        let solver = store::solver(self.args, std::env::var_os("PATH").as_deref())?;
+                        if store::key(
+                            settings,
+                            self.args,
+                            goto_now.as_deref().unwrap_or_default(),
+                            &solver,
+                        ) != key
+                        {
+                            return Err("the solver identity changed during the run".into());
+                        }
+                        let record = &self.record;
+                        let cbmc_ms = record
+                            .ended_unix_ms
+                            .unwrap_or(record.started_unix_ms)
+                            .saturating_sub(record.started_unix_ms)
+                            .saturating_sub(record.admission_wait_ms);
+                        store.put(&store::entry(
+                            key.clone(),
+                            record.exit_code.unwrap_or(-1),
+                            stdout,
+                            stderr,
+                            cbmc_ms,
+                            record.memory_peak_bytes.unwrap_or(u64::MAX),
+                            record.memory.unwrap_or(Memory::Unavailable),
+                        ))
+                    });
+                Some(match kept {
+                    Ok(()) => use_of(Some(key), StoreOutcome::Stored, reason),
+                    Err(why) => use_of(
+                        Some(key),
+                        StoreOutcome::NotStored,
+                        Some(reason.map_or(why.clone(), |reason| format!("{reason}; {why}"))),
+                    ),
+                })
+            }
+        };
     }
 
     #[cfg(target_os = "linux")]
@@ -345,7 +684,11 @@ impl<'a> Session<'a> {
         }
     }
 
-    fn finish(mut self, status: Option<ExitStatus>) -> ExitCode {
+    fn finish(
+        mut self,
+        status: Option<ExitStatus>,
+        captured: Option<(Vec<u8>, Vec<u8>)>,
+    ) -> ExitCode {
         use std::os::unix::process::ExitStatusExt as _;
         #[cfg(target_os = "linux")]
         if let Some(leaf) = &self.leaf {
@@ -361,6 +704,7 @@ impl<'a> Session<'a> {
         self.record.exit_code = status.and_then(|status| status.code());
         self.record.signal = status.and_then(|status| status.signal());
         self.record.ended_unix_ms = Some(unix_ms());
+        self.keep(captured);
         let _ = store(&self.path, &finished(self.record.clone()));
         match (self.record.exit_code, self.record.signal) {
             (Some(code), _) => ExitCode::from(u8::try_from(code & 0xff).unwrap_or(1)),
@@ -442,16 +786,31 @@ fn forward(mut stdout: std::process::ChildStdout, path: &Path) -> Forwarded {
 impl Forwarded {
     /// Start the parser only after the observer has reaped the tool and
     /// cleaned up its descendants.
-    fn analyse(self, deadline: Instant) -> Output {
+    fn analyse(self, deadline: Instant, collect: bool) -> (Output, Option<Vec<u8>>) {
         let Self { mut output, copy } = self;
-        let evidence = if let Some(mut copy) = copy {
-            copy.rewind()
+        let (evidence, kept) = if let Some(mut copy) = copy {
+            let evidence = copy
+                .rewind()
+                .and_then(|()| copy.try_clone())
                 .map_err(|error| format!("cannot read the private output copy: {error}"))
-                .and_then(|()| super::output::isolated(copy, deadline))
+                .and_then(|file| super::output::isolated(file, deadline));
+            let kept =
+                if collect && output.ended && evidence.as_ref().is_ok_and(|parsed| parsed.complete)
+                {
+                    // The same unlinked spool used by the parser. A cache
+                    // allocation or read failure cannot change the stream.
+                    read_capture(copy, output.bytes)
+                } else {
+                    None
+                };
+            (evidence, kept)
         } else {
-            Err("the private output copy could not be written".to_owned())
+            (
+                Err("the private output copy could not be written".to_owned()),
+                None,
+            )
         };
-        match evidence {
+        let output = match evidence {
             Ok(parsed) => Output {
                 bytes: output.bytes,
                 sha256: output.sha256,
@@ -464,8 +823,72 @@ impl Forwarded {
                 output.problems.push(problem);
                 output
             }
+        };
+        (output, kept)
+    }
+}
+
+fn read_capture(mut file: std::fs::File, bytes: u64) -> Option<Vec<u8>> {
+    if bytes > store::MAX_ENTRY_BYTES {
+        return None;
+    }
+    let size = usize::try_from(bytes).ok()?;
+    file.rewind().ok()?;
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(size).ok()?;
+    buffer.resize(size, 0);
+    file.read_exact(&mut buffer).ok()?;
+    Some(buffer)
+}
+
+/// Keep cache capture allocation optional. Exhausting the capture budget or
+/// memory does not stop forwarding the live stream.
+fn retain_bytes(kept: &mut Option<Vec<u8>>, bytes: &[u8]) {
+    if let Some(buffer) = kept.as_mut() {
+        if (buffer.len() as u64).saturating_add(bytes.len() as u64) > store::MAX_ENTRY_BYTES
+            || buffer.try_reserve(bytes.len()).is_err()
+        {
+            *kept = None;
+        } else {
+            buffer.extend_from_slice(bytes);
         }
     }
+}
+
+/// Start optional stderr capture before starting the real tool.
+fn stderr_capture() -> Option<(
+    std::io::PipeWriter,
+    std::thread::JoinHandle<Option<Vec<u8>>>,
+)> {
+    let (reader, writer) = std::io::pipe().ok()?;
+    let handle = std::thread::Builder::new()
+        .name("stderr".into())
+        .spawn(move || relay(reader))
+        .ok()?;
+    Some((writer, handle))
+}
+
+/// Copy the tool's standard error to the driver unchanged and keep it for
+/// the store. `None` when a write failed or it exceeded the entry bound; the
+/// stream is still drained, so the tool never blocks on it.
+fn relay(mut stderr: std::io::PipeReader) -> Option<Vec<u8>> {
+    let mut kept = Some(Vec::new());
+    let mut sink = std::io::stderr();
+    let mut buffer = vec![0_u8; 1 << 16];
+    loop {
+        let count = match stderr.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        let bytes = &buffer[..count];
+        if sink.write_all(bytes).is_err() {
+            kept = None;
+        }
+        retain_bytes(&mut kept, bytes);
+    }
+    kept
 }
 
 /// How often the observer samples a process's resident size.
@@ -667,5 +1090,115 @@ mod tests {
         let watched = observer.watch(child);
         assert!(watched.deadline_fired);
         Ok(())
+    }
+
+    type Change = Box<dyn Fn(&mut Record)>;
+
+    fn clean_run() -> Record {
+        Record {
+            tool: "cbmc".into(),
+            supervised: true,
+            memory: Some(Memory::Cgroup),
+            exit_code: Some(10),
+            oom_events: Some(0),
+            oom_kill_events: Some(0),
+            memory_peak_bytes: Some(1 << 20),
+            leftover_processes: Some(0),
+            goto_sha256: Some("g".into()),
+            output: Some(Output {
+                complete: true,
+                cprover_status: Some("failure".into()),
+                ..Output::default()
+            }),
+            ..Record::default()
+        }
+    }
+
+    #[test]
+    fn only_a_clean_completed_run_is_stored() {
+        assert_eq!(storable(&clean_run(), Some("g")), Ok(()));
+        let mut changes: Vec<Change> = vec![
+            Box::new(|r| r.supervised = false),
+            Box::new(|r| r.unsupervised.push("x".into())),
+            Box::new(|r| r.fault_substituted = true),
+            Box::new(|r| r.deadline_fired = true),
+            Box::new(|r| r.signal = Some(9)),
+            Box::new(|r| r.exit_code = None),
+            Box::new(|r| r.exit_code = Some(6)),
+            Box::new(|r| r.exit_code = Some(0)),
+            Box::new(|r| r.oom_events = Some(1)),
+            Box::new(|r| r.oom_kill_events = Some(1)),
+            Box::new(|r| r.oom_events = None),
+            Box::new(|r| r.leftover_processes = Some(1)),
+            Box::new(|r| r.leftover_processes = None),
+            Box::new(|r| r.memory_peak_bytes = None),
+            Box::new(|r| r.output = None),
+            Box::new(|r| {
+                if let Some(output) = r.output.as_mut() {
+                    output.complete = false;
+                }
+            }),
+            Box::new(|r| r.goto_sha256 = None),
+        ];
+        for (index, change) in changes.drain(..).enumerate() {
+            let mut record = clean_run();
+            change(&mut record);
+            assert!(storable(&record, Some("g")).is_err(), "change {index}");
+        }
+        // The GOTO input must be the bytes the key was made from.
+        assert!(storable(&clean_run(), Some("other")).is_err());
+        assert!(storable(&clean_run(), None).is_err());
+        // Without memory supervision the kernel's kill is a signal, refused above.
+        let mut plain = clean_run();
+        plain.memory = Some(Memory::Unavailable);
+        plain.oom_events = None;
+        plain.oom_kill_events = None;
+        assert!(storable(&plain, Some("g")).is_err());
+    }
+
+    #[test]
+    fn the_store_is_never_planned_for_faults_or_runs_without_it() {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let config = Config {
+            kind: super::super::CONFIG_KIND.into(),
+            version: 1,
+            deadline_unix_ms: 0,
+            harness_memory_max: 1 << 30,
+            budget: 1 << 30,
+            headroom_percent: 115,
+            priors: std::collections::BTreeMap::new(),
+            fault_substitute: None,
+            store: None,
+        };
+        let args = [OsString::from("--json-ui")];
+        assert!(matches!(
+            plan(&config, &args, &clean_run(), deadline, true),
+            Plan::Off(_)
+        ));
+        let mut with_store = config;
+        with_store.store = Some(store::Settings {
+            root: "/nonexistent/store".into(),
+            namespace: "default".into(),
+            tools: "t".into(),
+            max_bytes: 1 << 30,
+            harness_timeout_ms: None,
+        });
+        let mut faulty = clean_run();
+        faulty.fault_substituted = true;
+        assert!(matches!(
+            plan(&with_store, &args, &faulty, deadline, true),
+            Plan::Off(_)
+        ));
+        let mut unhashed = clean_run();
+        unhashed.goto_sha256 = None;
+        assert!(matches!(
+            plan(&with_store, &args, &unhashed, deadline, true),
+            Plan::Off(_)
+        ));
+        let smt = [OsString::from("--smt2")];
+        assert!(matches!(
+            plan(&with_store, &smt, &clean_run(), deadline, true),
+            Plan::Off(_)
+        ));
     }
 }

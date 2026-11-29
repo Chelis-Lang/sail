@@ -1,0 +1,40 @@
+# 0188: Exact CBMC result store
+
+- **Status:** proposed
+- **Date:** 2026-11-29
+
+## Context
+
+[S4](../validation/kani-spike-history-replay.md) measured exact CBMC input reuse
+along real edit histories. [ADR 0187](0187-kani-deterministic-output-fork.md)
+makes identical programs produce repeatable GOTO bytes. [ADR
+0182](0182-kani-integrity-supervision.md) establishes what a completed result
+must prove about its original process.
+
+## Decision
+
+Keep a machine-local, private, size-bounded result store at the CBMC boundary.
+The versioned key binds the exact GOTO bytes, all arguments in order with their
+original boundaries, tool identity, SAT solver identity and mode namespace.
+An external solver also binds the bytes of the resolved executable. Keep
+running GOTO instrumentation for every verification.
+
+Store exact stdout, stderr and exit for completed CBMC invocations with
+consistent JSON, stable GOTO input and clean delegated memory, exit, process
+and deadline observations. Refuse a hit when its original peak exceeds the
+current memory cap or its elapsed time leaves insufficient headroom under the
+current deadline or Kani harness timeout. Recheck its shape and output digests
+before forwarding. A missing, unreadable or ineligible entry falls through to
+supervised execution.
+
+A hit reports local store provenance and keeps the authority and scope of the
+original bounded result. This layer provides no project-closure authentication.
+Use `--no-store` to disable it and `--store-max SIZE` to set its disk budget.
+The default is 4 GiB, with least-recently-used eviction.
+
+## Consequences
+
+A history run still builds and instruments the current project. Its speedup
+depends on exact CBMC input reuse. A cache entry lives under the same trust
+boundary as the user's private target directory. Signed cross-machine reuse
+has its own qualification and format.

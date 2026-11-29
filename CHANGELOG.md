@@ -7,11 +7,12 @@ semantic versioning once the API is published.
 
 - The experimental Kani runtime is now the pinned bundle of Sail's Kani fork (`Chelis-Lang/kani` release `sail-kani-0.68.0-2`), whose CBMC input is byte-identical across rebuilds, including contract harnesses that use `old()`; stock Kani 0.68.0 is the conformance oracle ([ADR 0187](docs/decisions/0187-kani-deterministic-output-fork.md)). Parallel experimental Kani batches start the harnesses longest first by their previous times. Run `sail engine install --backend kani` again to install it.
 
-- Prepare explicit experimental Kani setup and fresh bounded CLI checks on native Linux x86-64 ([guide](docs/kani.md)). Unadvertised and uncached; Mac and release qualification remain pending.
+- Prepare explicit experimental Kani setup and fresh bounded CLI checks on native Linux x86-64 ([guide](docs/kani.md)). Unadvertised; Mac and release qualification remain pending.
 - Run experimental Kani checks over every harness or a selection in one original driver with `-j`, on a kept per-project target and a metadata-checked tool manifest (ADR 0186). Unadvertised; the forced `--unwind` is gone.
 - Experimental Kani checks admit pinned SAT solvers, cover checks, stubbing, function and loop contracts, `should_panic`, unwind attributes and mixed failures with Kani's own results and their qualifiers recorded, add the `expected_panic_missing` outcome, and pass Cargo selection, `-Z` features, `--solver` and `--harness-timeout` through to the driver ([ADR 0184](docs/decisions/0184-kani-run-modes.md)). Unadvertised.
 - Experimental Kani checks run every `cbmc` and `goto-instrument` process under the new `sail-kani-supervise` binary, with per-process memory limits, a memory admission gate and Sail's deadline, and report a harness only with clean evidence for each process; otherwise it has no claim (`SAIL6340`). New `--memory-max` and `--harness-memory-max` options (ADR 0182). Unadvertised.
 - Experimental Kani checks reduce supervision overhead by waking the Linux observer at process exit and reusing a successful delegation probe within the same session. CBMC output analysis runs in a separate process.
+- Experimental Kani replays completed CBMC runs from a private exact-byte result store. Use `--no-store` to disable it or `--store-max SIZE` to set its disk budget ([ADR 0188](docs/decisions/0188-exact-cbmc-result-store.md)). Unadvertised.
 
 - Prepare an uncached bounded original-Kani-driver runner for native Linux development; source closure and reusable backend receipts remain pending.
 

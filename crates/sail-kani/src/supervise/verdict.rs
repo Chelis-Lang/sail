@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use sail_api::bounded::{Evidence, Integrity, Outcome, Parts, Sufficiency};
+use sail_api::bounded::{Evidence, Integrity, Outcome, Parts, Provenance, Sufficiency};
 use serde::Serialize;
 
 use super::{Cgroup, Memory, Prior, Record, read_cgroup, read_json, records};
@@ -39,6 +39,10 @@ pub enum Verdict {
         cbmc_ms: Option<u64>,
         /// How memory was supervised.
         memory: Memory,
+        /// The `cbmc` run was replayed from the exact-bytes result store
+        /// (ADR 0188): its peak and time are the stored run's.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replayed: bool,
     },
     /// No claim can be made, for these reasons.
     NoClaim {
@@ -54,6 +58,12 @@ impl Verdict {
     #[must_use]
     pub fn clean(&self) -> bool {
         matches!(self, Self::Clean { .. })
+    }
+
+    /// Whether the harness's clean `cbmc` run was replayed from the store.
+    #[must_use]
+    pub fn replayed(&self) -> bool {
+        matches!(self, Self::Clean { replayed: true, .. })
     }
 
     /// `error[SAIL6340]` text for a no-claim verdict.
@@ -305,14 +315,20 @@ impl Supervision {
             findings.output(cbmc, shown);
         }
         let memory = cbmc.memory.unwrap_or(Memory::Unavailable);
-        let cbmc_ms = cbmc.ended_unix_ms.map(|end| {
-            end.saturating_sub(cbmc.started_unix_ms)
-                .saturating_sub(cbmc.admission_wait_ms)
-        });
+        let replayed = cbmc.replayed();
+        let cbmc_ms = if replayed {
+            cbmc.store.as_ref().and_then(|store| store.stored_cbmc_ms)
+        } else {
+            cbmc.ended_unix_ms.map(|end| {
+                end.saturating_sub(cbmc.started_unix_ms)
+                    .saturating_sub(cbmc.admission_wait_ms)
+            })
+        };
         findings.verdict(Verdict::Clean {
             peak_memory_bytes: cbmc.memory_peak_bytes,
             cbmc_ms,
             memory,
+            replayed,
         })
     }
 
@@ -322,7 +338,8 @@ impl Supervision {
     pub fn priors(&self, harness_memory_max: u64) -> BTreeMap<String, Prior> {
         let mut priors = BTreeMap::new();
         for record in &self.records {
-            if record.tool != "cbmc" || !record.finished {
+            // A replay ran nothing, so the kept prior stands.
+            if record.tool != "cbmc" || !record.finished || record.replayed() {
                 continue;
             }
             // Its own limit (`oom` in its leaf) means it needs more than the
@@ -400,10 +417,15 @@ pub fn supervised(evidence: Evidence, verdict: &Verdict) -> Result<Evidence, cra
     let mut parts = Parts::from(evidence);
     match verdict {
         Verdict::Clean {
-            peak_memory_bytes, ..
+            peak_memory_bytes,
+            replayed,
+            ..
         } => {
             if parts.outcome.completed() {
                 parts.integrity = Integrity::Supervised;
+                if *replayed {
+                    parts.provenance = Provenance::StoreLocal;
+                }
             }
             parts.cost.peak_memory_bytes = *peak_memory_bytes;
         }

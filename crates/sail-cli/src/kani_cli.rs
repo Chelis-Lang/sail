@@ -6,13 +6,18 @@
 //! admitted `-Z` features, `--solver` and `--harness-timeout` pass through to
 //! the driver in order, as `cargo kani` takes them (ADR 0184). Every CBMC
 //! process runs under the integrity supervisor installed beside `sail`
-//! (ADR 0182).
+//! (ADR 0182). A `cbmc` call whose exact GOTO bytes, argv and tools match a
+//! stored clean run replays that run's exact bytes and exit status from the
+//! machine's result store instead of running (ADR 0188); `--no-store` turns
+//! the store off for a run and `--store-max` bounds its size.
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// Longest admitted child-process budget, in milliseconds (24 hours).
 const MAX_TIMEOUT_MS: u64 = 86_400_000;
+/// The result store's default size bound (ADR 0188).
+const DEFAULT_STORE_MAX: u64 = 4 << 30;
 
 #[derive(Debug, PartialEq)]
 struct Options {
@@ -25,6 +30,8 @@ struct Options {
     timeout_ms: u64,
     memory_max: Option<u64>,
     harness_memory_max: Option<u64>,
+    /// The result store's size bound; `None` with `--no-store`.
+    store_max: Option<u64>,
     json: bool,
 }
 
@@ -101,8 +108,15 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut harnesses = Vec::new();
     let mut arguments: Vec<Argument> = Vec::new();
     let mut tokens = args.iter();
+    let mut no_store = false;
     while let Some(flag) = tokens.next() {
         if pass_through(flag, &mut tokens, &mut arguments)? {
+            continue;
+        }
+        if flag == "--no-store" {
+            if std::mem::replace(&mut no_store, true) {
+                return Err(format!("duplicate Kani option `{flag}`"));
+            }
             continue;
         }
         if !matches!(
@@ -116,6 +130,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 | "--timeout-ms"
                 | "--memory-max"
                 | "--harness-memory-max"
+                | "--store-max"
                 | "--output"
         ) {
             return Err(format!("unsupported Kani option `{flag}`"));
@@ -157,16 +172,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
     if !(1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
         return Err(format!("timeout-ms must be 1..={MAX_TIMEOUT_MS}"));
     }
-    let size = |name: &str| -> Result<Option<u64>, String> {
-        values
-            .get(name)
-            .map(|value| {
-                sail_kani_size(value).map_err(|error| format!("SAIL6343: {}: {error}", &name[2..]))
-            })
-            .transpose()
-    };
-    let memory_max = size("--memory-max")?;
-    let harness_memory_max = size("--harness-memory-max")?;
+    let [memory_max, harness_memory_max] =
+        ["--memory-max", "--harness-memory-max"].map(|name| size(&values, name));
+    let (memory_max, harness_memory_max) = (memory_max?, harness_memory_max?);
+    let store_max = store_max(no_store, values.get("--store-max").copied())?;
     let json = match values.get("--output") {
         None => false,
         Some(&"json") => true,
@@ -188,8 +197,34 @@ fn parse(args: &[String]) -> Result<Options, String> {
         timeout_ms,
         memory_max,
         harness_memory_max,
+        store_max,
         json,
     })
+}
+
+/// A memory size option's value.
+fn size(
+    values: &std::collections::BTreeMap<&str, &str>,
+    name: &str,
+) -> Result<Option<u64>, String> {
+    values
+        .get(name)
+        .map(|value| {
+            sail_kani_size(value).map_err(|error| format!("SAIL6343: {}: {error}", &name[2..]))
+        })
+        .transpose()
+}
+
+/// The result store's bound from `--no-store` and `--store-max`.
+fn store_max(no_store: bool, value: Option<&str>) -> Result<Option<u64>, String> {
+    match (no_store, value) {
+        (true, Some(_)) => Err("SAIL6350: --store-max and --no-store cannot be combined".into()),
+        (true, None) => Ok(None),
+        (false, None) => Ok(Some(DEFAULT_STORE_MAX)),
+        (false, Some(value)) => sail_kani_size(value)
+            .map(Some)
+            .map_err(|error| format!("SAIL6350: store-max: {error}")),
+    }
 }
 
 #[cfg(unix)]
@@ -306,6 +341,7 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
             .map_or(Jobs::Default, Jobs::Count)
     });
     // Installed beside `sail`, as `sail-runtime-worker` is.
+    let store_root = root.join("cbmc-store");
     let supervisor = std::env::current_exe()
         .map_err(|error| format!("cannot locate sail: {error}"))?
         .with_file_name(sail_kani::supervise::BINARY);
@@ -321,6 +357,12 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
             binary: &supervisor,
             budget: options.memory_max,
             harness_memory_max: options.harness_memory_max,
+            store: options
+                .store_max
+                .map(|max_bytes| sail_kani::execution::StoreRequest {
+                    root: &store_root,
+                    max_bytes,
+                }),
         },
     };
     let check = Check::Opened(&manifest);
@@ -357,6 +399,48 @@ fn memory_note(cgroup: Option<&sail_kani::supervise::Cgroup>) -> String {
             "warning[SAIL6342]: memory supervision unavailable ({reason}); exit, signal, output and deadline were supervised\n"
         ),
         None => "warning[SAIL6342]: memory supervision state not recorded\n".into(),
+    }
+}
+
+/// The JSON result document of a batch.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn batch_document(
+    options: &Options,
+    batch: &sail_kani::execution::Batch,
+    target: &std::path::Path,
+    counts: &std::collections::BTreeMap<&str, usize>,
+    harnesses: &[serde_json::Value],
+) -> serde_json::Value {
+    let selection = if options.harnesses.is_empty() {
+        serde_json::json!("all")
+    } else {
+        serde_json::json!(options.harnesses)
+    };
+    serde_json::json!({
+        "kind": "sail-kani-bounded-batch", "version": 1, "backend": "kani",
+        "experimental": true, "selection": selection, "unwind": options.unwind,
+        "arguments": options.arguments,
+        "jobs": options.jobs.map_or_else(|| serde_json::json!("default"), |jobs| serde_json::json!(jobs)),
+        "counts": counts, "harnesses": harnesses,
+        "capture": batch.directory, "target": target,
+        "memory_supervision": batch.cgroup, "scope_leftovers": batch.scope_leftovers,
+        "discovered_from": batch.discovered.files,
+        "result_store": batch.store,
+        "input_closure_authenticated": false, "proof_authority": false,
+        "currentness_authority": false, "cache_reused": batch.store.replayed > 0,
+    })
+}
+
+/// A line saying what the result store did, when the run used it.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn store_note(store: &sail_kani::execution::StoreSummary) -> String {
+    if store.used {
+        format!(
+            "Result store: {} cbmc runs replayed, {} stored.\n",
+            store.replayed, store.stored
+        )
+    } else {
+        String::new()
     }
 }
 
@@ -411,23 +495,7 @@ fn report(
         u8::from(counts["bounded_success"] != batch.harnesses.len())
     };
     if options.json {
-        let selection = if options.harnesses.is_empty() {
-            serde_json::json!("all")
-        } else {
-            serde_json::json!(options.harnesses)
-        };
-        let result = serde_json::json!({
-            "kind": "sail-kani-bounded-batch", "version": 1, "backend": "kani",
-            "experimental": true, "selection": selection, "unwind": options.unwind,
-            "arguments": options.arguments,
-            "jobs": options.jobs.map_or_else(|| serde_json::json!("default"), |jobs| serde_json::json!(jobs)),
-            "counts": counts, "harnesses": harnesses,
-            "capture": batch.directory, "target": target,
-            "memory_supervision": batch.cgroup, "scope_leftovers": batch.scope_leftovers,
-            "discovered_from": batch.discovered.files,
-            "input_closure_authenticated": false, "proof_authority": false,
-            "currentness_authority": false, "cache_reused": false,
-        });
+        let result = batch_document(options, batch, target, &counts, &harnesses);
         serde_json::to_writer(&mut *out, &result).map_err(|error| error.to_string())?;
         writeln!(out).map_err(|error| error.to_string())?;
     } else {
@@ -450,7 +518,13 @@ fn report(
             }
             .map_err(|error| error.to_string())?;
         }
-        write!(out, "{}", memory_note(batch.cgroup.as_ref())).map_err(|error| error.to_string())?;
+        write!(
+            out,
+            "{}{}",
+            memory_note(batch.cgroup.as_ref()),
+            store_note(&batch.store)
+        )
+        .map_err(|error| error.to_string())?;
         writeln!(
             out,
             "{} harnesses: {} bounded_success, {} counterexample, {} bound_insufficient, {} expected_panic_missing, {} without an admitted result\nOriginal captures: {}\nNo reusable proof or source-currentness authority.",
@@ -490,8 +564,9 @@ fn single(
             "solver": solver(&options.arguments, &capture.attributes, capture.observation.mode()),
             "evidence": evidence, "capture": capture.directory,
             "supervision": capture.supervision, "memory_supervision": capture.cgroup,
+            "result_store": capture.store,
             "input_closure_authenticated": false, "proof_authority": false,
-            "currentness_authority": false, "cache_reused": false,
+            "currentness_authority": false, "cache_reused": capture.store.replayed > 0,
         });
         serde_json::to_writer(&mut *out, &result).map_err(|error| error.to_string())?;
         writeln!(out).map_err(|error| error.to_string())?;
@@ -614,6 +689,25 @@ mod tests {
             (capped.memory_max, capped.harness_memory_max),
             (Some(32 << 30), Some(1536 << 20))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_result_store_is_on_by_default_and_can_be_bounded_or_turned_off() -> Result<(), String> {
+        let default = parse(&args("--backend kani --cargo-home p"))?;
+        assert_eq!(default.store_max, Some(super::DEFAULT_STORE_MAX));
+        let bounded = parse(&args("--backend kani --cargo-home p --store-max 512M"))?;
+        assert_eq!(bounded.store_max, Some(512 << 20));
+        let off = parse(&args("--backend kani --no-store --cargo-home p"))?;
+        assert_eq!(off.store_max, None);
+        for text in [
+            "--backend kani --cargo-home p --no-store --store-max 1G",
+            "--backend kani --cargo-home p --no-store --no-store",
+            "--backend kani --cargo-home p --store-max 0",
+            "--backend kani --cargo-home p --store-max x",
+        ] {
+            assert!(parse(&args(text)).is_err(), "{text}");
+        }
         Ok(())
     }
 

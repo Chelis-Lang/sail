@@ -285,6 +285,7 @@ or reuse a receipt. A fresh owned target is required before retrying.
 | `SAIL6342` | Memory supervision is unavailable: no user systemd manager, no `systemd-run`, or no cgroup delegation (ADR 0182) | Exit, signal, output and deadline are still supervised. For memory limits, run on a host with a user manager (`loginctl enable-linger` without a login session) |
 | `SAIL6343` | A `--memory-max` or `--harness-memory-max` size is not a positive number with an optional `K`, `M`, `G` or `T` suffix | Pass a size such as `32G` or `1536M` |
 | `SAIL6344` | The Kani tool supervisor was run outside Sail without its real-tool directory, or failed internally | Run Kani checks through `sail verify --backend kani`; report a persistent failure as a Sail bug with the capture |
+| `SAIL6350` | Invalid Kani result-store options | Give `--store-max` a positive size or use `--no-store` on its own |
 | `SAIL6320` | Kani conformance corpus file is unreadable or malformed, or a selected project is unknown or in another tier (contributor tool, ADR 0183) | Fix `corpus/kani-corpus.toml` or the selection; no conformance result was produced |
 | `SAIL6321` | Kani conformance could not prepare a project: checkout, lock file, dependency fetch or harness discovery failed | Read the message; a project the shared argv cannot build is reported as blocked, not compared |
 | `SAIL6322` | Kani conformance could not run an arm: a directory, process or capture was missing | Infrastructure error, never a conformance result; rerun after fixing the host |

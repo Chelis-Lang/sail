@@ -92,6 +92,50 @@ pub struct Supervisor<'a> {
     pub budget: Option<u64>,
     /// `memory.max` of each CBMC process; by default the whole budget.
     pub harness_memory_max: Option<u64>,
+    /// The exact-bytes CBMC result store, when the run uses one (ADR 0188).
+    pub store: Option<StoreRequest<'a>>,
+}
+
+/// The exact-bytes CBMC result store a run uses (ADR 0188).
+#[derive(Clone, Copy, Debug)]
+pub struct StoreRequest<'a> {
+    /// The store's private root directory, shared by every run on this machine.
+    pub root: &'a Path,
+    /// Its size bound in bytes.
+    pub max_bytes: u64,
+}
+
+/// What the result store did in one run (ADR 0188).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct StoreSummary {
+    /// The run used the store.
+    pub used: bool,
+    /// `cbmc` processes replayed from the store; no `cbmc` ran for them.
+    pub replayed: usize,
+    /// `cbmc` processes that ran and were stored.
+    pub stored: usize,
+    /// `cbmc` processes that ran and were not stored.
+    pub not_stored: usize,
+}
+
+impl StoreSummary {
+    fn of(supervision: &Supervision, used: bool) -> Self {
+        let mut summary = Self {
+            used,
+            ..Self::default()
+        };
+        for record in supervision.records() {
+            match record.store.as_ref().map(|store| &store.outcome) {
+                Some(crate::supervise::StoreOutcome::Replayed) => summary.replayed += 1,
+                Some(crate::supervise::StoreOutcome::Stored) => summary.stored += 1,
+                Some(
+                    crate::supervise::StoreOutcome::NotStored | crate::supervise::StoreOutcome::Off,
+                ) => summary.not_stored += 1,
+                None => {}
+            }
+        }
+        summary
+    }
 }
 
 /// Explicit inputs to one uncached original-driver attempt.
@@ -130,6 +174,8 @@ pub struct Captured {
     pub supervision: Verdict,
     /// Whether memory was supervised in a delegated cgroup, or why not.
     pub cgroup: Option<Cgroup>,
+    /// What the result store did.
+    pub store: StoreSummary,
 }
 
 /// One harness of a multi-harness run.
@@ -198,6 +244,8 @@ pub struct Batch {
     pub cgroup: Option<Cgroup>,
     /// Processes still in the run's scope after the driver ended (killed).
     pub scope_leftovers: Option<u64>,
+    /// What the result store did.
+    pub store: StoreSummary,
 }
 
 #[derive(Serialize)]
@@ -406,6 +454,7 @@ struct Attempt {
     export: Vec<u8>,
     supervision: Supervision,
     scope_leftovers: Option<u64>,
+    store: StoreSummary,
 }
 
 /// Prior CBMC peaks and times, kept beside the build in the kept target.
@@ -436,6 +485,27 @@ struct Supervised {
     bin: PathBuf,
     budget: u64,
     harness_memory_max: u64,
+    store: bool,
+}
+
+/// The store's settings for a run, or `None` when it is off. A
+/// `--harness-timeout` Sail cannot read turns it off for the run.
+fn store_settings(request: &Request<'_>) -> Option<crate::supervise::store::Settings> {
+    let store = request.supervisor.store?;
+    let mut harness_timeout_ms: Option<u64> = None;
+    for argument in request.arguments {
+        if let Argument::HarnessTimeout(value) = argument {
+            let ms = crate::supervise::store::harness_timeout_ms(value)?;
+            harness_timeout_ms = Some(harness_timeout_ms.map_or(ms, |old| old.min(ms)));
+        }
+    }
+    Some(crate::supervise::store::Settings {
+        root: store.root.to_str()?.to_owned(),
+        namespace: "default".into(),
+        tools: crate::tools::identity(),
+        max_bytes: store.max_bytes,
+        harness_timeout_ms,
+    })
 }
 
 fn supervise(
@@ -471,6 +541,7 @@ fn supervise(
         headroom_percent: 115,
         priors: read_priors(target),
         fault_substitute: fault_substitute(),
+        store: store_settings(request),
     };
     let supervision = directory.join("supervision");
     let bin =
@@ -484,6 +555,7 @@ fn supervise(
         bin,
         budget,
         harness_memory_max,
+        store: config.store.is_some(),
     })
 }
 
@@ -660,6 +732,7 @@ fn attempt(
         supervision.priors(supervised.harness_memory_max),
     );
     write_priors(target, &priors);
+    let store = StoreSummary::of(&supervision, supervised.store);
     let exit = exit?;
     confirm(stage, check, false)?;
     let stdout = read_bounded(&directory.join("stdout"), bound)?;
@@ -678,6 +751,7 @@ fn attempt(
         export,
         supervision,
         scope_leftovers,
+        store,
     })
 }
 
@@ -762,6 +836,7 @@ pub fn run(
         attributes,
         supervision,
         cgroup: attempt.supervision.cgroup().cloned(),
+        store: attempt.store,
     })
 }
 
@@ -815,14 +890,7 @@ pub fn run_batch(
     if cancel.load(Ordering::SeqCst) {
         return Err(refuse("execution cancelled before observation admission"));
     }
-    // Best effort: the record only orders the next batch's start times, so a
-    // failure to write it leaves this batch's results untouched.
-    let _ = target.record_durations(
-        decoded
-            .iter()
-            .filter_map(|harness| Some((harness.name.as_str(), harness.duration_ms?))),
-    );
-    let harnesses = decoded
+    let harnesses: Vec<Checked> = decoded
         .into_iter()
         .map(|decoded| {
             let supervision = attempt.supervision.judge(
@@ -836,12 +904,20 @@ pub fn run_batch(
             }
         })
         .collect();
+    // Best effort: the record only orders the next batch's start times, so a
+    // failure to write it leaves this batch's results untouched. A replayed
+    // harness's time says nothing about its CBMC cost, so it keeps its old one.
+    let _ = target.record_durations(harnesses.iter().filter_map(|checked| {
+        (!checked.supervision.replayed())
+            .then_some((checked.decoded.name.as_str(), checked.decoded.duration_ms?))
+    }));
     Ok(Batch {
         directory: attempt.directory,
         harnesses,
         discovered,
         cgroup: attempt.supervision.cgroup().cloned(),
         scope_leftovers: attempt.scope_leftovers,
+        store: attempt.store,
     })
 }
 

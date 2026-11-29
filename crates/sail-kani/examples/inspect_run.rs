@@ -43,6 +43,7 @@ fn inspect() -> Result<(), Box<dyn std::error::Error>> {
             binary: Path::new(supervisor),
             budget: None,
             harness_memory_max: None,
+            store: None,
         },
     };
     let cancel = AtomicBool::new(false);

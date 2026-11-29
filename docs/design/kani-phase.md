@@ -39,7 +39,7 @@ The pilot number (18.5 s cold, 0.11 s warm on `arrayvec`) is weaker evidence tha
 |---|---|---|---|---|
 | **B0. Batch executor** | none | nothing | prerequisite: one shared build, then per-harness runs | parity with `cargo kani -j N` |
 | **L1. Closure receipts** | authenticated source closure of the harness's package, lockfile, config, tool payloads, argv, bounds | everything, including the build | unchanged reruns, reverts, untouched workspace crates, CI on docs-only PRs | 10–100× on those; 1.0× on an edit inside a single crate |
-| **L2. CBMC-boundary shim** | exact bytes of the GOTO file CBMC reads, argv, CBMC and solver binary identity | `goto-instrument` and CBMC | an edit in a crate where most harnesses do not reach the changed code; mutation campaigns | 2–5× on CBMC-bound projects; ≤1.5× where the build dominates |
+| **L2. CBMC-boundary shim** | exact bytes of the GOTO file CBMC reads, argv, CBMC and solver binary identity | CBMC | an edit in a crate where most harnesses do not reach the changed code; mutation campaigns | 2–5× on CBMC-bound projects; ≤1.5× where the build dominates |
 | **Signed CI tier** | L1 and L2 entries, ed25519-signed (ADR 0017) | as above, across machines | PR CI | CI reruns in seconds; PRs pay only for what they touch |
 | **Supervision and scheduling** | n/a | n/a | large suites on memory-bound runners | about 20% makespan (largest-first, #5043) and zero load-dependent flips |
 
@@ -128,7 +128,7 @@ Each runs in its own worktree under `.claude/worktrees/`, lands by PR, and ships
 | W3 | Kani corpus (`corpus/kani-corpus.toml`), `KaniRunRecord`, per-harness and per-check conformance beside `crates/sail-conformance`, fault-injection arm with fake `cbmc`, `sail-bench` cold, warm, edit, history-replay and CI-rerun arms | W0 | Fast tier Same over three rounds |
 | W4 | Batch execution on a shared target, `kani list` discovery, harness kinds as run modes, supervision and scheduler | W0, S1, S5, S6 | S1 threshold in product; injected OOM and timeout never yield success |
 | W5 | Kani fork with deterministic allocation names in a repository the owner creates for it; pinned fork runtime as a release asset like the Verus engine | S3 | Stock-versus-fork conformance on the corpus; determinism record |
-| W6 | L2 CBMC-boundary shim and exact-bytes store | W3, W4, W5 | S4's projection reproduced by product code on two projects, zero differences |
+| W6 | L2 CBMC-boundary shim and [exact CBMC result store](../decisions/0188-exact-cbmc-result-store.md) | W3, W4, W5 | S4's projection reproduced by product code on two projects, zero differences |
 | W7 | L1 input-closure authentication and `kani-v1` receipts (reusing `sail-verus/src/managed/` closure code and the ADR 0175 receipt store) | W3, W4 | Warm unchanged ≤1 s; a miss costs ≤5% |
 | W8 | Signed CI tier and GitHub Action for Kani | W6, W7 | Unchanged-PR rerun ≥20× on a fresh runner; tampered entry refused |
 | W9 | MCP tools, health for Kani (cost, peak memory, near-timeout, near-bound), consumer skill, `docs/kani.md` | W4 | Agent-loop bench row |

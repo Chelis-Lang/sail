@@ -32,6 +32,7 @@ mod cgroup;
 pub mod launch;
 mod output;
 mod standin;
+pub mod store;
 pub mod verdict;
 
 pub use output::Output;
@@ -71,6 +72,9 @@ pub struct Config {
     /// Fault injection only: run this program instead of the real `cbmc`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fault_substitute: Option<String>,
+    /// The exact-bytes result store, when the run uses it (ADR 0188).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<store::Settings>,
 }
 
 /// Config document kind.
@@ -187,8 +191,51 @@ pub struct Record {
     pub output: Option<Output>,
     /// Fault injection only: the program run was a substitute.
     pub fault_substituted: bool,
+    /// What the exact-bytes result store did for this process (ADR 0188).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<StoreUse>,
     /// The record is final: the process ended and every field is observed.
     pub finished: bool,
+}
+
+/// What the result store did for one `cbmc` process.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum StoreOutcome {
+    /// The stored bytes and exit status were replayed; no `cbmc` ran.
+    Replayed,
+    /// The real `cbmc` ran and its clean, completed run was stored.
+    Stored,
+    /// The real `cbmc` ran and its run was not stored.
+    NotStored,
+    /// The store was not used for this process.
+    Off,
+}
+
+/// The result store's part in one `cbmc` process.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct StoreUse {
+    /// The process's key, when one was made.
+    pub key: Option<String>,
+    /// What happened.
+    pub outcome: StoreOutcome,
+    /// Why the run was not replayed or not stored, when it was not.
+    pub reason: Option<String>,
+    /// For a replay: when the stored run ended, Unix milliseconds.
+    pub stored_unix_ms: Option<u64>,
+    /// For a replay: the stored run's CBMC time, milliseconds.
+    pub stored_cbmc_ms: Option<u64>,
+}
+
+impl Record {
+    /// Whether this process replayed a stored run instead of running `cbmc`.
+    #[must_use]
+    pub fn replayed(&self) -> bool {
+        self.store
+            .as_ref()
+            .is_some_and(|store| store.outcome == StoreOutcome::Replayed)
+    }
 }
 
 /// Record document kind.
