@@ -1,15 +1,81 @@
 # Kani batch executor: the S1 rule in product
 
-Status: **fails on integrated main (2026-11-28): `arrayvec` +6.5%.** On
-`main` with run modes and integrity supervision added, the
-[integrated rerun](#integrated-main-2026-11-28) runs `s2n-quic-core` in
-235.5 s against 257.9 s for direct `cargo kani -j8` (−8.7%), now with all 40
-harnesses admitted as bounded results, but the nine-harness `arrayvec` pilot
-in 4.78 s against 4.49 s (+6.5%), outside the 5% rule. Verdicts are equal in
-every run. Sail's added time on `arrayvec` is a fixed cost of about 0.3 s per
-run; see the integrated section. The earlier sets are kept unchanged: the
-fork release 2 rerun passed (`s2n-quic-core` −17.5%, `arrayvec` +1.2%,
-before supervision) and the first set failed on `s2n-quic-core` (+12.7%).
+Status: **the optimized supervision candidate passes (2026-11-29).**
+All measured warm runs match stock Kani's verdicts. Sail's median is
++4.8% on `arrayvec` and −18.0% on `s2n-quic-core`, within the 5% limit
+on both projects. The [previous integrated run](#integrated-main-2026-11-28)
+failed on `arrayvec` (+6.5%).
+
+## Reduced supervision overhead (2026-11-29)
+
+The candidate at `3e8f2958` preserves the actual delegation check and
+isolates CBMC output analysis from forwarding. A successful availability
+probe is remembered for the same tool and session. A pidfd wakes the Linux
+observer at process exit, and the worker parses small regular captures
+from a bounded buffer.
+
+The measurements use native EC2 `r7i.8xlarge` hosts in `us-east-2`, with
+stock Kani 0.68.0 and the pinned Sail fork release 2. Each arm warmed its own
+target once. Then three warm rounds alternated plain
+`cargo kani -j8 --output-format terse` and Sail. The stock command ran
+with its ordinary incremental setting.
+
+| Candidate | Project | Stock median (range), s | Sail median (range), s | Result |
+|---|---|---:|---:|---:|
+| `3e8f2958` | `arrayvec` | 4.23 (4.22–4.24) | 4.35 (4.31–4.43) | +2.8%, passes |
+| `748fa1b5` | `arrayvec` | 4.59 (4.55–4.82) | 4.81 (4.75–4.89) | +4.8%, passes |
+| `748fa1b5` | `s2n-quic-core` | 294.16 (288.31–300.28) | 241.23 (240.24–241.46) | −18.0%, passes |
+
+All `748fa1b5` pairs agreed on exits and verdicts across the nine
+arrayvec and 40 s2n-quic-core harnesses, with zero Sail refusals. The
+earlier `3e8f2958` arrayvec pairs also agreed. That candidate passed all ten native supervisor integration tests,
+including the delegated memory control. Three fast-tier rounds matched
+stock in all 234 comparisons, with two direct runs per harness. The
+separate fault arm passed all seven cases. Native Mac `ci/run.sh host`
+passed 1,559 tests with 59 skipped using one nextest thread. The serial
+run kept the original assertions after earlier concurrent runs had
+timeouts.
+
+Independent controls exercised the original tool's exit and byte-for-byte
+output under parser allocation failure, stalled parsing and failed
+delegation. The parser's reader and slice paths agreed on completed
+evidence. One malformed duplicate field gave a one-column difference in
+the auxiliary JSON error location with the same no-claim result.
+
+| Attempt | Result |
+|---|---|
+| `cda3a59c`, initial threaded parser | Rejected after a parser failure truncated the forwarded stream |
+| `824da5fb`, isolated parser | Rejected when the observer sometimes counted the parser as a leftover tool process |
+| `b92d49cd`, parser deadline grace | Rejected when a stalled parser could outlive the enclosing timeout |
+| `e156fdc1`, ordinary stock environment | `arrayvec` +10.0%, failed. `s2n-quic-core` 242.03 s vs 299.30 s, held as predecessor evidence |
+| `20d0376d`, 8 MiB slice path | Diagnostic only. The critical `arrayvec` capture still used the reader path |
+| `3e8f2958`, first s2n timing | Host expired before the full timing report was collected |
+| `748fa1b5`, first pre-push retry | The native user manager stopped at SSH logout and interrupted image creation. Archive SHA-256 `912a22dd613a1cc211bd16f28766737a52af3240e951650bdea3d8869e1b41cd`. |
+
+The final stock-default timing archive is
+`2026-11-29-kani-c1a-batch-748fa1b5.tar.gz`, SHA-256
+`278fae2868912dd9264bc913546265bad7c34466e2295fa6b5320e9a7d1174bb`.
+It contains the source and binary identities, unedited timing and result
+files, and the strict pair checks.
+
+The ordinary stock-environment predecessor timings are archived as
+`2026-11-29-kani-batch-stock-default-e156fdc1.tar.gz` (SHA-256
+`6dd6fd97303ac465c16644ea3e5245a98e76ae19e0363d279894ade90ac3e23d`).
+The original threaded-parser failure is archived at SHA-256
+`acf839304b645754c8c1b5c32b6ebbab88b9f16d971dd8262329a86e0a905179`.
+Independent supervision and parser-delta evidence archives have SHA-256
+`66b7fc12d39bdb0a18904c3e89b72fe99db742c552ab98cfda8aa583678d6ca4`
+and `c043d4050d32f1d35c71526954909cf991e92bd073087df5868dcbe3df9e0cb7`.
+The serial Mac host archive for `3e8f2958` is
+`2026-11-29-kani-supervision-3e8f2958-mac.tar.gz`, SHA-256
+`696516cb00ce67d4a2b124ad3e47a9b3fb43672283cf9030734867bc02ae20c3`.
+
+The native Linux pre-push on `748fa1b5` passed the workspace, pinned
+solver (55 tests), all end-to-end phases and fast PR conformance gates.
+Each Verus conformance arm reported 33 of 33 Same with zero unstable,
+different or infrastructure results. Evidence is
+`2026-11-29-kani-c1a-prepush-748fa1b5-retry.tar.gz`, SHA-256
+`e6fb2d1895f54656c1ec8cb6f3c51926391f700d6ba449fdcf3b01e452784b66`.
 
 ## Integrated main (2026-11-28)
 

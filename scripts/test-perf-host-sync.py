@@ -33,11 +33,14 @@ class NativeSync(unittest.TestCase):
         self.ssh.write_text('''#!/usr/bin/env python3
 import json,os,pathlib,subprocess,sys
 args=sys.argv[1:]
+options=[]
 while args and args[0].startswith('-'):
- args=args[2:] if args[0] in ['-i','-o','-l'] else args[1:]
+ count=2 if args[0] in ['-F','-i','-o','-l'] else 1
+ options.extend(args[:count])
+ args=args[count:]
 destination=args.pop(0)
 assert destination in ['fixture-host','ubuntu@fixture-host','ec2-user@fixture-host']
-with open(os.environ['SAIL_SYNC_TEST_CALLS'],'a') as f:f.write(json.dumps({'destination':destination,'args':args})+'\\n')
+with open(os.environ['SAIL_SYNC_TEST_CALLS'],'a') as f:f.write(json.dumps({'destination':destination,'args':args,'options':options})+'\\n')
 if args and args[0]=='rsync':
  if os.environ.get('SAIL_SYNC_TEST_FAIL_METADATA') and 'sail-git-sync-' in args[-1]:sys.exit(42)
  marker=pathlib.Path(os.environ['SAIL_SYNC_TEST_REMOTE'])/'mutation-done'
@@ -474,18 +477,31 @@ raise SystemExit(subprocess.run(command,cwd=env['HOME'],env=env).returncode)
         first = json.loads(self.calls.read_text().splitlines()[0])
         self.assertEqual(first["destination"], "ubuntu@fixture-host")
 
-    def test_mac_host_entrypoint_preserves_its_own_transport_user(self):
-        home = self.base / "mac-client-home"
+    def test_mac_host_entrypoints_preserve_ssh_config_and_identity_arguments(self):
+        home = self.base / "mac client home"
         state = home / ".sail-perf"
         state.mkdir(parents=True)
         (state / "fixture.env").write_text("addr=fixture-host\n")
-        env = dict(os.environ, HOME=str(home), PATH=str(self.base) + os.pathsep + os.environ["PATH"])
-        result = subprocess.run(["bash", str(ROOT / "perf-host-mac.sh"), "sync", "fixture"],
-                                cwd=self.source, env=env, text=True, capture_output=True, timeout=120)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        config = home / "ssh config"
+        config.touch()
+        env = dict(os.environ, HOME=str(home), SAIL_PERF_SSH_CONFIG=str(config),
+                   PATH=str(self.base) + os.pathsep + os.environ["PATH"])
+        for command in [("sync", "fixture"), ("run", "fixture", "true"),
+                        ("ssh", "fixture", "true")]:
+            result = subprocess.run(["bash", str(ROOT / "perf-host-mac.sh"), *command],
+                                    cwd=self.source, env=env, text=True, capture_output=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_same_git_state(self.source, self.remote / "sail")
-        first = json.loads(self.calls.read_text().splitlines()[0])
-        self.assertEqual(first["destination"], "ec2-user@fixture-host")
+        for line in self.calls.read_text().splitlines():
+            call = json.loads(line)
+            options = call["options"]
+            self.assertEqual(options[options.index("-F") + 1], str(config))
+            self.assertEqual(options[options.index("-i") + 1], str(state / "fixture.pem"))
+            if "-l" in options:
+                self.assertEqual(options[options.index("-l") + 1], "ec2-user")
+                self.assertEqual(call["destination"], "fixture-host")
+            else:
+                self.assertEqual(call["destination"], "ec2-user@fixture-host")
 
 
 if __name__ == "__main__":
