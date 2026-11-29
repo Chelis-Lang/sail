@@ -14,9 +14,11 @@ mod cargo_graph;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::os::unix::fs::MetadataExt as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
+use rustix::fd::{AsFd, OwnedFd};
+use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -226,12 +228,36 @@ pub(super) struct Sources<'a> {
     pub(super) started: SystemTime,
 }
 
+fn target_directory_error(path: &Path, reason: impl std::fmt::Display) -> Refusal {
+    Refusal::Ineligible(format!("{}: {reason}", path.display()))
+}
+
+fn owned_directory(metadata: &std::fs::Metadata) -> bool {
+    metadata.is_dir()
+        && metadata.uid() == rustix::process::geteuid().as_raw()
+        && metadata.mode() & 0o022 == 0
+}
+
 /// Every file of `kind` below `root/kani` whose parent is named `parent`.
 fn walk(root: &Path, parent: &str, name: impl Fn(&str) -> bool) -> Result<Vec<PathBuf>, Refusal> {
     let mut found = Vec::new();
-    let mut pending = vec![root.join("kani")];
+    let kani = root.join("kani");
+    match std::fs::symlink_metadata(&kani) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(found),
+        Err(error) => return Err(target_directory_error(&kani, error)),
+        Ok(_) => {}
+    }
+    let mut pending = vec![kani];
     let mut seen = 0_usize;
     while let Some(directory) = pending.pop() {
+        let metadata = std::fs::symlink_metadata(&directory)
+            .map_err(|error| target_directory_error(&directory, error))?;
+        if !owned_directory(&metadata) {
+            return Err(target_directory_error(
+                &directory,
+                "expected an owned directory without group or other write permission",
+            ));
+        }
         let entries = std::fs::read_dir(&directory)
             .map_err(|e| Refusal::Ineligible(format!("{}: {e}", directory.display())))?;
         for entry in entries {
@@ -307,9 +333,6 @@ fn absolute(path: &str, base: &Path) -> PathBuf {
 /// ctime with an mtime Cargo could have treated as unchanged. The caller holds
 /// the private target lock throughout. Ordinary edits stay on Cargo's path.
 pub(super) fn invalidate_stale(target: &Path, workspace_root: &Path) -> Result<(), String> {
-    if !target.join("kani").exists() {
-        return Ok(());
-    }
     let report = |reason: Refusal| match reason {
         Refusal::Ineligible(reason) | Refusal::Changed(reason) => reason,
     };
@@ -339,9 +362,69 @@ pub(super) fn invalidate_stale(target: &Path, workspace_root: &Path) -> Result<(
         }
     }
     for path in stale {
-        std::fs::remove_dir_all(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        remove_fingerprint(target, &path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
     }
     Ok(())
+}
+
+// Open each component relative to an already opened directory. Checking paths
+// before a recursive deletion would still let an ancestor symlink redirect it.
+fn open_owned_directory(
+    parent: impl AsFd,
+    name: impl rustix::path::Arg,
+) -> rustix::io::Result<OwnedFd> {
+    let directory = fs::openat(
+        parent,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let stat = fs::fstat(&directory)?;
+    if stat.st_uid != rustix::process::geteuid().as_raw() || stat.st_mode & 0o022 != 0 {
+        return Err(rustix::io::Errno::PERM);
+    }
+    Ok(directory)
+}
+
+fn remove_fingerprint(target: &Path, path: &Path) -> rustix::io::Result<()> {
+    let parent = path
+        .parent()
+        .and_then(|parent| parent.strip_prefix(target).ok())
+        .ok_or(rustix::io::Errno::INVAL)?;
+    if path.file_name() != Some(std::ffi::OsStr::new("fingerprint")) || !parent.starts_with("kani")
+    {
+        return Err(rustix::io::Errno::INVAL);
+    }
+    let mut unit = open_owned_directory(fs::CWD, target)?;
+    for component in parent.components() {
+        let Component::Normal(name) = component else {
+            return Err(rustix::io::Errno::INVAL);
+        };
+        unit = open_owned_directory(&unit, name)?;
+    }
+    let fingerprint = open_owned_directory(&unit, "fingerprint")?;
+    let mut files = Vec::new();
+    for entry in fs::Dir::read_from(&fingerprint)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        let stat = fs::statat(&fingerprint, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+            || stat.st_uid != rustix::process::geteuid().as_raw()
+            || stat.st_mode & 0o022 != 0
+            || files.len() == MAX_WALK
+        {
+            return Err(rustix::io::Errno::PERM);
+        }
+        files.push(name.to_owned());
+    }
+    for name in files {
+        fs::unlinkat(&fingerprint, &name, AtFlags::empty())?;
+    }
+    fs::unlinkat(&unit, "fingerprint", AtFlags::REMOVEDIR)
 }
 
 /// The original Cargo invocation and its private fingerprint directory for
@@ -372,7 +455,7 @@ fn compiler_observation(dep_info: &Path) -> Result<Option<(PathBuf, SystemTime)>
     let fingerprint = unit.join("fingerprint");
     for path in [unit, out] {
         let meta = std::fs::symlink_metadata(path).map_err(|_| refuse())?;
-        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o002 != 0 {
+        if !owned_directory(&meta) {
             return Err(refuse());
         }
     }
@@ -381,7 +464,7 @@ fn compiler_observation(dep_info: &Path) -> Result<Option<(PathBuf, SystemTime)>
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(refuse()),
     };
-    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o002 != 0 {
+    if !owned_directory(&meta) {
         return Err(refuse());
     }
     let invocation =

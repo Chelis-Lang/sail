@@ -30,7 +30,9 @@ that the original request and its entire admitted input closure are current.
   the invocation but its mtime
   could still make Cargo consider it fresh, invalidate that owned Cargo unit's
   fingerprint before running the ordinary driver or accepting a receipt hit.
-  This leaves the target ready for the next live run after a revert. Refuse
+  Walk owned target directories and remove only regular fingerprint files
+  through directory handles that refuse symlinks. This leaves the target
+  ready for the next live run after a revert. Refuse
   the hit if the target cannot be repaired. Accept compiler
   environment observations only for fixed request variables or Cargo
   package identity established by the closure. Custom build

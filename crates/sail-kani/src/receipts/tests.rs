@@ -338,6 +338,58 @@ fn a_restored_mtime_invalidates_only_its_owned_fingerprint() -> Result {
 }
 
 #[test]
+fn redirected_kani_directory_is_refused_without_touching_the_outside_fingerprint() -> Result {
+    let fixture = Fixture::new()?;
+    let kani = fixture.target.join("kani");
+    let redirected = fixture.root.join("redirected");
+    std::fs::rename(&kani, &redirected)?;
+    std::os::unix::fs::symlink(&redirected, &kani)?;
+    let unit = redirected.join("x86_64-unknown-linux-gnu/debug/build/pkg/aaaaaaaaaaaaaaaa");
+    let fingerprint = unit.join("fingerprint/invoked.timestamp");
+    let source = fixture.project.join("src/lib.rs");
+    let before = std::fs::metadata(&source)?.modified()?;
+    std::thread::sleep(Duration::from_millis(5));
+    write(&source, "mod n;\n")?;
+    std::fs::File::options()
+        .write(true)
+        .open(&source)?
+        .set_modified(before)?;
+
+    let refusal = closure::invalidate_stale(&fixture.target, &fixture.project);
+    assert!(fingerprint.is_file(), "outside fingerprint must survive");
+    assert!(refusal.is_err());
+    assert!(matches!(
+        fixture.collect(Fixture::later()),
+        Err(Refusal::Ineligible(reason)) if reason.contains("expected an owned directory")
+    ));
+    Ok(())
+}
+
+#[test]
+fn fingerprint_cleanup_refuses_nonregular_entries_before_removing_files() -> Result {
+    let fixture = Fixture::new()?;
+    let fingerprint = fixture
+        .target
+        .join("kani/x86_64-unknown-linux-gnu/debug/build/pkg/aaaaaaaaaaaaaaaa/fingerprint");
+    let source = fixture.project.join("src/lib.rs");
+    let before = std::fs::metadata(&source)?.modified()?;
+    let outside = fixture.root.join("outside");
+    write(&outside, "keep\n")?;
+    std::os::unix::fs::symlink(&outside, fingerprint.join("redirect"))?;
+    std::thread::sleep(Duration::from_millis(5));
+    write(&source, "mod n;\n")?;
+    std::fs::File::options()
+        .write(true)
+        .open(&source)?
+        .set_modified(before)?;
+
+    assert!(closure::invalidate_stale(&fixture.target, &fixture.project).is_err());
+    assert!(fingerprint.join("invoked.timestamp").is_file());
+    assert_eq!(std::fs::read_to_string(outside)?, "keep\n");
+    Ok(())
+}
+
+#[test]
 fn a_receipt_hit_after_revert_leaves_cargo_dirty_for_the_next_live_run() -> Result {
     let fixture = Fixture::new()?;
     let store = Store::open(&fixture.root)?;
