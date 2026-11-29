@@ -1,7 +1,6 @@
 //! Identify the SAT route from the supervisor's effective CBMC arguments.
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use sha2::{Digest as _, Sha256};
@@ -27,9 +26,7 @@ pub(crate) fn route(record: &Record) -> Result<&'static str, String> {
         return Err("CBMC solver route does not bind its exact arguments".into());
     }
     let effective: Vec<OsString> = record.argv.iter().map(OsString::from).collect();
-    if !store::known_arguments(&effective) {
-        return Err("CBMC arguments are outside the pinned SAT receipt profile".into());
-    }
+    store::argument_goto(&effective)?;
     let mut args = Vec::with_capacity(record.argv.len());
     let mut kissat = false;
     let mut original = record.argv.iter().map(String::as_str);
@@ -84,14 +81,5 @@ pub(super) fn validate_bundle(
     if !validate(blobs)? {
         return Ok(());
     }
-    let actual = store::resolve(OsStr::new("kissat"), Some(OsStr::new(tool_path)))?;
-    let expected = stage.join("bin/kissat");
-    let pinned = crate::tools::bundle_file_sha256("bin/kissat")
-        .ok_or_else(|| "the bundle has no Kissat digest".to_owned())?;
-    let executable = std::fs::symlink_metadata(&expected)
-        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0);
-    if actual != expected || !executable || super::file_sha256(&actual)? != pinned {
-        return Err("the tool path did not select the authenticated bundle Kissat".into());
-    }
-    Ok(())
+    store::bundle_kissat(&stage.join("bin"), Some(OsStr::new(tool_path))).map(|_| ())
 }

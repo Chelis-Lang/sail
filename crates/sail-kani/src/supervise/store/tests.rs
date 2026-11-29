@@ -74,6 +74,16 @@ fn solver_identity_names_builtin_and_hashed_external_solvers()
     assert!(solver(&args(&["--dimacs"]), None).is_err());
     assert!(solver(&args(&["--incremental-loop", "fixture-loop"]), None).is_err());
     assert!(solver(&args(&["--unrecognized", "one.out"]), None).is_err());
+    let distinct = args(&[
+        "--external-sat-solver",
+        "/other/tool.out",
+        "/project/model.out",
+        "--json-ui",
+    ]);
+    assert_eq!(
+        argument_goto(&distinct)?,
+        Some(Path::new("/project/model.out"))
+    );
     assert!(solver(&args(&["--unwind", "--sat-solver", "cadical"]), None).is_err());
     assert!(solver(&args(&["--object-bits", "16", "a.out", "b.out"]), None).is_err());
     assert!(

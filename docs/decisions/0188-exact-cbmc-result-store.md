@@ -45,10 +45,13 @@ run with more than 64 MiB on stderr skips publication. Blocks
 are preserved verbatim when compression does not shrink them. No solver
 input or output is normalized.
 
-A named external SAT route is eligible only with one executable candidate.
+The external SAT route is eligible only when the driver's search selects
+one executable candidate and that candidate is the authenticated bundle
+Kissat.
 Ambiguous searches and options outside the pinned Kani driver's generated
 SAT argument forms run live. This also excludes CBMC modes that select a
-backend indirectly. External SAT
+backend indirectly. The argument parser distinguishes the positional GOTO
+model from option operands before reading the model bytes. External SAT
 keys use a distinct identity label so older entries admitted with a weaker
 search rule cannot replay. Built-in SAT keys preserve their existing framing.
 

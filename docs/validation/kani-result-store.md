@@ -4,6 +4,23 @@ Status: Firecracker and s2n-quic-core passed all 60 measured commits.
 The combined store and receipt candidate passed the
 [fast conformance and fault controls](kani-receipts.md#combined-receipt-and-cbmc-store-candidate).
 
+## Product solver and model binding
+
+The later receipt integration authenticates the pinned SAT argument forms
+and takes the GOTO hash from the positional model. An external SAT replay
+requires the authenticated bundle Kissat and uses a new external identity.
+The reviewed change preserves the built-in SAT key framing and runs the
+original invocation when reuse is ineligible. The latest native gate for
+these routes is recorded with the [local receipt checks](kani-receipts.md#supervised-solver-route-admission).
+
+Independent review rejected `a703ede5` after a benign observer control found
+that an earlier `.out` option operand could be recorded in place of the
+changed model. Report SHA-256
+`4ac97c3ce7a32f9845485b83dcedb782d572d1ca11b5243b3054b15a84f104e0`.
+The review of `8e26e0eb` reproduced distinct model digests and exact forwarded
+streams in the corrected control. The earlier full 60-commit measurements
+below remain tied to `5b75b6a9`.
+
 ## S4 product replay (2026-11-29)
 
 The Sail release build at `5b75b6a9` implements

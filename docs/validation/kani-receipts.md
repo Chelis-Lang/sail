@@ -5,6 +5,32 @@ gates on arrayvec and the native fast conformance and fault suites.
 s2n-quic-core executes live at the receipt layer because it builds proc
 macros whose input reads the pinned Kani runtime cannot authenticate.
 
+## Supervised solver-route admission
+
+The final receipt admission candidate checked the effective solver and the
+positional GOTO model before committing evidence. Native Linux source
+`6833a68f69a6151865153a9cb2afe4b2ad229681` ran on a `c7i.4xlarge` in
+`us-east-2a` with the pinned Kani fork and stock Kani 0.68.0.
+
+- Both reuse-enabled and reuse-disabled runs returned 234 strict Same
+  comparisons in three rounds with two stock references per harness.
+- All seven fault controls passed in each arm. Original supervision,
+  independent opt-outs, redirected target refusal and the restored-mtime
+  edit and revert controls passed.
+- Five unchanged arrayvec runs took 0.06–0.07 s. With CBMC-store reuse off in
+  both arms, the median miss was 5.75 s with receipts and 5.71 s without,
+  an overhead of 0.70% against the 5% limit.
+- Fresh independent review approved the final positional-input and solver
+  changes at `8e26e0eb`. Its report SHA-256 is
+  `280113b68b779d6e878e97b4106f210b0e1f71cacbda447f61b7931bf643e25e`.
+
+The same Linux source passed the workspace gate (1,640 tests), pinned
+solver tests, every end-to-end phase and Verus fast PR conformance (33
+Same in each arm). The native archive is
+`2026-11-29-kani-w7-6833a68f-native.tar.gz`, SHA-256
+`4d7fdbb5bae9632b9703b48860c00f301d6e09ada20cc2b94664134c66ebbf17`.
+The revised admission code requires a fresh macOS host gate before push.
+
 ## Scope and results
 
 The native lane `kani-receipts` uses Ubuntu 24.04 on an EC2

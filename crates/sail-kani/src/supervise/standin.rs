@@ -37,18 +37,17 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
         return ExitCode::from(127);
     };
     let real = Path::new(&bin).join(tool);
-    let goto = args
-        .iter()
-        .filter_map(|arg| arg.to_str())
-        .find(|arg| {
-            #[allow(
-                clippy::case_sensitive_file_extension_comparisons,
-                reason = "Kani names every GOTO file with exactly `.out`"
-            )]
-            let goto = arg.ends_with(".out");
-            goto && std::fs::symlink_metadata(arg).is_ok_and(|metadata| metadata.is_file())
-        })
-        .map(PathBuf::from);
+    let regular =
+        |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file());
+    let goto = match (tool, store::argument_goto(args)) {
+        ("cbmc", Ok(goto)) => goto.filter(|path| regular(path)).map(Path::to_path_buf),
+        _ => args
+            .iter()
+            .filter_map(|arg| arg.to_str())
+            .map(Path::new)
+            .find(|path| path.extension() == Some(std::ffi::OsStr::new("out")) && regular(path))
+            .map(Path::to_path_buf),
+    };
     let (Some(goto), Some(directory)) = (goto, std::env::var_os(ENV_DIRECTORY)) else {
         return exec(&real, tool, args);
     };
@@ -174,10 +173,23 @@ fn plan(
     if one_stream() {
         return Plan::Off("standard output and standard error are one stream".into());
     }
-    let solver = match store::solver(args, std::env::var_os("PATH").as_deref()) {
+    let path = std::env::var_os("PATH");
+    let solver = match store::solver(args, path.as_deref()) {
         Ok(solver) => solver,
         Err(reason) => return Plan::Off(reason),
     };
+    if solver.starts_with("external-unique:") {
+        let Some(bin) = std::env::var_os(ENV_REAL_BIN) else {
+            return Plan::Off("the staged tool directory could not be established".into());
+        };
+        if !store::bundle_kissat(Path::new(&bin), path.as_deref())
+            .is_ok_and(|identity| identity == solver)
+        {
+            return Plan::Off(
+                "CBMC used an external solver outside the authenticated bundle".into(),
+            );
+        }
+    }
     let key = store::key(settings, args, goto, &solver);
     let store = match Store::open(settings) {
         Ok(store) => store,
