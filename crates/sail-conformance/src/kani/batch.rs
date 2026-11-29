@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::compare::{STAGE_TOKEN, check_key, relative_path};
+use super::compare::{STAGE_TOKEN, VTABLE_CHECK, relative_path};
 use super::strict_json;
 
 const SUCCESS: &str = "bounded_success";
@@ -328,11 +328,17 @@ impl<'a> CheckLocation<'a> {
                 {
                     *file = mapped;
                 }
-                if self.fork {
-                    check_key(&check)
-                } else {
-                    check.to_string()
+                if self.fork
+                    && let Some(fields) = check.as_object_mut()
+                {
+                    fields.remove("id");
+                    if let Some(Value::String(description)) = fields.get_mut("description")
+                        && let Some(marker) = description.find(VTABLE_CHECK)
+                    {
+                        description.truncate(marker + VTABLE_CHECK.len());
+                    }
                 }
+                check.to_string()
             })
             .collect();
         if self.fork {

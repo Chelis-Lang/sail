@@ -107,6 +107,9 @@ fn check_order_position_ids_stage_paths_and_vtable_text_can_vary() -> Result<(),
     let (stock, claim) = fixture(&[stock, ordinary], 0, false);
     let (mut fork, _) = fixture(&[moved, fork], 0, false);
     assert_eq!(audit(&stock, &fork, &claim, 0)?.checks, 2);
+    let mut without_marker = fork.clone();
+    without_marker["verification_results"]["results"][0]["checks"][1]["description"] = json!("");
+    assert!(audit(&stock, &without_marker, &claim, 0).is_err());
     fork["verification_results"]["results"][0]["checks"][1]["location"]["line"] = json!("8");
     assert!(audit(&stock, &fork, &claim, 0).is_err());
     Ok(())

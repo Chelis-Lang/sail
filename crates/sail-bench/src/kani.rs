@@ -2,26 +2,21 @@
 //! rerun, on the Kani corpus (`corpus/kani-corpus.toml`).
 //!
 //! The baseline is always one original Kani driver over every harness with
-//! `-j N` (ADR 0180), started from Sail's staged pinned tools with the
-//! executor's environment, on a target kept between samples where the arm
-//! says so. The Sail side is measured where a Sail layer for that arm exists.
-//! Today only the per-harness CLI exists, so `cold` measures it and the other
-//! arms record a `not-built` Sail row naming the layer that will fill it:
-//! warm unchanged runs need closure receipts (ADR 0189), edits and history
-//! replay need the CBMC-boundary store (ADR 0188), and a CI rerun needs the
-//! signed tier (ADR 0190). Every measured Sail row must agree with the direct
-//! row on per-harness outcomes; a speedup with any disagreement is a bug.
+//! `-j N` (ADR 0180), using the pinned original Kani tools. Cold, warm,
+//! edit and history measure the public Sail batch CLI in a private cache.
+//! Each pair retains raw outputs and an independently checked native export.
+//! The CI rerun's Sail row reserves the signed-tier measurement (ADR 0190).
 use std::collections::BTreeMap;
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sail_conformance::kani::corpus::{Corpus, Project, workspace_root};
-use sail_conformance::kani::record::Claim;
-use sail_conformance::kani::runner::{
-    Cli, Direct, SailSide, Slot, copy_tree, discover, prepare_cargo_home, spawn,
-};
+use sail_conformance::kani::runner::{Cli, Direct, Slot, copy_tree};
 use serde::Serialize;
+
+mod batch;
 
 /// The arms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -68,14 +63,15 @@ pub struct Row {
     /// Samples whose driver printed no `Complete -` summary, or whose
     /// commit's dependencies could not be fetched.
     pub failed_samples: usize,
+    /// Whether the unmeasured seed completed and agreed in both arms.
+    pub seed_passed: Option<bool>,
     /// Wall seconds of every sample, in order.
     pub samples_s: Vec<f64>,
     /// Median of `samples_s`.
     pub median_s: Option<f64>,
     /// Per-sample label (commit for history replay).
     pub labels: Vec<String>,
-    /// Harness outcomes of the last sample, by harness (Sail rows), or the
-    /// driver's summary line (direct rows).
+    /// Verdict summary or refusal for each sample.
     pub outcomes: BTreeMap<String, String>,
     /// Why a row is not measured, or what it measures.
     pub note: String,
@@ -88,6 +84,8 @@ pub struct Report {
     pub kind: &'static str,
     /// Host description supplied by the caller.
     pub host: String,
+    /// Private directory holding the native input and result captures.
+    pub evidence_directory: PathBuf,
     /// Rows.
     pub rows: Vec<Row>,
 }
@@ -125,62 +123,11 @@ fn median(samples: &[f64]) -> Option<f64> {
     }
 }
 
-/// One whole-project direct run; returns wall seconds, the summary line and
-/// whether the driver completed (printed its `Complete -` summary).
-///
-/// # Errors
-/// When the driver cannot be started.
-pub fn direct_once(
-    direct: &Direct,
-    package: &Path,
-    slot: &Slot,
-    capture: &Path,
-    jobs: usize,
-) -> Result<(f64, String, bool), String> {
-    for dir in ["home", "tmp", "target"] {
-        std::fs::create_dir_all(capture.join(dir)).map_err(|e| e.to_string())?;
-    }
-    let text = |p: &Path| p.to_string_lossy().into_owned();
-    let started = Instant::now();
-    let (exit, signal, stdout, _) = spawn(
-        Command::new(direct.stage.join("bin/kani-driver"))
-            .args(["kani", "-Z", "unstable-options", "-j", &jobs.to_string()])
-            .args(["--output-format", "terse", "--manifest-path"])
-            .arg(text(&package.join("Cargo.toml")))
-            .arg("--target-dir")
-            .arg(text(&capture.join("target")))
-            .current_dir(package)
-            .env_clear()
-            .envs(direct.environment(capture, &slot.cargo_home)),
-        Duration::from_hours(4),
-    )
-    .map_err(|e| e.to_string())?;
-    let wall = started.elapsed().as_secs_f64();
-    let summary = stdout.lines().rev().find(|l| l.starts_with("Complete - "));
-    Ok((
-        wall,
-        format!(
-            "exit {exit:?} signal {signal:?}: {}",
-            summary.unwrap_or("no summary")
-        ),
-        summary.is_some(),
-    ))
-}
-
-fn sample(d: &mut Row, (wall, summary, completed): (f64, String, bool), label: Option<&str>) {
-    d.samples_s.push(wall);
-    if !completed {
-        d.failed_samples += 1;
-    }
-    match label {
-        Some(l) => {
-            d.labels.push(l.to_owned());
-            d.outcomes.insert(l.to_owned(), summary);
-        }
-        None => {
-            d.outcomes.insert("summary".into(), summary);
-        }
-    }
+fn sample(row: &mut Row, label: &str, wall: f64, outcome: String, complete: bool) {
+    row.samples_s.push(wall);
+    row.labels.push(label.to_owned());
+    row.outcomes.insert(label.to_owned(), outcome);
+    row.failed_samples += usize::from(!complete);
 }
 
 fn row(arm: Arm, project: &str, side: String, status: &'static str, note: &str) -> Row {
@@ -191,6 +138,7 @@ fn row(arm: Arm, project: &str, side: String, status: &'static str, note: &str) 
         status,
         samples_s: Vec::new(),
         failed_samples: 0,
+        seed_passed: None,
         median_s: None,
         labels: Vec::new(),
         outcomes: BTreeMap::new(),
@@ -198,141 +146,39 @@ fn row(arm: Arm, project: &str, side: String, status: &'static str, note: &str) 
     }
 }
 
-fn not_built(arm: Arm, project: &str, layer: &str) -> Row {
-    row(
-        arm,
-        project,
-        "sail".into(),
-        "not-built",
-        &format!("no Sail layer for this arm yet ({layer}); the direct row is the baseline only"),
-    )
-}
-
-/// Runs `arm` and returns its rows.
+/// Runs `arm` and returns its rows. All measurements use a private suite
+/// directory with no compiled targets or replay state from earlier runs.
 ///
 /// # Errors
-/// When a run cannot be started or a checkout cannot be made.
+/// On a setup failure or when raw evidence could not be written.
 pub fn run(arm: Arm, s: &Setup<'_>) -> Result<Vec<Row>, String> {
     let name = &s.project.name;
-    let mut d = row(
+    let mut direct = row(
         arm,
         name,
         format!("direct-kani-j{}", s.jobs),
         "measured",
         "",
     );
-    let target = s.scratch.join(format!("{name}-kept"));
-    match arm {
-        Arm::Cold | Arm::Warm => {
-            if arm == Arm::Warm {
-                let _ = direct_once(s.direct, s.package, s.slot, &target, s.jobs)?;
-                d.note = "after one unmeasured warming run".into();
-            }
-            for round in 0..s.rounds {
-                let capture = if arm == Arm::Cold {
-                    let fresh = s.scratch.join(format!("{name}-cold-{round}"));
-                    let _ = std::fs::remove_dir_all(&fresh);
-                    fresh
-                } else {
-                    target.clone()
-                };
-                sample(
-                    &mut d,
-                    direct_once(s.direct, s.package, s.slot, &capture, s.jobs)?,
-                    None,
-                );
-                if arm == Arm::Cold {
-                    let _ = std::fs::remove_dir_all(&capture);
-                }
-            }
-        }
-        Arm::Edit => {
-            let _ = direct_once(s.direct, s.package, s.slot, &target, s.jobs)?;
-            let file = s.package.join("src/lib.rs");
-            let original = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-            for round in 0..s.rounds {
-                let mut edited = original.clone();
-                edited.extend_from_slice(format!("\n// sail-bench kani edit {round}\n").as_bytes());
-                std::fs::write(&file, &edited).map_err(|e| e.to_string())?;
-                let result = direct_once(s.direct, s.package, s.slot, &target, s.jobs);
-                std::fs::write(&file, &original).map_err(|e| e.to_string())?;
-                sample(&mut d, result?, None);
-            }
-            d.note =
-                "a comment appended to src/lib.rs (no line shift above it), target kept".into();
-        }
-        Arm::HistoryReplay => replay(s, &mut d)?,
-        Arm::CiRerun => {
-            for round in 0..s.rounds {
-                let checkout = s.scratch.join(format!("{name}-ci-{round}"));
-                let _ = std::fs::remove_dir_all(&checkout);
-                let root = workspace_root(s.package);
-                copy_tree(&root, &checkout).map_err(|e| e.to_string())?;
-                let package = checkout.join(s.package.strip_prefix(&root).unwrap_or(Path::new("")));
-                sample(
-                    &mut d,
-                    direct_once(s.direct, &package, s.slot, &checkout.join(".ci"), s.jobs)?,
-                    None,
-                );
-                let _ = std::fs::remove_dir_all(&checkout);
-            }
-            d.note = "a fresh copy of the checkout and a new target; registry prepared".into();
-        }
-    }
-    d.median_s = median(&d.samples_s);
-    if d.failed_samples > 0 {
-        d.status = "failed";
-    }
-    let sail = match arm {
-        Arm::Cold => sail_cold(s)?,
-        Arm::Warm => not_built(arm, name, "closure receipts, ADR 0189"),
-        Arm::Edit | Arm::HistoryReplay => not_built(arm, name, "CBMC-boundary store, ADR 0188"),
-        Arm::CiRerun => not_built(arm, name, "signed CI tier, ADR 0190"),
+    let mut sail = if arm == Arm::CiRerun {
+        row(
+            arm,
+            name,
+            "sail".into(),
+            "not-built",
+            "the signed CI tier (ADR 0190) supplies this arm",
+        )
+    } else {
+        row(arm, name, format!("sail-kani-j{}", s.jobs), "measured", "")
     };
-    Ok(vec![d, sail])
-}
-
-fn sail_cold(s: &Setup<'_>) -> Result<Row, String> {
-    let harnesses = discover(
-        s.direct,
-        s.project,
-        s.package,
-        s.slot,
-        &s.scratch.join(format!("{}-discover", s.project.name)),
-    )
-    .map_err(|e| e.to_string())?;
-    let mut r = row(
-        Arm::Cold,
-        &s.project.name,
-        s.sail.name().into(),
-        "measured",
-        "one fresh `sail verify --backend kani` per harness, in sequence (the current CLI)",
-    );
-    for _ in 0..s.rounds {
-        let started = Instant::now();
-        let mut complete = true;
-        for h in &harnesses {
-            let record = s.sail.run(h, s.slot).map_err(|e| e.to_string())?;
-            let _ = std::fs::remove_dir_all(record.capture.join("target"));
-            let claim = match record.claim {
-                Claim::NoClaim(reason) => {
-                    complete = false;
-                    format!("no-claim {reason:?}")
-                }
-                other => format!("{other:?}"),
-            };
-            r.outcomes.insert(h.name.clone(), claim);
-        }
-        r.samples_s.push(started.elapsed().as_secs_f64());
-        if !complete {
-            r.failed_samples += 1;
+    batch::run(arm, s, &mut direct, &mut sail)?;
+    for row in [&mut direct, &mut sail] {
+        row.median_s = median(&row.samples_s);
+        if row.failed_samples > 0 || row.seed_passed == Some(false) {
+            row.status = "failed";
         }
     }
-    r.median_s = median(&r.samples_s);
-    if r.failed_samples > 0 {
-        r.status = "failed";
-    }
-    Ok(r)
+    Ok(vec![direct, sail])
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -353,76 +199,31 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
-fn replay(s: &Setup<'_>, d: &mut Row) -> Result<(), String> {
-    let root = workspace_root(s.package);
-    let checkout = s.scratch.join(format!("{}-history", s.project.name));
-    if !checkout.exists() {
-        copy_tree(&root, &checkout).map_err(|e| e.to_string())?;
-    }
-    let depth = (s.commits + 1).to_string();
-    git(
-        &checkout,
-        &[
-            "fetch",
-            "-q",
-            "--depth",
-            &depth,
-            "origin",
-            &s.project.commit,
-        ],
-    )?;
-    let list = git(
-        &checkout,
-        &[
-            "rev-list",
-            "--first-parent",
-            "-n",
-            &s.commits.to_string(),
-            &s.project.commit,
-        ],
-    )?;
-    let commits: Vec<&str> = list.lines().rev().collect();
-    let package = checkout.join(s.package.strip_prefix(&root).unwrap_or(Path::new("")));
-    let target = s.scratch.join(format!("{}-history-target", s.project.name));
-    for commit in commits {
-        git(
-            &checkout,
-            &["checkout", "-q", "--force", "--detach", commit],
-        )?;
-        // Each commit has its own lock file: fetch its dependencies first.
-        if let Err(e) = prepare_cargo_home(s.direct, &package, &s.slot.cargo_home) {
-            sample(
-                d,
-                (0.0, format!("dependencies not fetched: {e}"), false),
-                Some(commit),
-            );
-            continue;
-        }
-        sample(
-            d,
-            direct_once(s.direct, &package, s.slot, &target, s.jobs)?,
-            Some(commit),
-        );
-    }
-    d.note = format!(
-        "{} first-parent commits ending at the pin, oldest first, one kept target",
-        d.labels.len()
-    );
-    Ok(())
-}
-
-/// The staged direct driver and the Sail CLI from Sail's cache.
-fn tools(sail: Option<PathBuf>) -> Result<(Direct, Cli, PathBuf), String> {
-    let sail_cache = sail_verus::cache_dir().map_err(|e| e.to_string())?;
-    let kani_root = sail_cache
-        .join("kani")
+fn tools(
+    sail: Option<PathBuf>,
+    sail_cache: &Path,
+    repo_root: &Path,
+    cache: &Path,
+    stock_runtime: Option<PathBuf>,
+) -> Result<(Direct, Cli), String> {
+    let kani_root = sail_cache.join("kani");
+    let runtime_name = sail_conformance::kani::runtime_name();
+    let rust = kani_root
+        .join(runtime_name)
+        .join("rust")
         .canonicalize()
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| format!("install Sail's Kani runtime before benchmarking: {error}"))?;
+    let stock_runtime =
+        stock_runtime.unwrap_or_else(|| sail_cache.join("kani-stock-0.68.0-linux-x86_64"));
+    let stage = sail_conformance::kani::stock::stage(
+        &repo_root.join("engine/kani/bundle-linux.json"),
+        &stock_runtime,
+        &rust,
+        &cache.join("stock-stage-0.68.0-linux-x86_64"),
+    )
+    .map_err(|error| error.to_string())?;
     let direct = Direct {
-        stage: kani_root
-            .join(sail_conformance::kani::stage_name())
-            .canonicalize()
-            .map_err(|e| e.to_string())?,
+        stage,
         deadline: Duration::from_hours(4),
     };
     let mut environment = BTreeMap::new();
@@ -448,10 +249,31 @@ fn tools(sail: Option<PathBuf>) -> Result<(Direct, Cli, PathBuf), String> {
         },
         kani_root,
         environment,
-        timeout_ms: 600_000,
+        timeout_ms: 14_400_000,
         extra: Vec::new(),
     };
-    Ok((direct, cli, sail_cache))
+    Ok((direct, cli))
+}
+
+fn scratch(cache: &Path, name: &str) -> Result<(PathBuf, Slot), String> {
+    let seed = cache.join("cargo-home");
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let scratch = cache.join(format!("bench-{name}-{}-{stamp}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&scratch)
+        .map_err(|error| error.to_string())?;
+    let scratch = scratch.canonicalize().map_err(|error| error.to_string())?;
+    let cargo_home = scratch.join("cargo-home");
+    if seed.exists() {
+        copy_tree(&seed, &cargo_home).map_err(|error| error.to_string())?;
+    } else {
+        std::fs::create_dir(&cargo_home).map_err(|error| error.to_string())?;
+    }
+    Ok((scratch, Slot { cargo_home }))
 }
 
 /// `sail-bench kani ARM ...`.
@@ -461,13 +283,14 @@ fn tools(sail: Option<PathBuf>) -> Result<(Direct, Cli, PathBuf), String> {
 pub fn main(args: &[String]) -> Result<(), String> {
     let usage = "usage: sail-bench kani cold|warm|edit|history-replay|ci-rerun --project NAME
        [--rounds N] [--jobs N] [--commits N] [--out FILE] [--corpus PATH] [--cache DIR]
-       [--sail PATH] [--host TEXT]";
+       [--sail PATH] [--stock-runtime PATH] [--host TEXT]";
     let mut it = args.iter();
     let arm: Arm = it.next().ok_or(usage)?.parse()?;
     let (mut project, mut rounds, mut jobs, mut commits) = (None, 3, 8, 10);
     let mut out = PathBuf::from("kani-bench.json");
     let mut corpus = PathBuf::from("corpus/kani-corpus.toml");
-    let (mut cache, mut sail, mut host) = (None, None, String::from("unspecified"));
+    let (mut cache, mut sail, mut stock_runtime) = (None, None, None);
+    let mut host = String::from("unspecified");
     while let Some(flag) = it.next() {
         let mut value = || {
             it.next()
@@ -484,6 +307,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
             "--corpus" => corpus = value()?.into(),
             "--cache" => cache = Some(PathBuf::from(value()?)),
             "--sail" => sail = Some(PathBuf::from(value()?)),
+            "--stock-runtime" => stock_runtime = Some(PathBuf::from(value()?)),
             "--host" => host = value()?,
             _ => return Err(format!("unknown option {flag}\n{usage}")),
         }
@@ -495,7 +319,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
         .iter()
         .find(|p| p.name == name)
         .ok_or(format!("unknown Kani project {name}"))?;
-    let (direct, cli, sail_cache) = tools(sail)?;
+    let sail_cache = sail_verus::cache_dir().map_err(|error| error.to_string())?;
     let cache = cache.unwrap_or_else(|| sail_cache.join("kani-corpus"));
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     let repo_root = corpus
@@ -503,18 +327,13 @@ pub fn main(args: &[String]) -> Result<(), String> {
         .ok()
         .and_then(|p| p.parent().and_then(Path::parent).map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."));
+    let (direct, cli) = tools(sail, &sail_cache, &repo_root, &cache, stock_runtime)?;
     let package = project
         .fetch(&cache, &repo_root)
         .map_err(|e| e.to_string())?
         .canonicalize()
         .map_err(|e| e.to_string())?;
-    let seed = cache.join("cargo-home");
-    prepare_cargo_home(&direct, &package, &seed).map_err(|e| e.to_string())?;
-    let scratch = cache.join(format!("bench-{name}"));
-    std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
-    let slot = Slot {
-        cargo_home: seed.canonicalize().map_err(|e| e.to_string())?,
-    };
+    let (scratch, slot) = scratch(&cache, &name)?;
     let rows = run(
         arm,
         &Setup {
@@ -545,6 +364,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
     let report = Report {
         kind: "sail-kani-bench",
         host,
+        evidence_directory: scratch,
         rows,
     };
     std::fs::write(

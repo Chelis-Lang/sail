@@ -211,7 +211,7 @@ fn build_hashes(record: &KaniRunRecord) -> BTreeSet<String> {
 /// The comparison key of a check across stages: every field but the
 /// position-assigned `id`, with the vtable-size description cut at its
 /// admitted difference.
-pub(super) fn check_key(check: &Value) -> String {
+fn check_key(check: &Value) -> String {
     let mut check = check.clone();
     if let Some(map) = check.as_object_mut() {
         map.remove("id");
@@ -343,7 +343,7 @@ fn align(a: &KaniRunRecord, b: &mut KaniRunRecord) -> bool {
     moved
 }
 
-const VTABLE_CHECK: &str = "Correct CBMC vtable size";
+pub(super) const VTABLE_CHECK: &str = "Correct CBMC vtable size";
 
 /// A line of one CBMC solver round in its regular output.
 fn solver_round(line: &str) -> bool {

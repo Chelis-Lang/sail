@@ -92,3 +92,18 @@ arm infrastructure. None of them is a conformance result.
 - Not yet covered: harness kinds the decoder refuses (should-panic, stubbing,
   contracts, pinned solvers) run as `no-claim`, with their raw driver output
   still compared, until ADR 0184 admits them.
+
+
+## Batch benchmark amendment
+
+Cold, warm, edit and history benchmarks use one public Sail batch
+invocation per sample. The direct arm uses the stock Kani stage from the
+conformance pin, with the same corpus options and worker count. The CI
+rerun's Sail arm is reserved for ADR 0190. Warm, edit and history mark a
+failing seed separately and retain every measured refusal or difference.
+
+The benchmark compares the native exit and complete per-harness check
+inventory, then checks Sail's reported outcomes against the stock export.
+Check order, position-assigned IDs, stage paths and the named vtable
+description differences follow ADR 0187. The full per-harness conformance
+suite continues to compare its wider diagnostic and environment contract.

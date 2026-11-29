@@ -366,7 +366,32 @@ waits for the others within its `--timeout-ms`; for the standard tier pass
 [supervision record](validation/kani-supervision.md#integrated-main-2026-11-28)
 did. A run that waits longer is no claim (`SAIL6312`) and counts against the
 harness.
-`sail-bench kani ARM --project NAME` runs the Kani benchmark arms.
+Run the batch benchmarks on a native Linux validation host after
+installing both the Sail Kani runtime and the pinned stock runtime
+described above.
+
+```sh
+sail-bench kani cold --project arrayvec-pilot --jobs 8 --rounds 3 --out cold.json
+sail-bench kani warm --project arrayvec-pilot --jobs 8 --rounds 3 --out warm.json
+sail-bench kani history-replay --project s2n-quic-core --jobs 8 --commits 60 --out history.json
+```
+
+`cold` clears both target and replay state before every measured pair.
+`warm` seeds both arms once and repeats the same request. `edit` appends a
+different comment to `src/lib.rs` in a private checkout before each pair.
+`history-replay` keeps each arm's target across an unmeasured seed and the
+requested first-parent commits. It prepares each commit's dependencies
+before timing and retains the actual lockfile with the sample. Use
+`--stock-runtime PATH` to select an existing copy of the pinned stock runtime.
+The `ci-rerun` stock arm measures a fresh checkout and target. Its Sail
+row awaits the signed CI tier.
+
+Run order alternates after the seed. Each pair compares the batch exit,
+per-harness outcomes and the complete native check inventory under the
+named [stock/fork allowances](decisions/0187-kani-deterministic-output-fork.md).
+The report keeps refused and different samples, and marks a row failed if
+a sample or its seed fails. The private `evidence_directory` in the JSON
+report contains timings, unedited outputs and the parity verdicts.
 
 ## Mutation suite
 
