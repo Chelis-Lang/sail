@@ -38,6 +38,7 @@ fn inspect() -> Result<(), Box<dyn std::error::Error>> {
         unwind: Some(unwind.parse()?),
         jobs: None,
         arguments: &[],
+        solver_policy: sail_kani::SolverPolicy::Original,
         process_limit: Duration::from_secs(seconds.parse()?),
         supervisor: sail_kani::execution::Supervisor {
             binary: Path::new(supervisor),

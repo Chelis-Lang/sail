@@ -28,6 +28,7 @@ fn clean(tool: &str, pid: u32) -> Record {
         cprover_status: Some("failure".into()),
         results: Some(10),
         statuses: BTreeMap::from([("SUCCESS".into(), 9), ("FAILURE".into(), 1)]),
+        checks_sha256: None,
         shown: Some(7),
         errors: Vec::new(),
         problems: Vec::new(),
@@ -83,6 +84,7 @@ fn clean_evidence_for_every_process_is_required() -> Result<(), Box<dyn std::err
             cbmc_ms: Some(4_000),
             memory: Memory::Cgroup,
             replayed: false,
+            solver_choice: None,
         }
     );
     assert!(verdict.message().is_none());
@@ -289,6 +291,7 @@ fn a_replayed_run_is_judged_by_the_same_rule_and_marked() -> Result<(), Box<dyn 
             cbmc_ms: Some(90_000),
             memory: Memory::Cgroup,
             replayed: true,
+            solver_choice: None,
         }
     );
     assert!(verdict.replayed());
@@ -345,6 +348,7 @@ fn a_replayed_result_carries_store_provenance() -> Result<(), Box<dyn std::error
         cbmc_ms: Some(1),
         memory: Memory::Cgroup,
         replayed,
+        solver_choice: None,
     };
     assert_eq!(
         supervised(evidence.clone(), &clean(true))?.provenance,

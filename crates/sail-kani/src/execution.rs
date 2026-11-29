@@ -38,8 +38,9 @@ pub use crate::arguments::{Argument, SOLVERS, UNSTABLE_FEATURES};
 use crate::discovery::{Attributes, Discovered};
 use crate::receipts::{LookupError, Prepared, RunObservations, Status};
 
+use crate::SolverPolicy;
 use crate::supervise::verdict::{Supervision, Verdict};
-use crate::supervise::{Cgroup, Prior};
+use crate::supervise::{Cgroup, Prior, SolverPolicy as PolicyAction};
 use crate::{MAX_CAPTURE_BYTES, Observation, tools::Stage};
 use sail_api::bounded::Provenance;
 
@@ -160,6 +161,8 @@ pub struct Request<'a> {
     /// Kani and Cargo options passed through, in order, after the harness
     /// selection and unwind bound.
     pub arguments: &'a [Argument],
+    /// Whether prior matched measurements may influence solver selection.
+    pub solver_policy: SolverPolicy,
     /// Child-process budget; filesystem inspection is not interruptible.
     pub process_limit: Duration,
     /// The integrity supervisor and memory limits.
@@ -565,7 +568,12 @@ struct Supervised {
 
 /// The store's settings for a run, or `None` when it is off. A
 /// `--harness-timeout` Sail cannot read turns it off for the run.
-fn store_settings(request: &Request<'_>) -> Option<crate::supervise::store::Settings> {
+fn store_settings(
+    request: &Request<'_>,
+    policy: Option<(PolicyAction, &str)>,
+    budget: u64,
+    harness_memory_max: u64,
+) -> Option<crate::supervise::store::Settings> {
     let store = request.supervisor.store?;
     let mut harness_timeout_ms: Option<u64> = None;
     for argument in request.arguments {
@@ -574,13 +582,51 @@ fn store_settings(request: &Request<'_>) -> Option<crate::supervise::store::Sett
             harness_timeout_ms = Some(harness_timeout_ms.map_or(ms, |old| old.min(ms)));
         }
     }
+    let namespace = policy.map_or_else(
+        || "default".into(),
+        |(action, manifest)| {
+            let ns = format!(
+                "remembered-best-v1:{manifest}:{}:{budget}:{harness_memory_max}:{harness_timeout_ms:?}:{:?}",
+                request.process_limit.as_millis(),
+                request.jobs,
+            );
+            match action {
+                PolicyAction::Measure => crate::supervise::selection::measurement_namespace(&ns),
+                PolicyAction::Select | PolicyAction::Preserve => ns,
+            }
+        },
+    );
     Some(crate::supervise::store::Settings {
         root: store.root.to_str()?.to_owned(),
-        namespace: "default".into(),
+        namespace,
         tools: crate::tools::identity(),
         max_bytes: store.max_bytes,
         harness_timeout_ms,
     })
+}
+
+/// The pinned driver reads these tables from the explicit manifest.
+fn solver_policy_action(request: &Request<'_>) -> Option<(PolicyAction, String)> {
+    if request.solver_policy != SolverPolicy::RememberedBest || request.supervisor.store.is_none() {
+        return None;
+    }
+    let manifest = read_bounded(&request.project.join("Cargo.toml"), MAX_CAPTURE_BYTES).ok()?;
+    let text = std::str::from_utf8(&manifest).ok()?;
+    let document = text.parse::<toml::Table>().ok()?;
+    let configured = crate::receipts::kani_manifest_option(&document, "solver")
+        || crate::receipts::kani_manifest_option(&document, "cbmc-args");
+    let action = if request
+        .arguments
+        .iter()
+        .any(|arg| matches!(arg, Argument::Solver(_)))
+    {
+        PolicyAction::Measure
+    } else if configured {
+        PolicyAction::Preserve
+    } else {
+        PolicyAction::Select
+    };
+    Some((action, format!("{:x}", Sha256::digest(manifest))))
 }
 
 fn supervise(
@@ -603,6 +649,25 @@ fn supervise(
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(refuse)?
         .as_millis();
+    let policy = solver_policy_action(request);
+    let store = if request.solver_policy == SolverPolicy::Original || policy.is_some() {
+        store_settings(
+            request,
+            policy
+                .as_ref()
+                .map(|(action, manifest)| (*action, manifest.as_str())),
+            budget,
+            harness_memory_max,
+        )
+    } else {
+        None
+    };
+    // Acceptance may observe the full raw CBMC checks on a live ordinary arm.
+    // Keep the diagnostic out of normal runs and both reuse paths.
+    let capture_checks = request.solver_policy == SolverPolicy::Original
+        && request.supervisor.store.is_none()
+        && request.receipts.is_none()
+        && std::env::var("SAIL_KANI_CAPTURE_CHECKS").as_deref() == Ok("1");
     let config = crate::supervise::Config {
         kind: crate::supervise::CONFIG_KIND.into(),
         version: 1,
@@ -612,7 +677,9 @@ fn supervise(
         headroom_percent: 115,
         priors: read_priors(target),
         fault_substitute: fault_substitute(),
-        store: store_settings(request),
+        solver_policy: policy.filter(|_| store.is_some()).map(|(action, _)| action),
+        store,
+        capture_checks,
     };
     let supervision = directory.join("supervision");
     let bin =
@@ -998,6 +1065,12 @@ pub(crate) fn refresh_for_live(prepared: Option<&Prepared<'_>>) -> Result<(), Er
     Ok(())
 }
 
+fn receipt_store<'a>(request: &Request<'a>) -> Option<&'a crate::receipts::Store> {
+    request
+        .receipts
+        .filter(|_| request.solver_policy == SolverPolicy::Original)
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "one attempt's fixed inputs, passed through from run and run_batch"
@@ -1018,7 +1091,7 @@ fn attempt<'s>(
     let (project, cargo_home) = canonical_inputs(request)?;
     scratch(&directory, &["home", "tmp"])?;
     let single = bound == MAX_CAPTURE_BYTES;
-    let (prepared, receipt) = match request.receipts {
+    let (prepared, receipt) = match receipt_store(request) {
         None => (None, Status::Off),
         Some(store) => match keyed(
             store,
@@ -1279,7 +1352,7 @@ fn admit_single(
     if let Some(message) = supervision.message() {
         return Err(refuse(message));
     }
-    let observation = decoded.map_err(refuse)?;
+    let mut observation = decoded.map_err(refuse)?;
     let goto_files = BTreeMap::from([(harness.clone(), goto)]);
     let mut discovered = match &attempt.discovered {
         Some(recorded) => crate::discovery::discover_recorded(recorded, &goto_files, false),
@@ -1290,6 +1363,7 @@ fn admit_single(
         .harnesses
         .remove(harness)
         .ok_or_else(|| refuse("SAIL6313: harness discovery: no codegen metadata"))?;
+    apply_solver_choice(&mut observation, Some(&attributes), &supervision).map_err(refuse)?;
     let mut captured = Captured {
         directory: attempt.directory.clone(),
         observation,
@@ -1434,14 +1508,19 @@ fn admit_batch(
     }
     let harnesses: Vec<Checked> = decoded
         .into_iter()
-        .map(|decoded| {
+        .map(|mut decoded| {
             let supervision = attempt.supervision.judge(
                 Path::new(decoded.goto_file.as_deref().unwrap_or_default()),
                 decoded.observation.as_ref().ok().map(checks),
             );
+            let attributes = discovered.harnesses.get(&decoded.name).cloned();
+            decoded.observation = decoded.observation.and_then(|mut observation| {
+                apply_solver_choice(&mut observation, attributes.as_ref(), &supervision)?;
+                Ok(observation)
+            });
             Checked {
-                attributes: discovered.harnesses.get(&decoded.name).cloned(),
                 decoded,
+                attributes,
                 supervision,
                 replayed,
                 receipt_provenance,
@@ -1490,6 +1569,40 @@ fn admit_batch(
         store: attempt.store.clone(),
         receipt,
     })
+}
+
+fn apply_solver_choice(
+    observation: &mut Observation,
+    attributes: Option<&Attributes>,
+    supervision: &Verdict,
+) -> Result<(), crate::Error> {
+    let Some(choice) = supervision.solver_choice() else {
+        return Ok(());
+    };
+    if observation.mode.solver != "cadical"
+        || attributes.is_none_or(|attributes| attributes.solver.is_some())
+    {
+        return Err(crate::refuse(
+            "SAIL6381: selected solver contradicts the driver's original configuration",
+        ));
+    }
+    let version = match choice.name.as_str() {
+        "minisat" if choice.identity == "builtin:default" => None,
+        "kissat"
+            if crate::supervise::store::pinned_kissat_identity().as_deref()
+                == Some(&choice.identity) =>
+        {
+            Some("4.0.1".into())
+        }
+        _ => {
+            return Err(crate::refuse(
+                "SAIL6381: selected solver is not the pinned solver",
+            ));
+        }
+    };
+    observation.mode.solver.clone_from(&choice.name);
+    observation.mode.solver_version = version;
+    Ok(())
 }
 
 fn validate(request: &Request<'_>, cancel: &AtomicBool) -> Result<(), Error> {

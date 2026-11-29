@@ -52,7 +52,7 @@ Cargo selection and a few Kani options pass through to the driver in the
 order given, exactly as `cargo kani` takes them (ADR 0184): `-p`/`--package`,
 `--features`/`-F`, `--all-features`, `--no-default-features`, `--workspace`,
 `-Z unstable-options|stubbing|function-contracts|loop-contracts|restrict-vtable`,
-`--solver cadical|kissat|minisat` and `--harness-timeout`. Unstable features a
+`--solver cadical|kissat|minisat`, `--harness-timeout` and `--randomize-layout`. Unstable features a
 project enables under `[package.metadata.kani]` or `[workspace.metadata.kani]`
 need no option: the driver reads them itself. Any other Kani option, feature or
 solver refuses with `SAIL6330` before a run starts.
@@ -111,6 +111,35 @@ is left out of the store. The default budget for retained, packed entries is 4 G
 ([ADR 0188](decisions/0188-exact-cbmc-result-store.md)). Check the `result_store`
 field for the per-run totals.
 
+## Remember a SAT solver for an unpinned harness
+
+The experimental `--solver-policy remembered-best` mode uses prior completed
+measurements to choose a pinned SAT solver for an unannotated harness
+([ADR 0192](decisions/0192-kani-remembered-best.md)). A run with this flag and
+an explicit `--solver` measures the explicit solver. Train each solver you
+want to consider, including the ordinary solver, with the same selection,
+arguments and resource limits. Run on a host with delegated memory cgroups.
+
+```sh
+sail verify --backend kani --harness proof --solver-policy remembered-best --solver cadical
+sail verify --backend kani --harness proof --solver-policy remembered-best --solver kissat
+sail verify --backend kani --harness proof --solver-policy remembered-best --output json
+```
+
+With no explicit solver, the policy uses a faster prior candidate only when
+the complete CBMC checks agreed and the measurements still match the current
+instrumented program, tool identities and invocation. Measurements expire
+after 30 days and can be evicted from the local result store. With missing or
+inapplicable measurements, unavailable delegation, or `--no-store`, Kani's
+ordinary choice applies. A solver annotation or a manifest solver setting is
+respected. Each harness uses
+one solver per invocation. JSON gives an actual replacement
+`solver.source = "remembered_best"` and records its measurement keys.
+Raw Kani exports retain the driver's original solver request. The policy
+uses separate CBMC result keys and runs without closure receipts.
+
+## Result records
+
 A single-harness JSON document has kind `sail-kani-bounded-result`, the
 explicit backend, harness and unwind bound (`null` when not given), the
 pass-through `arguments`, the original decoded observation, codegen
@@ -137,7 +166,7 @@ crashes. The single-harness document carries it at the top level. Read `outcome`
 
 `solver` names the SAT solver CBMC ran, its version where Kani reports one,
 and what chose it: `argument` (`--solver`), `annotation`
-(`#[kani::solver]`) or `tool_default` (CaDiCaL). Kissat is the bundle's
+(`#[kani::solver]`), `tool_default` (CaDiCaL) or `remembered_best` (ADR 0192). Kissat is the bundle's
 external `bin/kissat`, recorded with its pinned sha256; CaDiCaL and MiniSat
 are built into CBMC.
 

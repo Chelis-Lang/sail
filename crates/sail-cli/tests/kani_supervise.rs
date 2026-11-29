@@ -70,6 +70,8 @@ fn setup_full(
         budget: 4 << 30,
         headroom_percent: 115,
         priors: std::collections::BTreeMap::new(),
+        solver_policy: None,
+        capture_checks: false,
         fault_substitute: None,
         store: store.then(|| supervise::store::Settings {
             root: root.join("store").to_string_lossy().into_owned(),
@@ -268,6 +270,7 @@ fn forwards_exact_bytes_and_status_and_records_complete_evidence()
     assert!(observed.complete, "{observed:?}");
     assert_eq!(observed.bytes, COMPLETE.len() as u64);
     assert_eq!((observed.results, observed.shown), (Some(2), Some(1)));
+    assert_eq!(observed.checks_sha256, None);
     let verdict = supervise::verdict::Supervision::load(&run.directory).judge(&run.goto, Some(1));
     assert!(verdict.clean(), "{verdict:?}");
     // The supervision verdict reconciles against the reported check count.
@@ -275,6 +278,44 @@ fn forwards_exact_bytes_and_status_and_records_complete_evidence()
         !supervise::verdict::Supervision::load(&run.directory)
             .judge(&run.goto, Some(2))
             .clean()
+    );
+    Ok(())
+}
+
+#[test]
+fn ordinary_capture_fingerprints_hidden_checks_without_changing_the_stream()
+-> Result<(), Box<dyn std::error::Error>> {
+    let capture = |name, bytes: &str| -> Result<_, Box<dyn std::error::Error>> {
+        let run = setup(name, r#"cat "$COMPLETE"; echo err >&2; exit 0"#, 60_000)?;
+        let path = run.directory.join("config.json");
+        let mut config: Config = serde_json::from_slice(&std::fs::read(&path)?)?;
+        config.capture_checks = true;
+        std::fs::write(path, serde_json::to_vec(&config)?)?;
+        std::fs::write(run.root.join("complete.json"), bytes)?;
+        let output = run.command("cbmc", true).output()?;
+        assert_eq!(output.stdout, bytes.as_bytes());
+        assert_eq!(output.stderr, b"err\n");
+        assert_eq!(output.status.code(), Some(0));
+        let observed = run.one()?.output.ok_or("no output evidence")?;
+        assert!(observed.complete);
+        assert_eq!((observed.results, observed.shown), (Some(2), Some(1)));
+        assert!(
+            supervise::verdict::Supervision::load(&run.directory)
+                .judge(&run.goto, Some(1))
+                .clean()
+        );
+        observed
+            .checks_sha256
+            .ok_or_else(|| "missing full-check fingerprint".into())
+    };
+    let ordinary = capture("capture-full", COMPLETE)?;
+    let changed_hidden = COMPLETE.replace(
+        r#""description": "r""#,
+        r#""description": "hidden check changed""#,
+    );
+    assert_ne!(
+        ordinary,
+        capture("capture-hidden-changed", &changed_hidden)?
     );
     Ok(())
 }

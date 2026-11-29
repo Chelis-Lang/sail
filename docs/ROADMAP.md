@@ -111,7 +111,9 @@ stubbing and loop-contract harnesses are run with named qualifiers; Sail
 generates no harnesses or contracts. The Kani fork for deterministic output goes
 in the public `Chelis-Lang/kani` repository; stock Kani remains the conformance oracle.
 
-After Kani, in order: SAT solver identity in the Kani key; Bitwuzla and cvc5
+SAT solver identity is bound in the exact CBMC key. The opt-in remembered-best
+policy matched the ordinary solver throughout the [native S7 gate](validation/kani-solver-selection.md).
+After Kani: Bitwuzla and cvc5
 through CBMC's SMT path, alongside cvc5 in the supported SMT runtime
 ([ADR 0108](decisions/0108-supported-smt-runtime.md), #137);
 [Loom](design/loom-after-kani.md) as a spike-gated client of the Kani executor;

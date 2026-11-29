@@ -31,6 +31,7 @@ mod cgroup;
 #[cfg(target_os = "linux")]
 pub mod launch;
 mod output;
+pub(crate) mod selection;
 mod standin;
 pub mod store;
 pub mod verdict;
@@ -75,6 +76,40 @@ pub struct Config {
     /// The exact-bytes result store, when the run uses it (ADR 0188).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<store::Settings>,
+    /// Opt-in selection or measurement, when the strategy can use the store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solver_policy: Option<SolverPolicy>,
+    /// Capture the live ordinary arm's complete checks for acceptance.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capture_checks: bool,
+}
+
+/// The stand-in's action for the named policy.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SolverPolicy {
+    /// Explicit solver run. Record results as a prior measurement.
+    Measure,
+    /// Choose from comparable prior measurements for unpinned harnesses.
+    Select,
+    /// The manifest configures raw CBMC arguments or its own solver.
+    Preserve,
+}
+
+/// Actual solver selection attested by the stand-in for a replaced solver.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SolverChoice {
+    /// Actual SAT solver name.
+    pub name: String,
+    /// The authenticated store solver identity.
+    pub identity: String,
+    /// The exact key of the chosen solver's prior measurement.
+    pub measurement_key: String,
+    /// The exact key of the ordinary solver's prior measurement.
+    pub baseline_key: String,
+    /// Their common fingerprint of all CBMC checks and completion status.
+    pub checks_sha256: String,
 }
 
 /// Config document kind.
@@ -173,6 +208,9 @@ pub struct Record {
     pub started_unix_ms: u64,
     /// End, Unix milliseconds.
     pub ended_unix_ms: Option<u64>,
+    /// Monotonic CBMC wall time measured by the opt-in policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_cbmc_ms: Option<u64>,
     /// Exit status, when the process exited.
     pub exit_code: Option<i32>,
     /// Terminating signal, when a signal ended it.
@@ -194,6 +232,9 @@ pub struct Record {
     /// What the exact-bytes result store did for this process (ADR 0188).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<StoreUse>,
+    /// Opt-in solver provenance. When present, argv is the actual CBMC argv.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solver_choice: Option<SolverChoice>,
     /// The record is final: the process ended and every field is observed.
     pub finished: bool,
 }
@@ -262,7 +303,10 @@ pub fn main() -> std::process::ExitCode {
 fn subcommand(args: &[std::ffi::OsString]) -> std::process::ExitCode {
     let first = args.first().and_then(|arg| arg.to_str());
     if first == Some("parse-cbmc-output") && args.len() == 1 {
-        return output::worker();
+        return output::worker(false);
+    }
+    if first == Some("parse-cbmc-checks") && args.len() == 1 {
+        return output::worker(true);
     }
     #[cfg(target_os = "linux")]
     {
