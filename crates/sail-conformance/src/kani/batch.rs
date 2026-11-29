@@ -315,9 +315,7 @@ impl<'a> CheckLocation<'a> {
                 );
             }
         }
-        path.strip_prefix(self.side.package)
-            .ok()
-            .map(|relative| relative.to_string_lossy().into_owned())
+        None
     }
 
     fn checks(&self, checks: &[Value]) -> Vec<String> {

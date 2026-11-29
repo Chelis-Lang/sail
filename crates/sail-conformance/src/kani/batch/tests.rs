@@ -116,6 +116,17 @@ fn check_order_position_ids_stage_paths_and_vtable_text_can_vary() -> Result<(),
 }
 
 #[test]
+fn ordinary_source_location_spelling_remains_exact() {
+    let mut stock = check(1, "assertion", "Success");
+    stock["location"]["file"] = json!("src/lib.rs");
+    let mut fork = stock.clone();
+    fork["location"]["file"] = json!("/project/src/lib.rs");
+    let (stock, claim) = fixture(&[stock], 0, false);
+    let (fork, _) = fixture(&[fork], 0, false);
+    assert!(audit(&stock, &fork, &claim, 0).is_err());
+}
+
+#[test]
 fn check_ids_must_bind_to_native_export_positions() {
     let (stock, claim) = fixture(&[check(1, "assertion", "Success")], 0, false);
     let mut fork = stock.clone();
