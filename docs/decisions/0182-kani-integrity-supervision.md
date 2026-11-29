@@ -76,7 +76,9 @@ Sail forwards CBMC output and reaps the tool and its descendants before
 analysing a private copy in a separate process. The parser has a deadline
 and, on Linux, raises its OOM score before parsing to protect the driver.
 Parser failure preserves the forwarded bytes and tool exit, and incomplete
-parser evidence prevents a claim. On Linux the observer waits on a pidfd
+parser evidence prevents a claim. The parser uses a bounded buffer for
+regular captures up to 32 MiB and streams larger inputs. It also streams
+when it cannot reserve the buffer. On Linux the observer waits on a pidfd
 when available, with wakeups
 for the deadline and memory sampling. The portable polling path covers
 other hosts and Linux systems without pidfds.
