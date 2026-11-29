@@ -122,6 +122,11 @@ const SMT: [&str; 12] = [
     "--incremental-smt2-solver",
 ];
 
+/// Whether an option spelling can select a CBMC backend.
+pub(crate) fn solver_option(option: &str) -> bool {
+    matches!(option, "--sat-solver" | "--external-sat-solver") || SMT.contains(&option)
+}
+
 /// The SAT solver a `cbmc` call uses: a built-in one by name, CBMC's default
 /// built-in solver, or an external binary by name and the SHA-256 of the file
 /// `PATH` resolves it to.
@@ -165,7 +170,7 @@ pub fn solver(args: &[OsString], path: Option<&OsStr>) -> Result<String, String>
 
 /// Find `name` as `cbmc` would: as given when it contains a `/`, otherwise
 /// the first regular file of that name on `PATH`.
-fn resolve(name: &OsStr, path: Option<&OsStr>) -> Option<PathBuf> {
+pub(crate) fn resolve(name: &OsStr, path: Option<&OsStr>) -> Option<PathBuf> {
     if name.as_encoded_bytes().contains(&b'/') {
         return Some(PathBuf::from(name));
     }

@@ -20,6 +20,7 @@
 //! a miss: the real tools run.
 
 mod closure;
+pub(crate) mod routes;
 mod store;
 
 use std::io::Read as _;
@@ -132,6 +133,8 @@ pub(crate) struct Prepared<'s> {
     target: PathBuf,
     workspace_root: PathBuf,
     manifests: Vec<PathBuf>,
+    stage: PathBuf,
+    tool_path: String,
 }
 
 /// SHA-256 of a file, streamed.
@@ -149,12 +152,13 @@ pub(crate) struct Metadata<'a> {
     pub(crate) project: &'a Path,
     pub(crate) manifest: &'a Path,
     pub(crate) environment: &'a [(String, String)],
+    pub(crate) tool_path: &'a str,
     pub(crate) directory: &'a Path,
 }
 
 const METADATA_LIMIT: Duration = Duration::from_secs(60);
 const MAX_METADATA_BYTES: u64 = 64 * 1024 * 1024;
-const ELIGIBILITY_REVISION: u32 = 7;
+const ELIGIBILITY_REVISION: u32 = 8;
 
 fn metadata(request: &Metadata<'_>) -> Result<Vec<u8>, String> {
     let output = request.directory.join("cargo-metadata.json");
@@ -244,6 +248,8 @@ pub(crate) fn prepare<'s>(
         target: PathBuf::from(identity.target),
         workspace_root,
         manifests,
+        stage: PathBuf::from(identity.stage),
+        tool_path: request.tool_path.to_owned(),
     })
 }
 
@@ -435,6 +441,8 @@ impl Prepared<'_> {
                 continue;
             }
             let blobs = Store::blobs(&directory, &receipt).map_err(LookupError::Capture)?;
+            routes::validate_bundle(&blobs, &self.stage, &self.tool_path)
+                .map_err(LookupError::Capture)?;
             self.refresh_target().map_err(LookupError::Target)?;
             let status = Status::Hit {
                 key: self.key.clone(),
@@ -472,8 +480,14 @@ impl Prepared<'_> {
                 return Status::not_stored("SAIL6363", reason);
             }
         };
+        let blobs = match captured(run.capture, run.discovered, &run.observations) {
+            Ok(blobs) => blobs,
+            Err(reason) => return Status::not_stored("SAIL6364", reason),
+        };
+        if let Err(reason) = routes::validate_bundle(&blobs, &self.stage, &self.tool_path) {
+            return Status::not_stored("SAIL6361", reason);
+        }
         let stored = (|| {
-            let blobs = captured(run.capture, run.discovered, &run.observations)?;
             let closure_sha256 = store::closure_sha256(&entries)?;
             let capture = run
                 .capture
@@ -482,7 +496,7 @@ impl Prepared<'_> {
                 .to_owned();
             let receipt = Receipt {
                 kind: store::KIND.into(),
-                version: 1,
+                version: store::VERSION,
                 namespace: NAMESPACE.into(),
                 key: self.key.clone(),
                 closure_sha256: closure_sha256.clone(),

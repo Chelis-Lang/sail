@@ -272,6 +272,18 @@ impl Supervision {
         &self.records
     }
 
+    /// The unique supervised CBMC record for the harness, when available.
+    pub(crate) fn cbmc_record(&self, goto_file: &Path) -> Option<&Record> {
+        let goto = instrumented(goto_file);
+        let goto = goto.canonicalize().unwrap_or(goto);
+        let mut matches = self
+            .records
+            .iter()
+            .filter(|record| record.tool == "cbmc" && Path::new(&record.goto_file) == goto);
+        let record = matches.next()?;
+        matches.next().is_none().then_some(record)
+    }
+
     /// The verdict for the harness whose GOTO file is `goto_file`, given the
     /// number of checks Kani reported for it.
     #[must_use]

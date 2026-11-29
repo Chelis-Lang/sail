@@ -277,18 +277,23 @@ impl Checked {
 
     /// Whether the harness's result can be stored: completed, admitted and
     /// supervised. A no-claim never is.
-    fn receiptable(&self, unwind_argument: Option<u32>) -> bool {
-        self.admitted().is_some()
-            && crate::supervise::verdict::evidence(
-                &self.decoded,
-                self.attributes.as_ref(),
-                &self.supervision,
-                unwind_argument,
+    fn receiptable(&self, unwind_argument: Option<u32>, run: &Supervision) -> bool {
+        self.admitted().is_some_and(|observation| {
+            pinned_receipt_solver(
+                run,
+                self.decoded.goto_file.as_deref(),
+                &observation.mode.solver,
             )
-            .is_ok_and(|evidence| {
-                evidence.outcome.completed()
-                    && evidence.integrity == sail_api::bounded::Integrity::Supervised
-            })
+        }) && crate::supervise::verdict::evidence(
+            &self.decoded,
+            self.attributes.as_ref(),
+            &self.supervision,
+            unwind_argument,
+        )
+        .is_ok_and(|evidence| {
+            evidence.outcome.completed()
+                && evidence.integrity == sail_api::bounded::Integrity::Supervised
+        })
     }
 }
 
@@ -830,7 +835,7 @@ fn keyed<'s>(
         ),
         ("CARGO_HOME", cargo_home_text.clone()),
         ("CARGO_NET_OFFLINE", "true".into()),
-        ("PATH", tool_path),
+        ("PATH", tool_path.clone()),
     ]
     .map(|(name, value)| (name.to_owned(), value));
     let manifest = project.join("Cargo.toml");
@@ -842,6 +847,7 @@ fn keyed<'s>(
             project,
             manifest: &manifest,
             environment: &environment,
+            tool_path: &tool_path,
             directory: &scratch,
         },
     )
@@ -1159,6 +1165,13 @@ fn export_goto(export: &[u8]) -> Option<String> {
     }
 }
 
+/// A receipt authenticates the actual supervised route behind the export's
+/// solver label. Ambiguity leaves the live result available without reuse.
+fn pinned_receipt_solver(run: &Supervision, goto: Option<&str>, solver: &str) -> bool {
+    goto.and_then(|path| run.cbmc_record(Path::new(path)))
+        .is_some_and(|record| crate::receipts::routes::route(record).as_deref() == Ok(solver))
+}
+
 /// Total checks Kani reported for an admitted observation.
 fn checks(observation: &Observation) -> usize {
     observation.check_counts.values().sum()
@@ -1206,7 +1219,16 @@ pub fn run(
     let directory = first.directory.clone();
     let reason = match admit_single(target, request, &first, cancel) {
         Ok(captured) => match captured.bounded_evidence(request.unwind) {
-            Ok(_) => return Ok(captured),
+            Ok(_)
+                if pinned_receipt_solver(
+                    &first.supervision,
+                    captured.observation.harness_metadata["goto_file"].as_str(),
+                    &captured.observation.mode.solver,
+                ) =>
+            {
+                return Ok(captured);
+            }
+            Ok(_) => "the replayed solver route disagrees with the export".to_owned(),
             Err(error) => error.to_string(),
         },
         Err(error) => error.to_string(),
@@ -1286,6 +1308,15 @@ fn admit_single(
                     && evidence.integrity == sail_api::bounded::Integrity::Supervised)
                     .then_some(())
                     .ok_or_else(|| "the result is not completed and supervised".to_owned())
+            })
+            .and_then(|()| {
+                pinned_receipt_solver(
+                    &attempt.supervision,
+                    captured.observation.harness_metadata["goto_file"].as_str(),
+                    &captured.observation.mode.solver,
+                )
+                .then_some(())
+                .ok_or_else(|| "the solver route disagrees with the export".to_owned())
             });
         captured.receipt = record(
             attempt,
@@ -1336,11 +1367,14 @@ pub fn run_batch(
             if batch
                 .harnesses
                 .iter()
-                .all(|checked| checked.receiptable(request.unwind)) =>
+                .all(|checked| checked.receiptable(request.unwind, &first.supervision)) =>
         {
             return Ok(batch);
         }
-        Ok(_) => "a replayed harness has no completed, supervised result".to_owned(),
+        Ok(_) => {
+            "a replayed harness lacks a completed result or a matching supervised solver route"
+                .to_owned()
+        }
         Err(error) => error.to_string(),
     };
     set_aside(&directory)?;
@@ -1426,10 +1460,10 @@ fn admit_batch(
     } else {
         let eligible = harnesses
             .iter()
-            .find(|checked| !checked.receiptable(request.unwind))
+            .find(|checked| !checked.receiptable(request.unwind, &attempt.supervision))
             .map_or(Ok(()), |checked| {
                 Err(format!(
-                    "{} has no completed, supervised result",
+                    "{} lacks a completed result or a matching supervised solver route",
                     checked.decoded.name
                 ))
             });

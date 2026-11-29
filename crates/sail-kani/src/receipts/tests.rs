@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use super::closure::{self, Entry, Probe, Refusal, Sources};
+use super::routes;
 use super::store::{self, Blob, Receipt, Store};
 use super::{LookupError, Prepared, Status, file_sha256};
 
@@ -431,7 +432,8 @@ fn a_receipt_hit_after_revert_leaves_cargo_dirty_for_the_next_live_run() -> Resu
     let entries = fixture
         .collect(Fixture::later())
         .map_err(|error| format!("{error:?}"))?;
-    store.publish(&receipt(&key, entries, 1, &[])?, &[])?;
+    let blobs = [solver_capture(&[])?];
+    store.publish(&receipt(&key, entries, 1, &blobs)?, &blobs)?;
     let prepared = Prepared {
         store: &store,
         key,
@@ -439,6 +441,8 @@ fn a_receipt_hit_after_revert_leaves_cargo_dirty_for_the_next_live_run() -> Resu
         target: fixture.target.clone(),
         workspace_root: fixture.project.clone(),
         manifests: fixture.manifests.clone(),
+        stage: fixture.root.clone(),
+        tool_path: String::new(),
     };
     let source = fixture.project.join("src/lib.rs");
     let original = std::fs::read_to_string(&source)?;
@@ -619,6 +623,50 @@ fn a_target_without_the_projects_dep_info_is_ineligible() -> Result {
     Ok(())
 }
 
+fn solver_capture(args: &[&str]) -> Result<(String, Vec<u8>)> {
+    let mut framed = Vec::new();
+    for arg in args {
+        framed.extend_from_slice(arg.as_bytes());
+        framed.push(0);
+    }
+    let record = crate::supervise::Record {
+        kind: crate::supervise::RECORD_KIND.into(),
+        version: 1,
+        tool: "cbmc".into(),
+        pid: 1,
+        argv: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        argv_sha256: store::sha256(&framed),
+        supervised: true,
+        finished: true,
+        ..crate::supervise::Record::default()
+    };
+    Ok((
+        "supervision/records/cbmc-1.json".into(),
+        serde_json::to_vec(&record)?,
+    ))
+}
+
+#[test]
+fn receipts_require_the_pinned_effective_cbmc_route() -> Result {
+    let default = solver_capture(&["program.out"])?;
+    let cadical = solver_capture(&["--sat-solver", "cadical", "program.out"])?;
+    assert!(!routes::validate(&[default, cadical])?);
+    let kissat = solver_capture(&["--external-sat-solver", "kissat"])?;
+    assert!(routes::validate(std::slice::from_ref(&kissat))?);
+    assert!(routes::validate_bundle(&[kissat], Path::new("/stage"), "/tool-path").is_err());
+    for args in [
+        &["--external-sat-solver", "cadical"][..],
+        &["--external-sat-solver", "/other/kissat"],
+        &["--external-sat-solver=kissat"],
+        &["--external-sat-solver", "kissat", "--sat-solver", "cadical"],
+        &["--smt2"],
+    ] {
+        assert!(routes::validate(&[solver_capture(args)?]).is_err());
+    }
+    assert!(routes::validate(&[]).is_err());
+    Ok(())
+}
+
 fn receipt(
     key: &str,
     closure: Vec<Entry>,
@@ -627,7 +675,7 @@ fn receipt(
 ) -> Result<Receipt> {
     Ok(Receipt {
         kind: store::KIND.into(),
-        version: 1,
+        version: store::VERSION,
         namespace: store::NAMESPACE.into(),
         key: key.into(),
         closure_sha256: store::closure_sha256(&closure)?,
@@ -674,6 +722,16 @@ fn store_publishes_verifies_and_keeps_the_newest_receipts() -> Result {
     assert_eq!(entries, store::KEPT);
     let (directory, newest) = &found[0];
     assert_eq!(Store::blobs(directory, newest)?, blobs);
+    // An older receipt never binds an effective solver route.
+    let mut legacy = receipt(&key, vec![entry(100)], 100, &blobs)?;
+    legacy.version = 1;
+    store.publish(&legacy, &blobs)?;
+    assert!(
+        store
+            .candidates(&key)
+            .iter()
+            .all(|(_, receipt)| receipt.version == store::VERSION)
+    );
     // A damaged capture is refused, never replayed.
     std::fs::write(directory.join("blob-0"), b"OUT")?;
     assert!(Store::blobs(directory, newest).is_err());

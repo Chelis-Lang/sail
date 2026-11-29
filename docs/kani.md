@@ -188,6 +188,8 @@ returns `SAIL6304` before replay or live verification.
 `--no-receipts` or `SAIL_KANI_RECEIPTS=off` runs the Kani driver every time.
 The CBMC result store still applies unless `--no-store` is also selected.
 Changing the CBMC store settings starts a separate receipt key.
+A local receipt also checks the effective SAT solver in the supervision records.
+An external solver is eligible only when it resolves to the bundled Kissat.
 
 These results never mean ordinary `verified`. They establish neither an
 unbounded proof nor source currentness beyond the closure above. No Verus job

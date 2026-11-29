@@ -44,7 +44,11 @@ that the original request and its entire admitted input closure are current.
 - Publish a complete receipt only when every harness has an admitted,
   integrity-clean outcome and the input observations are current. A receipt
   binds the original streams, export, supervision records, cleanup
-  observation and harness inventory. Restore them into a fresh capture and
+  observation and harness inventory. The effective CBMC arguments must name
+  a single pinned SAT route and agree with the exported harness solver. The
+  only external route resolves Kissat through the actual driver search path
+  to the authenticated bundle executable. Older, unbound receipt documents
+  cannot authorize reuse. Restore them into a fresh capture and
   pass them through the same decoder and supervision checks. A replay carries
   `receipt_local` provenance and identifies the original capture.
 - On missing or invalid evidence, run live. Keep up to eight complete

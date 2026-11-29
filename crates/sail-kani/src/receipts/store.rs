@@ -16,6 +16,8 @@ use super::closure::Entry;
 /// The store namespace and receipt document kind.
 pub(super) const NAMESPACE: &str = "kani-v1";
 pub(super) const KIND: &str = "sail-kani-receipt";
+/// The current document schema binds the supervised solver route.
+pub(super) const VERSION: u32 = 2;
 const DOCUMENT: &str = "receipt.json";
 /// Receipts kept per request key: the newest, so a revert can still hit.
 pub(super) const KEPT: usize = 8;
@@ -195,7 +197,7 @@ impl Store {
                 let receipt: Receipt = serde_json::from_slice(&bytes).ok()?;
                 let name = entry.file_name();
                 (receipt.kind == KIND
-                    && receipt.version == 1
+                    && receipt.version == VERSION
                     && receipt.namespace == NAMESPACE
                     && receipt.key == key
                     && name.to_str() == Some(receipt.closure_sha256.as_str())
