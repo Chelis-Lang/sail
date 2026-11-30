@@ -1201,6 +1201,16 @@ fn unwind_settings_follow_the_manifest_kani_flags() -> Result<(), Box<dyn std::e
         super::settled(before, &project, None),
         crate::UnwindSettings::unknown()
     );
+    // A receipt hit keeps the settings read before its lookup only while the
+    // manifest the receipt binds still has them.
+    let hit = || Box::new(replay_attempt(project.clone(), true));
+    let before = with("[kani.flags]\nunwind = \"5\"\n", None)?;
+    assert_eq!(hit().settled(before, &project, None).unwind, before);
+    std::fs::write(&manifest, "[kani.flags]\nunwind = \"6\"\n")?;
+    assert_eq!(
+        hit().settled(before, &project, None).unwind,
+        crate::UnwindSettings::unknown()
+    );
     std::fs::remove_dir_all(project)?;
     Ok(())
 }
