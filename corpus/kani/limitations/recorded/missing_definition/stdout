@@ -1,0 +1,61 @@
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+  |
+  = note: requested on the command line with `--force-warn unstable-features`
+
+Checking harness harnesses::missing_definition...
+CBMC 6.11.0 (cbmc-6.11.0)
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit x86_64 linux
+Reading GOTO program from file /fixture/target/kani/x86_64-unknown-linux-gnu/debug/build/kani-limitations/05e8a1b2df5a3c5b/out/kani_limitations-05e8a1b2df5a3c5b__RNvNtCsclowzvL37ES_16kani_limitations9harnesses18missing_definition.out
+Generating GOTO Program
+Adding CPROVER library (x86_64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Running with 16 object bits, 48 offset bits (user-specified)
+Starting Bounded Model Checking
+aborting path on assume(false) at file src/lib.rs line 17 column 5 function no_definition_anywhere thread 0
+Runtime Symex: 0.00582902s
+size of program expression: 91 steps
+slicing removed 48 assignments
+Generated 1 VCC(s), 1 remaining after simplification
+Runtime Postprocess Equation: 0.000347084s
+Passing problem to propositional reduction
+converting SSA
+Runtime Convert SSA: 0.000349729s
+Running propositional reduction
+Post-processing
+Runtime Post-process: 0.000114856s
+Solving with CaDiCaL 3.0.0
+1 variables, 0 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 0.000605661s
+Runtime decision procedure: 0.00559026s
+
+RESULTS:
+Check 1: harnesses::missing_definition.assertion.1
+	 - Status: UNDETERMINED
+	 - Description: "assertion failed: value == value"
+	 - Location: src/lib.rs:62:9 in function harnesses::missing_definition
+
+Check 2: no_definition_anywhere.assertion.1
+	 - Status: FAILURE
+	 - Description: "Function `no_definition_anywhere` with missing definition is unreachable"
+	 - Location: src/lib.rs:17:5 in function no_definition_anywhere
+
+
+SUMMARY:
+ ** 1 of 2 failed (1 undetermined)
+Failed Checks: Function `no_definition_anywhere` with missing definition is unreachable
+ File: "src/lib.rs", line 17, in no_definition_anywhere
+
+VERIFICATION:- FAILED
+Verification Time: 0.0466259s
+
+Manual Harness Summary:
+Verification failed for - harnesses::missing_definition
+Complete - 0 successfully verified harnesses, 1 failures, 1 total.

@@ -440,6 +440,9 @@ pub enum KaniOutcome {
     /// failure with no failed check. It refutes the expectation, with no
     /// execution to show.
     ExpectedPanicMissing,
+    /// Kani reached something it cannot model (an unsupported construct, a
+    /// function without a definition) and refuted nothing else. No claim.
+    Unsupported,
 }
 
 /// Maps a decoded Kani outcome. The decoder does not see whether unwinding
@@ -462,6 +465,7 @@ pub const fn kani_claim(native: KaniOutcome) -> Claim {
             strength: None,
             sufficiency: Sufficiency::Insufficient,
         },
+        KaniOutcome::Unsupported => Claim::untiered(Outcome::Unsupported),
     }
 }
 

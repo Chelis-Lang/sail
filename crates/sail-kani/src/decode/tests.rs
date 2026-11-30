@@ -709,3 +709,74 @@ fn run_mode_contradictions_refuse() -> Result<(), crate::Error> {
     }
     Ok(())
 }
+
+/// Stock Kani 0.68.0's own records for the limitations fixture
+/// (`corpus/kani/limitations`; local paths replaced by `/fixture`).
+fn limitation(harness: &str) -> Result<crate::Observation, crate::Error> {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus/kani/limitations/recorded")
+        .join(harness);
+    let read = |name: &str| {
+        std::fs::read(directory.join(name)).map_err(|error| crate::refuse(error.to_string()))
+    };
+    let exit = String::from_utf8_lossy(&read("exit")?)
+        .trim()
+        .parse()
+        .map_err(|_| crate::refuse("recorded exit"))?;
+    decode(
+        &format!("harnesses::{harness}"),
+        exit,
+        &read("stdout")?,
+        &read("export.json")?,
+    )
+}
+
+#[test]
+fn reached_kani_limitations_make_no_claim() -> Result<(), crate::Error> {
+    // Only the unsupported `clock_gettime` call fails; a `should_panic`
+    // harness whose other failure is its expected panic; a C function with no
+    // definition (`-Z c-ffi`), which Kani reports under class `assertion`.
+    for harness in [
+        "reaches_clock",
+        "expected_panic_and_clock",
+        "missing_definition",
+    ] {
+        let observation = limitation(harness)?;
+        assert_eq!(observation.outcome(), Outcome::Unsupported, "{harness}");
+        assert!(!observation.mode().native_success, "{harness}");
+        assert_eq!(observation.evidence_tier(), None, "{harness}");
+        let record = shared(&observation)?;
+        assert_eq!(record["outcome"], "unsupported", "{harness}");
+        assert_eq!(record["tier"], Value::Null, "{harness}");
+        assert_eq!(record["strength"], Value::Null, "{harness}");
+        assert_eq!(record["sufficiency"], "not_established", "{harness}");
+    }
+    // An assertion fails on a path that never reaches the clock: a genuine
+    // refutation stays a counterexample.
+    let real = limitation("clock_and_real_failure")?;
+    assert_eq!(real.outcome(), Outcome::Counterexample);
+    assert_eq!(shared(&real)?["tier"], "bounded");
+    Ok(())
+}
+
+#[test]
+fn a_failed_kani_self_check_with_unwinding_makes_no_claim() -> Result<(), crate::Error> {
+    let mut value = export();
+    value["verification_results"]["results"][0]["status"] = json!("Failure");
+    value["verification_results"]["summary"]["successful"] = json!(0);
+    value["verification_results"]["summary"]["failed"] = json!(1);
+    value["error_details"][0] = json!({"harness_id":HARNESS,"has_errors":true,"error_type":"verification_failure","failed_properties_type":"Other","exit_status":"properties_failed"});
+    value["verification_results"]["results"][0]["checks"] = json!([
+        {"id":1,"status":"Failure","category":"sanity_check","description":"Correct CBMC vtable size"},
+        {"id":2,"status":"Failure","category":"unwind","description":"unwinding assertion loop 0"}]);
+    value["property_details"][0]["property_details"]["passed"] = json!(0);
+    value["property_details"][0]["property_details"]["failed"] = json!(2);
+    value["property_details"][0]["property_details"]["unreachable"] = json!(0);
+    let result = parsed(&value, 1, b"VERIFICATION:- FAILED\n")?;
+    assert_eq!(result.outcome(), Outcome::Unsupported);
+    // With a refuted property beside it, the refutation stands.
+    value["verification_results"]["results"][0]["checks"][1]["category"] = json!("assertion");
+    let result = parsed(&value, 1, b"VERIFICATION:- FAILED\n")?;
+    assert_eq!(result.outcome(), Outcome::Counterexample);
+    Ok(())
+}

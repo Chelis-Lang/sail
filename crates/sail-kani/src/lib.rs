@@ -47,6 +47,11 @@ pub enum Outcome {
     /// A `should_panic` harness never panics within its bounds: Kani reports
     /// failure with no failed check (ADR 0184).
     ExpectedPanicMissing,
+    /// No claim: Kani reports failure only because it reached something it
+    /// cannot model (an unsupported construct, a function without a
+    /// definition, a failed self-check of its own code generation), with no
+    /// other property refuted. Kani still reports the harness failed.
+    Unsupported,
 }
 
 /// The run mode one harness was checked under, read from its own records

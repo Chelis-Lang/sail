@@ -119,9 +119,10 @@ crashes. The single-harness document carries it at the top level. Read `outcome`
 | Outcome | Meaning |
 |---|---|
 | `bounded_success` | Kani reports the harness successful within its bounds; for a `should_panic` harness, it panicked as expected |
-| `counterexample` | An original non-unwinding property fails within those bounds, alone or with other failures (an assertion and an unwinding check together is a counterexample), or a `should_panic` harness failed in a way other than a panic |
+| `counterexample` | An original non-unwinding property fails within those bounds, alone or with other failures (an assertion and an unwinding check together is a counterexample, as is an assertion beside a reached unsupported construct), or a `should_panic` harness failed in a way other than a panic or a Kani limitation |
 | `bound_insufficient` | Only unwinding checks fail; no property proof or refutation follows |
 | `expected_panic_missing` | A `should_panic` harness never panicked; Kani reports it failed |
+| `unsupported` | No claim. Kani reports the harness failed only because it reached something it cannot model: an unsupported construct (for example `Instant::now`, which calls the foreign function `clock_gettime`), a function without a definition or a failed Kani self-check, with every other failure an unwinding check or an expected panic. The exit status is 1, as with `cargo kani` |
 | `null` with a `refusal` | No admitted result: Kani reported a timeout, out of memory or tool error, or its records contradict each other. Never a success |
 
 `solver` names the SAT solver CBMC ran, its version where Kani reports one,
