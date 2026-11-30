@@ -465,6 +465,65 @@ fn the_store_applies_a_manifest_harness_timeout_or_turns_off()
     Ok(())
 }
 
+#[test]
+fn every_remembered_best_store_namespace_applies_the_manifest_harness_timeout()
+-> Result<(), Box<dyn std::error::Error>> {
+    let project = directory()?;
+    let manifest = project.join("Cargo.toml");
+    let arguments = [Argument::HarnessTimeout("40m".into())];
+    let settings = |arguments: &[Argument], action| {
+        store_settings(
+            &Request {
+                project: &project,
+                cargo_home: &project,
+                harnesses: &[],
+                unwind: None,
+                jobs: None,
+                arguments,
+                solver_policy: crate::SolverPolicy::RememberedBest,
+                process_limit: Duration::from_secs(1),
+                supervisor: Supervisor {
+                    binary: Path::new("/nonexistent/sail-kani-supervise"),
+                    budget: None,
+                    harness_memory_max: None,
+                    store: Some(super::StoreRequest {
+                        root: &project,
+                        max_bytes: 1 << 20,
+                    }),
+                },
+                receipts: None,
+            },
+            Some((action, "manifest")),
+            1 << 30,
+            1 << 30,
+        )
+        .map(|settings| (settings.harness_timeout_ms, settings.namespace))
+    };
+    for action in [
+        crate::supervise::SolverPolicy::Measure,
+        crate::supervise::SolverPolicy::Select,
+        crate::supervise::SolverPolicy::Preserve,
+    ] {
+        std::fs::write(&manifest, "[package]\nname = \"p\"\n")?;
+        let (timeout, unbounded) = settings(&[], action).ok_or("no store without a timeout")?;
+        assert_eq!(timeout, None, "{action:?}");
+        std::fs::write(&manifest, "[kani.flags]\nharness-timeout = \"10s\"\n")?;
+        let (timeout, bounded) = settings(&[], action).ok_or("no store with a timeout")?;
+        assert_eq!(timeout, Some(10_000), "{action:?}");
+        // The timeout is part of the namespace, so an entry made under one
+        // effective timeout is never found under another.
+        assert_ne!(bounded, unbounded, "{action:?}");
+        // The argument and the manifest both reach the driver: the shorter applies.
+        let (timeout, _) = settings(&arguments, action).ok_or("no store with both")?;
+        assert_eq!(timeout, Some(10_000), "{action:?}");
+        // A manifest timeout Sail cannot read turns the store off.
+        std::fs::write(&manifest, "[kani.flags]\nharness-timeout = \"ten\"\n")?;
+        assert_eq!(settings(&[], action), None, "{action:?}");
+    }
+    std::fs::remove_dir_all(project)?;
+    Ok(())
+}
+
 /// A receipt replay's attempt in `directory`, or a live one.
 fn replay_attempt(directory: PathBuf, hit: bool) -> Attempt<'static> {
     Attempt {
