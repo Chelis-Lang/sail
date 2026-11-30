@@ -14,7 +14,9 @@
 //!
 //! On Linux each CBMC process runs in its own cgroup v2 leaf (memory limit,
 //! swap off, OOM group kill) below a delegated scope from `systemd-run --user
-//! --scope -p Delegate=yes` around the driver. When delegation is unavailable
+//! --scope -p Delegate=yes` around the driver. Millisecond-scale
+//! `goto-instrument` processes stay in the driver's leaf with exit, signal,
+//! deadline and descendant supervision only ([`Memory::DriverLeaf`]). When delegation is unavailable
 //! Sail says so; process supervision (exit, signal, output, deadline,
 //! descendants) continues and memory supervision is reported unavailable.
 
@@ -168,6 +170,11 @@ pub enum Memory {
     Cgroup,
     /// No cgroup: peak sampled from the process, no limit or events.
     Unavailable,
+    /// A non-CBMC tool (`goto-instrument`) in a delegated run: it shares the
+    /// driver's leaf under the run's scope limit, with no leaf, limit or
+    /// events of its own. Exit, signal, deadline and descendants are still
+    /// supervised; a kernel kill shows as a signal. Never valid for `cbmc`.
+    DriverLeaf,
 }
 
 /// Evidence for one supervised CBMC or `goto-instrument` process.

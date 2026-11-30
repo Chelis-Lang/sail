@@ -33,7 +33,7 @@ pub(super) fn harness(
             *peak_memory_bytes,
             peak_memory_bytes.map(|_| match memory {
                 Memory::Cgroup => "cgroup_peak",
-                Memory::Unavailable => "sampled_process_rss",
+                Memory::Unavailable | Memory::DriverLeaf => "sampled_process_rss",
             }),
         ),
         Verdict::NoClaim { .. } => (None, None, None),

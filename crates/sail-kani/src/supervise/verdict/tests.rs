@@ -405,3 +405,59 @@ fn a_selected_solver_whose_checks_differ_from_the_measurement_is_no_claim()
     }
     Ok(())
 }
+
+/// A `goto-instrument` in the driver's leaf (no leaf, limit or events of its
+/// own) is judged as before: the same clean verdict, and every failure it can
+/// still show is no-claim. `cbmc` never may run without its own leaf.
+#[test]
+fn goto_instrument_in_the_driver_leaf_keeps_the_verdict() -> Result<(), Box<dyn std::error::Error>>
+{
+    let shared = || {
+        let mut record = clean("goto-instrument", 1);
+        record.memory = Some(Memory::DriverLeaf);
+        record.oom_events = None;
+        record.oom_kill_events = None;
+        record.memory_peak_bytes = None;
+        record
+    };
+    assert_eq!(
+        judged("shared-clean", &[shared(), clean("cbmc", 2)])?,
+        judged(
+            "leaf-clean",
+            &[clean("goto-instrument", 1), clean("cbmc", 2)]
+        )?
+    );
+    let mut killed = shared();
+    killed.exit_code = None;
+    killed.signal = Some(9);
+    assert_eq!(
+        outcome(&judged("shared-killed", &[killed, clean("cbmc", 2)])?),
+        Some(Outcome::Crash)
+    );
+    let mut late = shared();
+    late.deadline_fired = true;
+    late.exit_code = None;
+    late.signal = Some(9);
+    assert_eq!(
+        outcome(&judged("shared-late", &[late, clean("cbmc", 2)])?),
+        Some(Outcome::Timeout)
+    );
+    let mut left = shared();
+    left.leftover_processes = Some(1);
+    assert!(!judged("shared-left", &[left, clean("cbmc", 2)])?.clean());
+    if cfg!(target_os = "linux") {
+        let mut unobserved = shared();
+        unobserved.leftover_processes = None;
+        assert!(!judged("shared-unobserved", &[unobserved, clean("cbmc", 2)])?.clean());
+    }
+    let mut cbmc = clean("cbmc", 2);
+    cbmc.memory = Some(Memory::DriverLeaf);
+    let verdict = judged("cbmc-shared", &[shared(), cbmc])?;
+    assert!(
+        verdict
+            .message()
+            .is_some_and(|text| text.contains("cbmc ran without its own memory leaf")),
+        "{verdict:?}"
+    );
+    Ok(())
+}
