@@ -289,3 +289,39 @@ window between its mark and the driver's kill, when the driver's timer had
 already fired or was about to, so direct Kani reports the same harness as
 timed out. Both labels are no claim: nothing is reported as a result,
 stored or replayed, and the `SAIL6340` reason says which evidence decided.
+
+## Amendment 2026-11-30: CBMC starts from a seed already in its leaf
+
+Moving a process into a cgroup takes the cgroup core's thread-group lock
+for writing, which waits for an RCU grace period unless cgroup2 is mounted
+with `favordynmods` (not the default on Ubuntu 24.04 or Fedora). Profiling
+on `c7i.metal-24xl` put that wait at about 12 ms per `cbmc` start, and the
+stand-in paid it on the critical path by entering the new leaf before
+spawning. `clone3(CLONE_INTO_CGROUP)` would avoid the move, but no safe
+interface exposes it (std has none, rustix lists `clone3` as not
+implemented, nix's `clone` is `unsafe`), and the workspace forbids unsafe
+code.
+
+The launcher now also starts a spawner in the `driver` leaf. It keeps one
+seed per job ready (at most 16): a `sail-kani-supervise seed` process that
+moved itself into a fresh leaf `cbmc-z<n>` with the per-harness
+`memory.max`, swap off and `memory.oom.group`, and waits on a private
+channel. A `cbmc` stand-in claims a seed over an abstract Unix socket (the
+spawner serves only peers of the same user in the `driver` leaf), checks
+that the leaf belongs to the run's scope, has exactly those limits and holds
+only the seed, and sends the exact program, arguments, environment, working
+directory, resource limits and umask with its standard input, the stdout
+pipe and standard error (`SCM_RIGHTS`, through rustix's safe `sendmsg`). The
+seed replaces itself with the tool, so the tool is born in its leaf and is
+its only process. The spawner is the tool's parent and sends its raw wait
+status back; the stand-in kills through a pidfd and the leaf.
+
+Nothing else changes: argv, environment, forwarded bytes, admission,
+deadline, leaf events, peak, leftovers, records, store keys and receipts
+are as before. A missing spawner, no ready seed, a leaf that does not check
+out or a failed hand-over before the tool starts uses the previous path. A
+lost status after the start (the spawner died) is a missing exit
+observation, so no claim. An abandoned seed sees its channel close and exits
+without running anything; each leaf is used once. After the driver, Sail
+stops the spawner, which discards unclaimed seeds, before counting the
+scope's leftovers. `SAIL_KANI_SPAWNER=0` turns the spawner off.
