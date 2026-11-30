@@ -71,7 +71,7 @@ struct Entry {
     stamp: Stamp,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
     kind: String,
@@ -293,7 +293,8 @@ fn private_file(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn write(path: &Path, manifest: &Manifest) -> Result<(), Error> {
+/// Write `manifest` and return the bytes written.
+fn write(path: &Path, manifest: &Manifest) -> Result<Vec<u8>, Error> {
     let bytes = serde_json::to_vec(manifest).map_err(refuse)?;
     let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
     let _ = std::fs::remove_file(&temporary);
@@ -305,10 +306,24 @@ fn write(path: &Path, manifest: &Manifest) -> Result<(), Error> {
         .map_err(refuse)?;
     output.write_all(&bytes).map_err(refuse)?;
     output.sync_all().map_err(refuse)?;
-    std::fs::rename(&temporary, path).map_err(refuse)
+    std::fs::rename(&temporary, path).map_err(refuse)?;
+    Ok(bytes)
 }
 
+/// Manifest bytes that were read, validated against the pins and confirmed
+/// by a full tree check, with their parse.
+#[derive(Debug)]
+pub(super) struct Confirmed {
+    bytes: Vec<u8>,
+    manifest: Manifest,
+}
+
+#[cfg(test)]
 fn read(path: &Path) -> Result<Manifest, Error> {
+    serde_json::from_slice(&read_bytes(path)?).map_err(refuse)
+}
+
+fn read_bytes(path: &Path) -> Result<Vec<u8>, Error> {
     private_file(path)?;
     let fd = rustix::fs::open(
         path,
@@ -324,7 +339,7 @@ fn read(path: &Path) -> Result<Manifest, Error> {
     if bytes.len() as u64 > MAX_MANIFEST_BYTES {
         return Err(refuse("manifest exceeds its bound"));
     }
-    serde_json::from_slice(&bytes).map_err(refuse)
+    Ok(bytes)
 }
 
 impl Stage {
@@ -349,7 +364,8 @@ impl Stage {
         };
         record.validate(self)?;
         self.route()?;
-        write(manifest, &record)
+        write(manifest, &record)?;
+        Ok(())
     }
 
     /// Open a sealed stage with the per-call metadata check. The original
@@ -364,16 +380,28 @@ impl Stage {
             root: root.canonicalize().map_err(refuse)?,
             original: original.canonicalize().map_err(refuse)?,
             rust: rust.canonicalize().map_err(refuse)?,
+            confirmed: std::sync::Mutex::default(),
         };
         stage.confirm(manifest)?;
         Ok(stage)
     }
 
     /// The per-call metadata check of a sealed stage, also used after a run.
+    /// Both trees are walked and checked every time. Only manifest bytes
+    /// identical to the ones this stage last confirmed skip their reparse and
+    /// revalidation against the pins, which depend on nothing else.
     ///
     /// # Errors
     /// As for [`Stage::open`].
     pub fn confirm(&self, manifest: &Path) -> Result<(), Error> {
+        self.confirm_with(manifest, &|record| record.validate(self))
+    }
+
+    fn confirm_with(
+        &self,
+        manifest: &Path,
+        validate: &dyn Fn(&Manifest) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let parent = self
             .root
             .parent()
@@ -384,14 +412,31 @@ impl Stage {
                 return Err(refuse("tool stage privacy or directory type changed"));
             }
         }
-        let mut record = read(manifest)?;
-        record.validate(self)?;
+        let bytes = read_bytes(manifest)?;
+        let mut confirmed = self
+            .confirmed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let known = confirmed.take().filter(|known| known.bytes == bytes);
+        let mut record = if let Some(known) = known {
+            known.manifest
+        } else {
+            let record: Manifest = serde_json::from_slice(&bytes).map_err(refuse)?;
+            validate(&record)?;
+            record
+        };
         let stage_updated = check_tree(&self.root, Some(&self.rust), &mut record.stage_files)?;
         let rust_updated = check_tree(&self.rust, None, &mut record.rust_files)?;
         self.route()?;
-        if stage_updated || rust_updated {
-            write(manifest, &record)?;
-        }
+        let bytes = if stage_updated || rust_updated {
+            write(manifest, &record)?
+        } else {
+            bytes
+        };
+        *confirmed = Some(Confirmed {
+            bytes,
+            manifest: record,
+        });
         Ok(())
     }
 
@@ -463,6 +508,7 @@ mod tests {
             root: root.clone(),
             original: root.clone(),
             rust: root.clone(),
+            confirmed: std::sync::Mutex::default(),
         };
         let record = Manifest {
             kind: KIND.into(),
@@ -481,6 +527,64 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
         assert!(read(&path).is_err());
         std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeat_confirmation_skips_only_revalidating_identical_manifest_bytes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let parent = private("manifest-memo")?;
+        let (root, rust) = (parent.join("stage"), parent.join("rust"));
+        std::fs::DirBuilder::new().mode(0o700).create(&root)?;
+        std::fs::DirBuilder::new().mode(0o700).create(&rust)?;
+        std::fs::write(root.join("tool"), b"original")?;
+        std::fs::write(rust.join("lib"), b"library")?;
+        std::os::unix::fs::symlink(&rust, root.join("toolchain"))?;
+        let stage = Stage {
+            root: root.clone(),
+            original: root.clone(),
+            rust: rust.clone(),
+            confirmed: std::sync::Mutex::default(),
+        };
+        let record = Manifest {
+            kind: KIND.into(),
+            version: 1,
+            bundle_pin_sha256: bundle_pin_sha256(),
+            rust_tree_sha256: RUST_TREE.into(),
+            stage: text(&root)?,
+            rust: text(&rust)?,
+            stage_files: seal_tree(&root, Some(&rust), &BTreeSet::new())?,
+            rust_files: seal_tree(&rust, None, &BTreeSet::new())?,
+        };
+        let path = parent.join("manifest.json");
+        write(&path, &record)?;
+        let validations = std::cell::Cell::new(0);
+        let validate = |_: &Manifest| {
+            validations.set(validations.get() + 1);
+            Ok(())
+        };
+        stage.confirm_with(&path, &validate)?;
+        stage.confirm_with(&path, &validate)?;
+        assert_eq!(validations.get(), 1);
+        // The trees are still checked on every call.
+        std::fs::write(root.join("tool"), b"modified")?;
+        assert!(stage.confirm_with(&path, &validate).is_err());
+        std::fs::write(root.join("tool"), b"original")?;
+        // A refusal forgets the confirmed bytes, so the next call revalidates.
+        stage.confirm_with(&path, &validate)?;
+        assert_eq!(validations.get(), 2);
+        // Different manifest bytes are parsed and validated again.
+        std::fs::write(&path, serde_json::to_vec_pretty(&read(&path)?)?)?;
+        stage.confirm_with(&path, &validate)?;
+        assert_eq!(validations.get(), 3);
+        // A validation refusal is never skipped for new bytes.
+        write(&path, &read(&path)?)?;
+        assert!(
+            stage
+                .confirm_with(&path, &|_| Err(refuse("pins differ")))
+                .is_err()
+        );
+        std::fs::remove_dir_all(parent)?;
         Ok(())
     }
 }
