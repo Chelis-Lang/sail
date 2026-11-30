@@ -1160,3 +1160,37 @@ fn a_seed_not_handed_the_tool_falls_back_in_its_leaf() -> Result<(), Box<dyn std
     assert_eq!(supervise::launch::clean(&run.directory), Some(0));
     Ok(())
 }
+
+/// The fault arm's substitute starts from a seed too, so the CBMC-boundary
+/// faults exercise the seeded start: complete results then `SIGKILL` is a
+/// crash and nothing is stored.
+#[cfg(feature = "kani-fault-injection")]
+#[test]
+fn a_fault_substitute_starts_from_a_seed() -> Result<(), Box<dyn std::error::Error>> {
+    let fault = r#""$SAIL_KANI_FAULT_REAL" "$@"; kill -KILL $$"#;
+    let Some((run, output, record)) = seeded_run(
+        "fault-seeded",
+        r#"cat "$COMPLETE"; exit 0"#,
+        "",
+        true,
+        Some(fault),
+    )?
+    else {
+        return Ok(());
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{COMPLETE}cbmc 137\n")
+    );
+    // The real tool the substitute ran was in the seed's leaf.
+    let leaves = leaves(&run)?;
+    assert_eq!(leaves.len(), 1, "{leaves:?}");
+    assert!(leaves[0].starts_with("cbmc-z"), "{leaves:?}");
+    assert!(record.fault_substituted && record.supervised, "{record:?}");
+    assert_eq!(record.signal, Some(9));
+    assert_eq!(entries(&run), 0);
+    let verdict = supervise::verdict::Supervision::load(&run.directory).judge(&run.goto, Some(1));
+    assert!(!verdict.clean(), "{verdict:?}");
+    assert_eq!(supervise::launch::clean(&run.directory), Some(0));
+    Ok(())
+}

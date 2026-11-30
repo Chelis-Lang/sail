@@ -505,10 +505,7 @@ fn cbmc_leaf(
     config: &Config,
     record: &Record,
 ) -> Result<CbmcLeaf, String> {
-    let seed = (!record.fault_substituted)
-        .then(|| super::zygote::claim(directory, root, config.harness_memory_max))
-        .flatten();
-    if let Some(seed) = seed {
+    if let Some(seed) = super::zygote::claim(directory, root, config.harness_memory_max) {
         let leaf = super::cgroup::Leaf {
             path: seed.leaf.clone(),
         };
