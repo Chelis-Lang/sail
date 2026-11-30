@@ -133,6 +133,7 @@ pub(crate) struct Prepared<'s> {
     target: PathBuf,
     workspace_root: PathBuf,
     manifests: Vec<PathBuf>,
+    members: Vec<String>,
     stage: PathBuf,
     tool_path: String,
 }
@@ -158,7 +159,7 @@ pub(crate) struct Metadata<'a> {
 
 const METADATA_LIMIT: Duration = Duration::from_secs(60);
 const MAX_METADATA_BYTES: u64 = 64 * 1024 * 1024;
-const ELIGIBILITY_REVISION: u32 = 9;
+const ELIGIBILITY_REVISION: u32 = 10;
 
 fn metadata(request: &Metadata<'_>) -> Result<Vec<u8>, String> {
     let output = request.directory.join("cargo-metadata.json");
@@ -272,6 +273,15 @@ pub(crate) fn prepare<'s>(
                 .collect()
         })
         .unwrap_or_default();
+    let members = value["packages"]
+        .as_array()
+        .map(|packages| {
+            packages
+                .iter()
+                .filter_map(|package| package["name"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
     let framed = serde_json::to_vec(&(
         NAMESPACE,
         ELIGIBILITY_REVISION,
@@ -287,6 +297,7 @@ pub(crate) fn prepare<'s>(
         target: PathBuf::from(identity.target),
         workspace_root,
         manifests,
+        members,
         stage: PathBuf::from(identity.stage),
         tool_path: request.tool_path.to_owned(),
     })
@@ -507,6 +518,7 @@ impl Prepared<'_> {
             cargo_home: run.cargo_home,
             workspace_root: &self.workspace_root,
             manifests: &self.manifests,
+            members: &self.members,
             discovered: run.discovered,
             started: self.started,
         };

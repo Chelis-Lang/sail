@@ -23,9 +23,22 @@ that the original request and its entire admitted input closure are current.
   pinned Cargo layout. Choose the harness package units through the actual
   GOTO paths and their codegen metadata, then follow their transitive pinned
   Cargo fingerprint graph. This covers a library reached from a binary in
-  the same package. Source paths of well-formed inactive prior units stay
-  outside the closure. Unknown or incomplete unit metadata can decline
-  the receipt, and missing or ambiguous reachable dependencies always do.
+  the same package. Stock Kani also compiles every library and binary
+  target of each verified package (and test targets under `--tests`),
+  whether or not it holds a selected harness, so a harness-less target's
+  sources are inputs too. Bind, with its graph, every unit in a workspace
+  member's build directory that Cargo would find fresh, whether or not the
+  run used it. Leave out only a member unit the run cannot have used: one
+  with an input that was absent, or modified after the unit's invocation,
+  before the run started. A member input whose status changed without a
+  newer modification time, an input changed during the run, a harness unit
+  outside the member build directories, and missing or ambiguous reachable
+  dependencies decline the receipt. Unknown or incomplete unit metadata
+  can decline it too.
+  Bind the parent and grandparent directory listings of a compiler input
+  outside every Cargo package, which is where rustc's alternatives for a
+  module file differ. Refuse a Cargo configuration file that uses
+  `include`, whose targets the closure does not follow.
   When a file changed after
   the invocation but its mtime
   could still make Cargo consider it fresh, invalidate that owned Cargo unit's

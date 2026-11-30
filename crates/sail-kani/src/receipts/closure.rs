@@ -222,6 +222,8 @@ pub(super) struct Sources<'a> {
     pub(super) workspace_root: &'a Path,
     /// Every workspace member's manifest path from `cargo metadata`.
     pub(super) manifests: &'a [PathBuf],
+    /// Every workspace member's package name from `cargo metadata`.
+    pub(super) members: &'a [String],
     /// Codegen metadata selected by the run's observed GOTO outputs.
     pub(super) discovered: &'a [PathBuf],
     /// When the run started; nothing outside the target may be newer.
@@ -516,6 +518,7 @@ pub(super) fn collect(sources: &Sources<'_>) -> Result<Vec<Entry>, Refusal> {
             path.display()
         )));
     }
+    Paths::configuration(sources)?;
     let mut paths = Paths::default();
     paths.compiler_inputs(sources)?;
     paths.packages(sources);
@@ -533,9 +536,15 @@ struct Paths {
 }
 
 impl Paths {
-    /// Compiler inputs of the units reachable from observed harnesses.
+    /// Compiler inputs of the units reachable from observed harnesses and
+    /// of every workspace member unit the run may have compiled.
     fn compiler_inputs(&mut self, sources: &Sources<'_>) -> Result<(), Refusal> {
         let selected = selected_dep_info(sources)?;
+        let members: BTreeSet<String> = sources
+            .members
+            .iter()
+            .flat_map(|name| [name.clone(), name.replace('-', "_")])
+            .collect();
         let records = walk(sources.target, "out", |name| suffixed(name, "d"))?;
         if let Some(script) = records.iter().find(|path| {
             path.file_name()
@@ -547,7 +556,11 @@ impl Paths {
             )));
         }
         let mut project_read = false;
-        for (dep_info, observed) in cargo_graph::reachable(sources.target, records, selected)? {
+        let mut classify =
+            |dep_info: &Path, observed: SystemTime| classify(dep_info, observed, sources);
+        for (dep_info, observed) in
+            cargo_graph::reachable(sources.target, records, selected, &members, &mut classify)?
+        {
             let info = parse_dep_info(&read_text(&dep_info)?);
             if let Some(variable) = info
                 .environment
@@ -597,6 +610,13 @@ impl Paths {
         let mut packages = BTreeSet::new();
         for path in &outside {
             let Some(root) = package_root(path, &mut self.roots) else {
+                // Outside every package (a `#[path]` module, say), rustc's
+                // alternatives for a module file differ only in its parent
+                // and grandparent: `dir/name.rs` against `dir/name/mod.rs`.
+                if !path.starts_with(sources.cargo_home) {
+                    self.directories
+                        .extend(path.ancestors().skip(1).take(2).map(Path::to_path_buf));
+                }
                 continue;
             };
             if !path.starts_with(sources.cargo_home) {
@@ -632,6 +652,42 @@ impl Paths {
         }
         self.files.insert(sources.cargo_home.join("config.toml"));
         self.files.insert(sources.cargo_home.join("config"));
+    }
+
+    /// Cargo configuration can pull in further files through `include`,
+    /// which the closure does not follow: refuse such a configuration.
+    fn configuration(sources: &Sources<'_>) -> Result<(), Refusal> {
+        let mut candidates: Vec<PathBuf> = sources
+            .project
+            .ancestors()
+            .flat_map(|directory| {
+                [
+                    directory.join(".cargo/config.toml"),
+                    directory.join(".cargo/config"),
+                ]
+            })
+            .collect();
+        candidates.push(sources.cargo_home.join("config.toml"));
+        candidates.push(sources.cargo_home.join("config"));
+        for path in candidates {
+            match std::fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(Refusal::Ineligible(format!("{}: {error}", path.display())));
+                }
+                Ok(_) => {}
+            }
+            let document = read_text(&path)?
+                .parse::<toml::Table>()
+                .map_err(|error| Refusal::Ineligible(format!("{}: {error}", path.display())))?;
+            if document.contains_key("include") {
+                return Err(Refusal::Ineligible(format!(
+                    "the Cargo configuration {} includes other files",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Probe every path, refusing a closure that changed during the run.
@@ -729,6 +785,65 @@ fn selected_dep_info(sources: &Sources<'_>) -> Result<BTreeSet<PathBuf>, Refusal
             Ok(path.with_file_name(format!("{stem}.d")))
         })
         .collect()
+}
+
+/// Whether Cargo would find a member unit fresh. A unit with an input that
+/// is absent, or newer than the unit's invocation, was rebuilt by any run
+/// that used it, so it is stale only when that change predates the run. An
+/// input whose status changed without a newer modification time is one
+/// Cargo would miss, and a change during the run cannot be placed before or
+/// after Cargo's check: both refuse.
+fn classify(
+    dep_info: &Path,
+    observed: SystemTime,
+    sources: &Sources<'_>,
+) -> Result<cargo_graph::Freshness, Refusal> {
+    let info = parse_dep_info(&read_text(dep_info)?);
+    if info.inputs.is_empty() {
+        return Err(Refusal::Ineligible(format!(
+            "{} has no compiler inputs",
+            dep_info.display()
+        )));
+    }
+    let mut stale = false;
+    let mut contradicted = None;
+    for input in &info.inputs {
+        let path = absolute(input, sources.workspace_root);
+        match std::fs::metadata(&path) {
+            Ok(metadata) => {
+                if modified_or_changed_after(&metadata, sources.started) {
+                    return Err(Refusal::Changed(format!(
+                        "{} changed after the run started",
+                        path.display()
+                    )));
+                }
+                if metadata.modified().map_or(true, |mtime| mtime > observed) {
+                    stale = true;
+                } else if modified_or_changed_after(&metadata, observed) {
+                    contradicted = Some(path);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(parent) = path.ancestors().skip(1).find(|dir| dir.exists()) {
+                    unchanged_since(parent, "present", sources.started)?;
+                }
+                stale = true;
+            }
+            Err(error) => {
+                return Err(Refusal::Ineligible(format!("{}: {error}", path.display())));
+            }
+        }
+    }
+    if stale {
+        return Ok(cargo_graph::Freshness::Stale);
+    }
+    if let Some(path) = contradicted {
+        return Err(Refusal::Ineligible(format!(
+            "the compiler input {} changed without a newer modification time",
+            path.display()
+        )));
+    }
+    Ok(cargo_graph::Freshness::Fresh)
 }
 
 fn compiler_input_fresh(path: &Path, observed: SystemTime) -> Result<(), Refusal> {

@@ -195,9 +195,11 @@ says whether the run's results were `stored`, or `not_stored` with the reason
 (`kani/receipts/kani-v1/`), at most eight per request; removing them is always
 safe. Sail runs live when a custom build script or a compiler-loaded native
 plug-in such as a proc macro lacks authenticated input observations.
-Sail follows the Cargo unit graph from the observed harnesses. It omits the
-source paths of well-formed inactive units. Unknown or incomplete unit
-metadata can make the run ineligible for a receipt. If Sail cannot repair
+Sail follows the Cargo unit graph from the observed harnesses and from every
+current unit of a workspace member, so editing a target without harnesses
+(another binary, or a member crate the harnesses do not use) also misses.
+A Cargo configuration that uses `include`, or unknown or incomplete unit
+metadata, makes the run ineligible for a receipt. If Sail cannot repair
 contradicted Cargo freshness while checking a receipt-enabled request, it
 returns `SAIL6304` before replay or live verification.
 `--no-receipts` or `SAIL_KANI_RECEIPTS=off` runs the Kani driver every time.

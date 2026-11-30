@@ -111,6 +111,7 @@ struct Fixture {
     target: PathBuf,
     cargo_home: PathBuf,
     manifests: Vec<PathBuf>,
+    members: Vec<String>,
 }
 
 impl Fixture {
@@ -171,6 +172,7 @@ impl Fixture {
             target,
             cargo_home,
             manifests,
+            members: vec!["pkg".into()],
         })
     }
 
@@ -181,6 +183,7 @@ impl Fixture {
             cargo_home: &self.cargo_home,
             workspace_root: &self.project,
             manifests: &self.manifests,
+            members: &self.members,
             discovered: &[self.target.join(
                 "kani/x86_64-unknown-linux-gnu/debug/build/pkg/aaaaaaaaaaaaaaaa/out/pkg-aaaa.kani-metadata.json",
             )],
@@ -441,6 +444,7 @@ fn a_receipt_hit_after_revert_leaves_cargo_dirty_for_the_next_live_run() -> Resu
         target: fixture.target.clone(),
         workspace_root: fixture.project.clone(),
         manifests: fixture.manifests.clone(),
+        members: fixture.members.clone(),
         stage: fixture.root.clone(),
         tool_path: String::new(),
     };
@@ -819,5 +823,207 @@ fn file_digest_streams_whole_files() -> Result {
     let path = root.join("blob");
     std::fs::write(&path, vec![7_u8; 3 * 1024 * 1024])?;
     assert_eq!(file_sha256(&path)?, store::sha256(&std::fs::read(&path)?));
+    Ok(())
+}
+
+/// A member unit beside the harness unit: its own fingerprint, invocation
+/// and dep-info naming `inputs`.
+fn member_unit(
+    fixture: &Fixture,
+    package: &str,
+    hash: &str,
+    fingerprint_name: &str,
+    digest: u64,
+    inputs: &[&Path],
+) -> Result<PathBuf> {
+    let unit = fixture
+        .target
+        .join("kani/x86_64-unknown-linux-gnu/debug/build")
+        .join(package)
+        .join(hash);
+    write(&unit.join("fingerprint/invoked.timestamp"), "")?;
+    let names: Vec<String> = inputs
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    write(
+        &unit.join(format!("out/{package}-{}.d", &hash[..4])),
+        &format!("x.d: {}\n", names.join(" ")),
+    )?;
+    fingerprint(&fixture.target, &unit, fingerprint_name, digest, &[])?;
+    Ok(unit)
+}
+
+#[test]
+fn a_harness_less_binary_of_the_package_is_bound() -> Result {
+    let fixture = Fixture::new()?;
+    let tool = fixture.project.join("src/bin/tool.rs");
+    write(&tool, "fn main() {}\n")?;
+    member_unit(&fixture, "pkg", "eeeeeeeeeeeeeeee", "bin-tool", 5, &[&tool])?;
+    let entries = fixture
+        .collect(Fixture::later())
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(paths(&entries).contains(&tool.display().to_string()));
+    let current = || closure::current(&entries, &mut BTreeMap::new());
+    assert!(current());
+    for edit in [
+        // A new harness in a target that had none.
+        "fn main() {}\n#[kani::proof]\nfn bad() { assert!(false) }\n",
+        // A compile error in a target with no harness.
+        "fn main() { missing() }\n",
+    ] {
+        write(&tool, edit)?;
+        assert!(!current(), "{edit}");
+    }
+    write(&tool, "fn main() {}\n")?;
+    assert!(current());
+    Ok(())
+}
+
+#[test]
+fn a_harness_less_workspace_member_is_bound() -> Result {
+    let mut fixture = Fixture::new()?;
+    let other = fixture.root.join("ws/other");
+    write(
+        &other.join("Cargo.toml"),
+        "[package]\nname = \"other-crate\"\n",
+    )?;
+    let source = other.join("src/lib.rs");
+    write(&source, "pub fn o() {}\n")?;
+    fixture.manifests.push(other.join("Cargo.toml"));
+    fixture.members.push("other-crate".into());
+    // Cargo's build directory may use the crate name of a hyphenated package.
+    member_unit(
+        &fixture,
+        "other_crate",
+        "ffffffffffffffff",
+        "lib-other_crate",
+        6,
+        &[&source],
+    )?;
+    let entries = fixture
+        .collect(Fixture::later())
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(paths(&entries).contains(&source.display().to_string()));
+    write(&source, "pub fn o() { }\n")?;
+    assert!(!closure::current(&entries, &mut BTreeMap::new()));
+    Ok(())
+}
+
+#[test]
+fn a_non_member_unit_is_bound_only_when_a_member_reaches_it() -> Result {
+    let fixture = Fixture::new()?;
+    let unrelated = fixture.root.join("elsewhere/lib.rs");
+    write(&unrelated, "pub fn u() {}\n")?;
+    member_unit(
+        &fixture,
+        "stranger",
+        "1111111111111111",
+        "lib-stranger",
+        7,
+        &[&unrelated],
+    )?;
+    let entries = fixture
+        .collect(Fixture::later())
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(!paths(&entries).contains(&unrelated.display().to_string()));
+    Ok(())
+}
+
+#[test]
+fn a_stale_member_unit_is_left_out_and_an_unprovable_one_refuses() -> Result {
+    let fixture = Fixture::new()?;
+    let old = fixture.project.join("src/bin/old.rs");
+    write(&old, "fn main() {}\n")?;
+    let unit = member_unit(&fixture, "pkg", "2222222222222222", "bin-old", 8, &[&old])?;
+    let stamp = std::fs::metadata(unit.join("fingerprint/invoked.timestamp"))?.modified()?;
+    std::thread::sleep(Duration::from_millis(20));
+    // Edited after its last build, before this run: the run rebuilt it if it
+    // used it, so this old unit describes nothing the run read.
+    write(&old, "fn main() { }\n")?;
+    let entries = fixture
+        .collect(Fixture::later())
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(!paths(&entries).contains(&old.display().to_string()));
+    // Changed with its modification time put back: Cargo would treat the
+    // unit as fresh, but its dep-info no longer describes the file.
+    std::fs::File::options()
+        .write(true)
+        .open(&old)?
+        .set_modified(stamp - Duration::from_secs(1))?;
+    assert!(matches!(
+        fixture.collect(Fixture::later()),
+        Err(Refusal::Ineligible(reason)) if reason.contains("without a newer modification time")
+    ));
+    // A change during the run cannot be placed before Cargo's check.
+    assert!(matches!(
+        fixture.collect(SystemTime::now() - Duration::from_secs(3600)),
+        Err(Refusal::Changed(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_harness_unit_outside_the_member_build_directories_refuses() -> Result {
+    let mut fixture = Fixture::new()?;
+    fixture.members = vec!["renamed".into()];
+    assert!(matches!(
+        fixture.collect(Fixture::later()),
+        Err(Refusal::Ineligible(reason)) if reason.contains("workspace member")
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_cargo_configuration_include_refuses_a_receipt() -> Result {
+    let fixture = Fixture::new()?;
+    let config = fixture.project.join(".cargo/config.toml");
+    write(&config, "[build]\njobs = 1\n")?;
+    assert!(fixture.collect(Fixture::later()).is_ok());
+    write(&config, "include = [\"kani-flags.toml\"]\n")?;
+    assert!(matches!(
+        fixture.collect(Fixture::later()),
+        Err(Refusal::Ineligible(reason)) if reason.contains("includes other files")
+    ));
+    write(&config, "include = [\n")?;
+    assert!(matches!(
+        fixture.collect(Fixture::later()),
+        Err(Refusal::Ineligible(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_module_outside_every_package_binds_its_alternatives() -> Result {
+    let fixture = Fixture::new()?;
+    let shared = fixture.root.join("shared");
+    let util = shared.join("util.rs");
+    write(&util, "mod inner;\n")?;
+    write(&shared.join("inner.rs"), "\n")?;
+    // The compiler read them before its observation.
+    write(
+        &fixture
+            .target
+            .join("kani/x86_64-unknown-linux-gnu/debug/build/pkg/aaaaaaaaaaaaaaaa/fingerprint/invoked.timestamp"),
+        "",
+    )?;
+    write(
+        &fixture
+            .target
+            .join("kani/x86_64-unknown-linux-gnu/debug/build/pkg/aaaaaaaaaaaaaaaa/out/pkg-aaaa.d"),
+        &format!(
+            "pkg-aaaa.d: src/lib.rs src/m.rs {0} {1}\n",
+            util.display(),
+            shared.join("inner.rs").display()
+        ),
+    )?;
+    let entries = fixture
+        .collect(Fixture::later())
+        .map_err(|e| format!("{e:?}"))?;
+    let current = || closure::current(&entries, &mut BTreeMap::new());
+    assert!(current());
+    // `inner/mod.rs` makes `mod inner;` ambiguous for rustc.
+    write(&shared.join("inner/mod.rs"), "\n")?;
+    assert!(!current());
     Ok(())
 }

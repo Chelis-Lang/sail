@@ -1,7 +1,11 @@
 # Kani local closure receipts
 
-Status: the combined candidate passed the unchanged-run and miss-overhead
-gates on arrayvec and the native fast conformance and fault suites.
+Status: the evidence below predates the closure revision that binds
+harness-less targets and workspace members (eligibility revision 10); the
+unchanged-run, miss-overhead, conformance and fault controls must be rerun on
+it. The combined candidate before that revision passed the unchanged-run and
+miss-overhead gates on arrayvec and the native fast conformance and fault
+suites.
 s2n-quic-core executes live at the receipt layer because it builds proc
 macros whose input reads the pinned Kani runtime cannot authenticate.
 
