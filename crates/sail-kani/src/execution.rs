@@ -596,6 +596,22 @@ struct Attempt<'s> {
     unwind: UnwindSettings,
 }
 
+impl Attempt<'_> {
+    /// A replayed attempt with the unwind settings read before its lookup,
+    /// which stand only if the manifest the receipt binds is unchanged since.
+    fn settled(
+        self: Box<Self>,
+        before: UnwindSettings,
+        project: &Path,
+        argument: Option<u32>,
+    ) -> Self {
+        Self {
+            unwind: settled(before, project, argument),
+            ..*self
+        }
+    }
+}
+
 /// Prior CBMC peaks and times, kept beside the build in the kept target.
 const PRIORS: &str = "sail-kani-priors.json";
 
@@ -727,9 +743,9 @@ fn unwind_settings(project: &Path, argument: Option<u32>) -> UnwindSettings {
     }
 }
 
-/// The settings read before a live run, unless the manifest changed during
-/// it: then the bound the driver applied is unknown. (A receipt binds the
-/// manifest, so a replay applies the settings read before it.)
+/// The settings read before a live run or a receipt lookup, unless the
+/// manifest changed since: then the bound the driver applied, or the receipt
+/// recorded, is unknown.
 fn settled(before: UnwindSettings, project: &Path, argument: Option<u32>) -> UnwindSettings {
     if unwind_settings(project, argument) == before {
         before
@@ -1280,7 +1296,7 @@ fn attempt<'s>(
             &project,
             &cargo_home,
         )? {
-            Looked::Hit(attempt) => return Ok(Attempt { unwind, ..*attempt }),
+            Looked::Hit(hit) => return Ok(hit.settled(unwind, &project, request.unwind)),
             Looked::Live(directory, refused) => (directory, refused.unwrap_or(receipt)),
         },
         _ => (directory, receipt),
