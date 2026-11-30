@@ -465,7 +465,6 @@ fn a_signal_after_complete_results_is_mirrored_and_recorded()
 }
 
 /// Whether a process recorded by a test script in `name` still runs.
-#[cfg(target_os = "macos")]
 fn still_running(run: &Run, name: &str) -> Result<bool, Box<dyn std::error::Error>> {
     let pid = std::fs::read_to_string(run.root.join(name))?;
     Ok(Command::new("kill")
@@ -475,13 +474,13 @@ fn still_running(run: &Run, name: &str) -> Result<bool, Box<dyn std::error::Erro
         .success())
 }
 
-/// A command line naming `run`'s root, so a descendant started by its
-/// script can be found whether or not the script got to record its pid.
-fn marked_sleep(run_root: &str) -> String {
-    format!("perl -e 'sleep 1000' sail-test-marker {run_root}")
-}
+/// A descendant for a deadline test: a marked `perl` that sleeps, started in
+/// the background by a shell that then records its pid in `ready`. A
+/// recorded pid proves the descendant was forked.
+const READY_DESCENDANT: &str =
+    r#"R=${COMPLETE%/*}; (exec perl -e 'sleep 1000' sail-test-marker "$R") & echo $! > "$R/ready""#;
 
-/// Whether any process started with [`marked_sleep`] for `run` still runs.
+/// Whether any marked descendant of `run` still runs.
 fn marked_running(run: &Run) -> Result<bool, Box<dyn std::error::Error>> {
     let pattern = format!("sail-test-marker {}", run.root.display());
     Ok(Command::new("pgrep")
@@ -491,19 +490,37 @@ fn marked_running(run: &Run) -> Result<bool, Box<dyn std::error::Error>> {
         .success())
 }
 
+/// Run a deadline test's `cbmc` until its descendant existed before the
+/// deadline fired. The descendant's existence is the test's precondition:
+/// a slow first start (macOS can stall a fresh exec for tens of seconds)
+/// can let the deadline fire first, and then the run is set up again with a
+/// longer deadline. Fails if the descendant never existed.
+fn with_ready_descendant(
+    name: &str,
+    script: &str,
+) -> Result<(Run, std::process::Output, std::time::Duration), Box<dyn std::error::Error>> {
+    for (attempt, deadline_ms) in [1_000, 5_000, 20_000].into_iter().enumerate() {
+        let run = setup(&format!("{name}-{attempt}"), script, deadline_ms)?;
+        let started = std::time::Instant::now();
+        let output = run.command("cbmc", true).output()?;
+        let elapsed = started.elapsed();
+        let ready = std::fs::read_to_string(run.root.join("ready")).unwrap_or_default();
+        if ready.trim().parse::<u32>().is_ok() {
+            return Ok((run, output, elapsed));
+        }
+        assert!(
+            !marked_running(&run)?,
+            "a descendant that never recorded itself still runs"
+        );
+    }
+    Err(format!("{name}: the descendant never started before the deadline").into())
+}
+
 #[test]
 fn sails_deadline_kills_a_hang_and_its_descendants() -> Result<(), Box<dyn std::error::Error>> {
-    // The marker names the directory the run is set up in.
-    let root = std::env::temp_dir().join(format!("sail-kani-sup-hang-{}", std::process::id()));
-    let script = format!(
-        "{} & exec sleep 1000",
-        marked_sleep(&root.to_string_lossy())
-    );
-    let run = setup("hang", &script, 1_000)?;
-    assert_eq!(run.root, root);
-    let started = std::time::Instant::now();
-    let output = run.command("cbmc", true).output()?;
-    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    let script = format!("{READY_DESCENDANT}; exec sleep 1000");
+    let (run, output, elapsed) = with_ready_descendant("hang", &script)?;
+    assert!(elapsed < std::time::Duration::from_secs(30));
     assert_eq!(output.status.signal(), Some(9));
     let record = run.one()?;
     assert!(record.deadline_fired, "{record:?}");
@@ -511,6 +528,8 @@ fn sails_deadline_kills_a_hang_and_its_descendants() -> Result<(), Box<dyn std::
     // deadline freezes and kills the whole group, which leaves nothing.
     let expected = u64::from(cfg!(target_os = "linux"));
     assert_eq!(record.leftover_processes, Some(expected));
+    // The descendant existed and is gone.
+    assert!(!still_running(&run, "ready")?);
     assert!(!marked_running(&run)?);
     let verdict = supervise::verdict::Supervision::load(&run.directory).judge(&run.goto, None);
     assert!(
@@ -1463,6 +1482,31 @@ mod macos {
         Ok(())
     }
 
+    /// A spike between samples in a descendant the tool waits for is out of
+    /// memory: the reaped tree's resident peak reports it.
+    #[test]
+    fn a_waited_for_descendants_spike_is_out_of_memory() -> Result<(), Box<dyn std::error::Error>> {
+        let script = r#"perl -e '{ my $x = q(a) x (256 << 20); }'; cat "$COMPLETE"; exit 0"#;
+        for attempt in 0..3 {
+            let run = sampled(&format!("mac-child-spike-{attempt}"), script, false)?;
+            let output = run.command("cbmc", true).output()?;
+            let record = run.one()?;
+            // A sample inside the spike ends the tree; otherwise the run
+            // completes and the peak reports the spike. Either is out of memory.
+            if record.oom_kill_events == Some(1) {
+                assert_eq!(output.status.signal(), Some(9));
+            } else {
+                assert_eq!(output.status.code(), Some(0));
+                assert_eq!(output.stdout, COMPLETE.as_bytes());
+            }
+            assert_eq!(record.oom_events, Some(1), "{record:?}");
+            assert!(record.memory_peak_bytes.is_some_and(|peak| peak > LIMIT));
+            let verdict = Supervision::load(&run.directory).judge(&run.goto, Some(1));
+            assert_eq!(outcome(&verdict), Some(Outcome::OutOfMemory), "{verdict:?}");
+        }
+        Ok(())
+    }
+
     /// A fork-and-exit chain left in the group, each member gone by the time
     /// a sweep reaches it, is never a clean run with no leftovers. The chain
     /// is compiled C, as perl forks too slowly to outrun a sweep, and runs
@@ -1506,44 +1550,23 @@ mod macos {
         Ok(())
     }
 
-    /// A spike between samples in a descendant the tool waits for is out of
-    /// memory: the reaped tree's resident peak reports it.
-    #[test]
-    fn a_waited_for_descendants_spike_is_out_of_memory() -> Result<(), Box<dyn std::error::Error>> {
-        let script = r#"perl -e '{ my $x = q(a) x (256 << 20); }'; cat "$COMPLETE"; exit 0"#;
-        for attempt in 0..3 {
-            let run = sampled(&format!("mac-child-spike-{attempt}"), script, false)?;
-            let output = run.command("cbmc", true).output()?;
-            let record = run.one()?;
-            // A sample inside the spike ends the tree; otherwise the run
-            // completes and the peak reports the spike. Either is out of memory.
-            if record.oom_kill_events == Some(1) {
-                assert_eq!(output.status.signal(), Some(9));
-            } else {
-                assert_eq!(output.status.code(), Some(0));
-                assert_eq!(output.stdout, COMPLETE.as_bytes());
-            }
-            assert_eq!(record.oom_events, Some(1), "{record:?}");
-            assert!(record.memory_peak_bytes.is_some_and(|peak| peak > LIMIT));
-            let verdict = Supervision::load(&run.directory).judge(&run.goto, Some(1));
-            assert_eq!(outcome(&verdict), Some(Outcome::OutOfMemory), "{verdict:?}");
-        }
-        Ok(())
-    }
+    /// Wait, with builtins only, until the descendant has been recorded.
+    const AWAIT_READY: &str = r#"until [ -s "${COMPLETE%/*}/ready" ]; do :; done"#;
 
     /// A deadline reaches a three-level tree: nothing survives.
     #[test]
     fn the_deadline_kills_a_three_level_tree() -> Result<(), Box<dyn std::error::Error>> {
-        let root =
-            std::env::temp_dir().join(format!("sail-kani-sup-mac-tree-{}", std::process::id()));
-        let marked = super::marked_sleep(&root.to_string_lossy()).replace('\'', "\\\"");
-        let tree = format!(r#"bash -c 'bash -c "{marked} & wait" & wait' & exec sleep 1000"#);
-        let run = setup("mac-tree", &tree, 1_500)?;
-        assert_eq!(run.root, root);
-        let output = run.command("cbmc", true).output()?;
+        // The tool forks a subshell that forks a subshell that forks the
+        // descendant: three levels, each waiting on the next.
+        let tree = format!(
+            "( ( {}; wait ) & wait ) & {AWAIT_READY}; exec sleep 1000",
+            super::READY_DESCENDANT
+        );
+        let (run, output, _) = super::with_ready_descendant("mac-tree", &tree)?;
         assert_eq!(output.status.signal(), Some(9));
         let record = run.one()?;
         assert!(record.deadline_fired);
+        assert!(!still_running(&run, "ready")?);
         assert!(!super::marked_running(&run)?);
         let verdict = Supervision::load(&run.directory).judge(&run.goto, None);
         assert_eq!(outcome(&verdict), Some(Outcome::Timeout), "{verdict:?}");
