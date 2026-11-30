@@ -1,6 +1,9 @@
 //! Explicit original-tool setup from package-local pinned resources.
 use std::io::Write;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -22,7 +25,10 @@ pub(crate) fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> 
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(crate) fn root() -> Result<PathBuf, String> {
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     let cache = sail_verus::cache_dir().map_err(|error| error.to_string())?;
@@ -39,7 +45,10 @@ pub(crate) fn root() -> Result<PathBuf, String> {
     root.canonicalize().map_err(|error| error.to_string())
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(crate) fn private_attempt(parent: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::DirBuilderExt as _;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -55,7 +64,10 @@ pub(crate) fn private_attempt(parent: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn command(args: &[String]) -> Result<serde_json::Value, String> {
     let mut args = args.to_vec();
     if args.ends_with(&["--output".into(), "json".into()]) {
@@ -89,7 +101,10 @@ fn command(args: &[String]) -> Result<serde_json::Value, String> {
 
 /// The `python3` the setup scripts run under must be 3.11 or newer; macOS's
 /// Command Line Tools ship 3.9.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn require_python() -> Result<(), String> {
     let checked = std::process::Command::new("python3")
         .args([
@@ -112,7 +127,10 @@ fn require_python() -> Result<(), String> {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn install(root: &Path, destination: &Path) -> Result<(), String> {
     require_python()?;
     let pins = sail_kani::host::pins().ok_or_else(|| {
@@ -174,7 +192,10 @@ fn install(root: &Path, destination: &Path) -> Result<(), String> {
     result
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
 fn command(_args: &[String]) -> Result<serde_json::Value, String> {
-    Err("the pinned experimental Kani runtime supports native Linux x86-64".into())
+    Err("the pinned experimental Kani runtime supports native Linux x86-64 and macOS arm64".into())
 }

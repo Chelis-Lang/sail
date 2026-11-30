@@ -21,7 +21,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 /// The environment setting that makes `sail verify --backend kani` cancel
 /// itself when its stdin ends (the server's lifeline; see the module docs).
 pub const KANI_STOP_ON_STDIN_EOF: &str = "SAIL_KANI_STOP_ON_STDIN_EOF";
@@ -88,7 +91,10 @@ impl Cancel {
 #[derive(Clone, Copy, Debug)]
 enum Running {
     Group(u32),
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     Supervised(u32),
 }
 
@@ -96,7 +102,10 @@ impl Running {
     fn stop(self) {
         let (signal, target) = match self {
             Self::Group(pid) => ("KILL", format!("-{pid}")),
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            #[cfg(any(
+                all(target_os = "linux", target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            ))]
             Self::Supervised(pid) => ("INT", pid.to_string()),
         };
         let _ = Command::new("kill")
@@ -155,7 +164,10 @@ pub fn run_with_environment(
     )
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(super) fn run_kani(
     program: &Path,
     args: &[String],
@@ -278,7 +290,10 @@ mod tests {
         assert_eq!(out.stderr_tail, "err\n");
     }
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     #[test]
     fn kani_cancel_allows_the_cli_to_finish_cleanup() -> std::io::Result<()> {
         let marker = std::env::temp_dir().join(format!("sail-kani-cancel-{}", std::process::id()));
@@ -311,12 +326,18 @@ mod tests {
     }
 
     /// Where the lifeline helper's stand-in CLI records what it saw.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     const LIFELINE_DIR: &str = "SAIL_TEST_KANI_LIFELINE_DIR";
 
     /// Plays the MCP server for [`a_killed_server_ends_its_kani_run`]: starts
     /// a Kani run that waits for its stdin to end, and blocks until killed.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     #[test]
     #[ignore = "helper process for a_killed_server_ends_its_kani_run"]
     fn kani_lifeline_helper() -> std::io::Result<()> {
@@ -342,7 +363,10 @@ mod tests {
     /// A Kani run started by a server that is then killed sees its stdin end,
     /// which the CLI treats as cancellation, so the run cannot outlive the
     /// server for up to `timeout_ms`.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     #[test]
     fn a_killed_server_ends_its_kani_run() -> std::io::Result<()> {
         let dir = std::env::temp_dir().join(format!("sail-kani-lifeline-{}", std::process::id()));

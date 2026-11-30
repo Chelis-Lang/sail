@@ -93,9 +93,15 @@ const TOOL_NAMES: &[&str] = &[
     "runtime_capabilities",
     #[cfg(unix)]
     "runtime_execute",
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     "kani_verify",
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     "kani_health",
 ];
 
@@ -124,7 +130,10 @@ fn check_tools(value: &Value) -> Result<(), String> {
     };
     let required = [
         ("proof_health", json!(["job_id"])),
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
         ("kani_health", json!(["capture"])),
         (
             "explain_failure",
@@ -148,7 +157,10 @@ fn check_tools(value: &Value) -> Result<(), String> {
             "proof_health must declare bounded output and mutually exclusive references".into(),
         );
     }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     {
         let kani = schema("kani_verify")?;
         if kani["additionalProperties"] != json!(false)

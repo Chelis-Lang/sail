@@ -471,7 +471,10 @@ mod tests {
 
     /// A client that goes away must not leave a Kani run holding its project
     /// for up to `timeout_ms`: end of input cancels it (SIGINT at the CLI).
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     #[test]
     fn end_of_input_cancels_a_kani_run_in_flight() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -573,9 +576,15 @@ mod tests {
                 "runtime_capabilities",
                 #[cfg(unix)]
                 "runtime_execute",
-                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                #[cfg(any(
+                    all(target_os = "linux", target_arch = "x86_64"),
+                    all(target_os = "macos", target_arch = "aarch64")
+                ))]
                 "kani_verify",
-                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                #[cfg(any(
+                    all(target_os = "linux", target_arch = "x86_64"),
+                    all(target_os = "macos", target_arch = "aarch64")
+                ))]
                 "kani_health",
             ]
         );

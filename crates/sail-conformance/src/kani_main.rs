@@ -28,11 +28,15 @@ pub(crate) const USAGE: &str = "usage:
   --sail PATH   the `sail` binary (default: next to this binary)
   --stock-runtime DIR
                 stock Kani, the oracle, as `ci/kani-fetch.py --bundle-pin
-                engine/kani/bundle-linux.json` installs it
-                (default $SAIL_CACHE_DIR/kani-stock-0.68.0-linux-x86_64)
-  Linux x86-64 only.";
+                engine/kani/bundle-<linux|macos>.json` installs it
+                (default $SAIL_CACHE_DIR/kani-stock-0.68.0-<host>, such as
+                kani-stock-0.68.0-linux-x86_64)
+  Native Linux x86-64 and macOS arm64 only.";
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod imp {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
@@ -368,8 +372,14 @@ pub(crate) fn main(args: &[String]) -> Result<ExitCode, String> {
         println!("{USAGE}");
         return Ok(ExitCode::SUCCESS);
     }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     return imp::main(args);
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-    Err("Kani conformance runs on Linux x86-64 only".into())
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    Err("Kani conformance runs on native Linux x86-64 and macOS arm64 only".into())
 }

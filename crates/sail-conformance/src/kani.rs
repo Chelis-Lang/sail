@@ -15,24 +15,24 @@
 //! [`compare::KaniVerdict`]. Sail making no claim where direct Kani claims
 //! one is a downgrade, counted on its own and never as `same`.
 //!
-//! The runner (`runner`, Linux only) drives both sides. The Sail side is an
+//! The runner (`runner`, Linux and macOS) drives both sides. The Sail side is an
 //! adapter: today it is one `sail verify --backend kani` call per harness;
 //! a batch executor replaces only that adapter. The fault arm (`fault`)
 //! installs a stand-in `cbmc` and requires that no fault ever yields a
 //! Sail success or a cached result.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod batch;
 pub mod compare;
 pub mod corpus;
 pub mod record;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod strict_json;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod fault;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod runner;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod stock;
 
 pub use compare::{KaniComparison, KaniVerdict, classify, compare};
@@ -97,7 +97,7 @@ impl Error {
             message: message.into(),
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn arm(message: impl Into<String>) -> Self {
         Self {
             code: "SAIL6322",

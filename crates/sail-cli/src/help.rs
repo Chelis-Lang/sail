@@ -110,7 +110,8 @@ USAGE:
     sail engine install|status --backend kani [--output json]
     sail engine install [--from PATH] [--output json]
 
-Experimental Kani setup supports native Linux x86-64 and requires Python 3.11+.
+Experimental Kani setup supports native Linux x86-64 and macOS arm64 and
+requires Python 3.11+.
 It authenticates the original tool payloads without executing their installers.
 Prepare dependencies with `cargo fetch --locked` before fresh offline checks.
 
