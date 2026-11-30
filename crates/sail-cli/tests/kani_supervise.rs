@@ -949,11 +949,12 @@ esac"#
         if clone3 {
             std::fs::write(run.directory.join(supervise::CLONE3_MARK), b"")?;
         }
+        let wait = if clone3 { "" } else { WAIT_FOR_SEED };
         let driver = run.root.join("driver");
         std::fs::write(
             &driver,
             format!(
-                "#!/bin/bash\n{WAIT_FOR_SEED}cd \"$WORK\" && ulimit -S -n 777 && umask 027 && echo input | cbmc --json-ui \"$GOTO\" 'two words' ''\necho \"cbmc $?\"\n"
+                "#!/bin/bash\n{wait}cd \"$WORK\" && ulimit -S -n 777 && umask 027 && echo input | cbmc --json-ui \"$GOTO\" 'two words' ''\necho \"cbmc $?\"\n"
             ),
         )?;
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))?;
