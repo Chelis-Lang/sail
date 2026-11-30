@@ -110,8 +110,7 @@ fork shrinks to the rest.
   s2n-quic-core inputs identical across a bump, simulated) but would print
   hashes stock never prints in property names and check descriptions. It is
   not part of this decision and would need its own ADR.
-- macOS bundles are not built yet; the Mac spike (S9) decides whether they
-  are needed.
+- macOS bundles are required (amendment below).
 
 ## Amendment: release 2 (2026-11-28)
 
@@ -196,3 +195,15 @@ six Kani library archives rebuilt against them (`libkani.rlib`,
 `kani-compiler`, CBMC, `goto-cc`, `goto-instrument` and every Rust library
 are byte-identical to release 1.
 
+
+## Amendment 2026-11-30: macOS arm64 bundle
+
+macOS arm64 is required for v0.4.0 (ADR 0180's amendment). The fork's
+aarch64-apple-darwin bundle ships on a new tag, `sail-kani-0.68.0-3`, built
+from the same fork source; `sail-kani-0.68.0-2`'s assets are never changed.
+Sail pins each host's bundle separately and selects the pin for the host it
+was built for. The determinism claim (byte-identical CBMC input across
+repeated builds) is re-validated on an EC2 Mac before the pin is accepted,
+and the release's Mac conformance runs against stock Kani 0.68.0's
+`kani-0.68.0-aarch64-apple-darwin` as the oracle. The arm64 binaries keep
+their ad-hoc signatures: Sail stages them byte for byte and never re-signs.
