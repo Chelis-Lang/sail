@@ -82,7 +82,9 @@ pub(super) fn spawn(
         }
         let cgroup = rustix::fs::open(
             leaf,
-            rustix::fs::OFlags::PATH | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::CLOEXEC,
             rustix::fs::Mode::empty(),
         )?;
         let (error_read, error_write) = std::io::pipe()?;
