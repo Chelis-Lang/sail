@@ -465,6 +465,7 @@ fn a_signal_after_complete_results_is_mirrored_and_recorded()
 }
 
 /// Whether a process recorded by a test script in `name` still runs.
+#[cfg(target_os = "macos")]
 fn still_running(run: &Run, name: &str) -> Result<bool, Box<dyn std::error::Error>> {
     let pid = std::fs::read_to_string(run.root.join(name))?;
     Ok(Command::new("kill")
@@ -474,13 +475,32 @@ fn still_running(run: &Run, name: &str) -> Result<bool, Box<dyn std::error::Erro
         .success())
 }
 
+/// A command line naming `run`'s root, so a descendant started by its
+/// script can be found whether or not the script got to record its pid.
+fn marked_sleep(run_root: &str) -> String {
+    format!("perl -e 'sleep 1000' sail-test-marker {run_root}")
+}
+
+/// Whether any process started with [`marked_sleep`] for `run` still runs.
+fn marked_running(run: &Run) -> Result<bool, Box<dyn std::error::Error>> {
+    let pattern = format!("sail-test-marker {}", run.root.display());
+    Ok(Command::new("pgrep")
+        .args(["-f", &pattern])
+        .stdout(Stdio::null())
+        .status()?
+        .success())
+}
+
 #[test]
 fn sails_deadline_kills_a_hang_and_its_descendants() -> Result<(), Box<dyn std::error::Error>> {
-    let run = setup(
-        "hang",
-        r#"sleep 1000 & echo $! > "$COMPLETE.child"; exec sleep 1000"#,
-        1_000,
-    )?;
+    // The marker names the directory the run is set up in.
+    let root = std::env::temp_dir().join(format!("sail-kani-sup-hang-{}", std::process::id()));
+    let script = format!(
+        "{} & exec sleep 1000",
+        marked_sleep(&root.to_string_lossy())
+    );
+    let run = setup("hang", &script, 1_000)?;
+    assert_eq!(run.root, root);
     let started = std::time::Instant::now();
     let output = run.command("cbmc", true).output()?;
     assert!(started.elapsed() < std::time::Duration::from_secs(30));
@@ -491,7 +511,7 @@ fn sails_deadline_kills_a_hang_and_its_descendants() -> Result<(), Box<dyn std::
     // deadline freezes and kills the whole group, which leaves nothing.
     let expected = u64::from(cfg!(target_os = "linux"));
     assert_eq!(record.leftover_processes, Some(expected));
-    assert!(!still_running(&run, "complete.json.child")?);
+    assert!(!marked_running(&run)?);
     let verdict = supervise::verdict::Supervision::load(&run.directory).judge(&run.goto, None);
     assert!(
         matches!(
@@ -527,10 +547,11 @@ fn killed_by_the_driver(
         .stdout(Stdio::null())
         .process_group(0)
         .spawn()?;
-    // Count from the stand-in's first record, not from a slow first start.
+    // Count from the stand-in's first record, not from a slow first start
+    // (macOS can stall a fresh exec for tens of seconds under load).
     let started = std::time::Instant::now();
     while run.records().map_or(true, |records| records.is_empty())
-        && started.elapsed() < std::time::Duration::from_secs(10)
+        && started.elapsed() < std::time::Duration::from_secs(120)
     {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -1383,13 +1404,21 @@ mod macos {
         let spike = format!("exec perl -e '{{ my $x = q(a) x (256 << 20); }} {PRINT} exit 0;'");
         let run = sampled("mac-spike", &spike, false)?;
         let output = run.command("cbmc", true).output()?;
-        assert_eq!(output.status.code(), Some(0));
-        assert_eq!(output.stdout, COMPLETE.as_bytes());
         let record = run.one()?;
-        assert_eq!(
-            (record.oom_events, record.oom_kill_events),
-            (Some(1), Some(0))
-        );
+        // A sample can land inside the spike and end the tree; otherwise the
+        // tool exits 0 and its lifetime peak reports the spike. Either is
+        // out of memory.
+        if record.oom_kill_events == Some(1) {
+            assert_eq!(output.status.signal(), Some(9));
+            assert_eq!(record.oom_events, Some(1));
+        } else {
+            assert_eq!(output.status.code(), Some(0));
+            assert_eq!(output.stdout, COMPLETE.as_bytes());
+            assert_eq!(
+                (record.oom_events, record.oom_kill_events),
+                (Some(1), Some(0))
+            );
+        }
         let verdict = Supervision::load(&run.directory).judge(&run.goto, Some(1));
         assert_eq!(outcome(&verdict), Some(Outcome::OutOfMemory), "{verdict:?}");
         Ok(())
@@ -1437,13 +1466,17 @@ mod macos {
     /// A deadline reaches a three-level tree: nothing survives.
     #[test]
     fn the_deadline_kills_a_three_level_tree() -> Result<(), Box<dyn std::error::Error>> {
-        let tree = r#"bash -c 'bash -c "sleep 1000 & echo \$! > \"$COMPLETE.child\"; wait" & wait' & exec sleep 1000"#;
-        let run = setup("mac-tree", tree, 1_500)?;
+        let root =
+            std::env::temp_dir().join(format!("sail-kani-sup-mac-tree-{}", std::process::id()));
+        let marked = super::marked_sleep(&root.to_string_lossy()).replace('\'', "\\\"");
+        let tree = format!(r#"bash -c 'bash -c "{marked} & wait" & wait' & exec sleep 1000"#);
+        let run = setup("mac-tree", &tree, 1_500)?;
+        assert_eq!(run.root, root);
         let output = run.command("cbmc", true).output()?;
         assert_eq!(output.status.signal(), Some(9));
         let record = run.one()?;
         assert!(record.deadline_fired);
-        assert!(!still_running(&run, "complete.json.child")?);
+        assert!(!super::marked_running(&run)?);
         let verdict = Supervision::load(&run.directory).judge(&run.goto, None);
         assert_eq!(outcome(&verdict), Some(Outcome::Timeout), "{verdict:?}");
         Ok(())
@@ -1462,7 +1495,8 @@ mod macos {
         let mut child = run.command("cbmc", true).stdout(Stdio::null()).spawn()?;
         let marker = run.root.join("complete.json.child");
         let started = std::time::Instant::now();
-        while !marker.exists() && started.elapsed() < std::time::Duration::from_secs(10) {
+        // A precondition, not a timing claim: macOS can stall a fresh exec.
+        while !marker.exists() && started.elapsed() < std::time::Duration::from_secs(120) {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         child.kill()?;
