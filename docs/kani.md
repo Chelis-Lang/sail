@@ -81,8 +81,11 @@ sail verify --backend kani --workspace -Z stubbing -Z function-contracts \
 
 Each batch records every harness's wall time beside the project's kept target.
 The next parallel batch starts the harnesses with a recorded time longest
-first, so a long harness is not left to start last. Harnesses without a
-recorded time follow in Kani's own order. The order changes only when each
+first, so a long harness is not left to start last. A project's first
+parallel batch on a new target, such as a fresh checkout at another path,
+uses the times of the most recently checked other target with the same tools
+that knows any of its harnesses. Harnesses without a recorded time follow in
+Kani's own order. The order changes only when each
 harness starts: the harnesses that run and the results are the same.
 
 Use `--project DIR` for another project and `--cargo-home DIR` for its prepared

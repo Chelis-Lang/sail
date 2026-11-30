@@ -124,7 +124,9 @@ by source location before scheduling them. Passing them in another order
 changes nothing except that Cargo rebuilds the harness crate. Ordering from
 prior per-harness times (now reported as `duration_ms`) needs a change in the
 Kani fork (ADR 0187's repository), such as honoring an order file. S1's batch
-shape passed without it.
+shape passed without it. (Superseded: ADR 0187's `--harness-order` now starts parallel batches
+longest first from the target's, or on a cold target a sibling target's,
+recorded times.)
 
 ## Consequences
 
