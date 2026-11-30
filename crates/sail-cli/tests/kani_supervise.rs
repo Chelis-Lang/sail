@@ -1463,6 +1463,49 @@ mod macos {
         Ok(())
     }
 
+    /// A fork-and-exit chain left in the group, each member gone by the time
+    /// a sweep reaches it, is never a clean run with no leftovers. The chain
+    /// is compiled C, as perl forks too slowly to outrun a sweep, and runs
+    /// for a second under the tool, so fork tracking has many exited
+    /// members for each sweep round to check.
+    #[test]
+    fn a_fork_and_exit_chain_is_never_clean() -> Result<(), Box<dyn std::error::Error>> {
+        const CHAIN: &str = "#include <time.h>\n#include <unistd.h>\n\
+            int main(void) { time_t end = time(0) + 4; while (time(0) < end) { \
+            pid_t pid = fork(); if (pid < 0) _exit(1); if (pid > 0) _exit(0); } return 0; }\n";
+        let build = std::env::temp_dir().join(format!("sail-kani-chain-{}", std::process::id()));
+        std::fs::create_dir_all(&build)?;
+        std::fs::write(build.join("chain.c"), CHAIN)?;
+        let compiled = Command::new("cc")
+            .args(["-O2", "-o"])
+            .arg(build.join("chain"))
+            .arg(build.join("chain.c"))
+            .status()?;
+        assert!(compiled.success());
+        let script = format!(
+            r#"R=${{COMPLETE%/*}}; "{}" sail-test-marker "$R" </dev/null >/dev/null 2>&1 & sleep 1; cat "$COMPLETE"; exit 0"#,
+            build.join("chain").display()
+        );
+        for attempt in 0..10 {
+            let run = setup(&format!("mac-chain-{attempt}"), &script, 60_000)?;
+            let output = run.command("cbmc", true).output()?;
+            assert_eq!(output.stdout, COMPLETE.as_bytes());
+            let record = run.one()?;
+            assert_ne!(record.leftover_processes, Some(0), "{attempt}: {record:?}");
+            let verdict = Supervision::load(&run.directory).judge(&run.goto, None);
+            assert!(!verdict.clean(), "{attempt}: {verdict:?}");
+            // Let a chain the sweep could not stop end before the next run.
+            let started = std::time::Instant::now();
+            while super::marked_running(&run)?
+                && started.elapsed() < std::time::Duration::from_secs(30)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&build);
+        Ok(())
+    }
+
     /// A deadline reaches a three-level tree: nothing survives.
     #[test]
     fn the_deadline_kills_a_three_level_tree() -> Result<(), Box<dyn std::error::Error>> {

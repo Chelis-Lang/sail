@@ -229,23 +229,33 @@ impl Swept {
 
 /// Freeze, verify and kill every live process of `scope`'s group, every live
 /// tracked process and every descendant of a stopped one.
+///
+/// The sweep has converged only when a round stops nothing new and lists
+/// exactly what the round before it listed. A process that forks and exits
+/// over and over (a fork-and-exit chain) can be gone by the time each round
+/// reaches it, so a round that stops nothing proves nothing on its own; but
+/// a chain always has a live member, which is listed, so two equal
+/// listings mean every live member listed was already stopped or is not
+/// ours.
 pub(super) fn sweep(table: &dyn ProcTable, scope: &Scope, tracked: &BTreeMap<u32, u64>) -> Swept {
     let mut stopped: BTreeMap<u32, Info> = BTreeMap::new();
     let mut ignored: BTreeSet<(u32, u64)> = BTreeSet::new();
     let mut unobserved: Option<String> = None;
     let mut converged = false;
+    let mut previous: Option<BTreeSet<u32>> = None;
     for _ in 0..ROUNDS {
-        let mut candidates: BTreeSet<u32> = BTreeSet::new();
+        let mut listed: BTreeSet<u32> = BTreeSet::new();
         let mut listings = vec![table.group(scope.pgid)];
         listings.extend(stopped.keys().map(|pid| table.children(*pid)));
         for listing in listings {
             match listing {
-                Ok(pids) => candidates.extend(pids),
+                Ok(pids) => listed.extend(pids),
                 Err(error) => {
                     unobserved.get_or_insert(error);
                 }
             }
         }
+        let mut candidates = listed.clone();
         candidates.extend(tracked.keys());
         let mut new = false;
         for pid in candidates {
@@ -263,10 +273,11 @@ pub(super) fn sweep(table: &dyn ProcTable, scope: &Scope, tracked: &BTreeMap<u32
                 }
             }
         }
-        if !new {
+        if !new && previous.as_ref() == Some(&listed) {
             converged = true;
             break;
         }
+        previous = Some(listed);
     }
     if !converged {
         unobserved.get_or_insert_with(|| format!("processes kept appearing for {ROUNDS} rounds"));
@@ -332,7 +343,18 @@ fn freeze(
         return Frozen::Skipped;
     }
     if !belongs(&info, scope, tracked, stopped) {
-        ignored.insert((pid, info.start_us));
+        // Only a mismatch that cannot change is remembered: the user, the
+        // start time and a tracked pid's start time are fixed for the life
+        // of a process, but its group and parent are not, and a process not
+        // yet in the sweep may belong once its parent is stopped.
+        let permanent = info.uid != scope.uid
+            || info.start_us < scope.not_before_us
+            || tracked
+                .get(&pid)
+                .is_some_and(|start_us| *start_us != info.start_us);
+        if permanent {
+            ignored.insert((pid, info.start_us));
+        }
         // A tracked pid with a new start time is a reused pid: the tracked
         // process is gone. Anything else in the pinned group is ours.
         let ours = info.pgid == scope.pgid && scope.mismatch == Mismatch::Unobserved;
@@ -745,6 +767,11 @@ mod tests {
         fail_listing: bool,
         /// Replace this pid with a new process after it is stopped.
         reuse_after_stop: Option<u32>,
+        /// A fork-and-exit chain's current member: each time its identity is
+        /// read it has already forked its successor (the next pid) and exited.
+        chain: RefCell<Option<u32>>,
+        /// This process calls `setsid` just before its identity is first read.
+        setsid_on_info: Option<u32>,
     }
 
     fn info(process: u32, parent: u32, group: u32, start_us: u64) -> Info {
@@ -824,6 +851,31 @@ mod tests {
         }
 
         fn info(&self, pid: u32) -> Lookup<Info> {
+            if self.setsid_on_info == Some(pid)
+                && let Some(process) = self.processes.borrow_mut().get_mut(&pid)
+            {
+                process.info.pgid = pid;
+            }
+            let head = *self.chain.borrow();
+            if head == Some(pid) {
+                let next = {
+                    let mut processes = self.processes.borrow_mut();
+                    let Some(process) = processes.get_mut(&pid) else {
+                        return Lookup::Gone;
+                    };
+                    // Exited and reaped at once, as by launchd.
+                    process.killed = true;
+                    Info {
+                        pid: pid + 1,
+                        ppid: pid,
+                        start_us: process.info.start_us + 1,
+                        ..process.info
+                    }
+                };
+                self.add(next);
+                *self.chain.borrow_mut() = Some(pid + 1);
+                return Lookup::Gone;
+            }
             match self.processes.borrow().get(&pid) {
                 Some(process) if !process.killed && !process.zombie => Lookup::Found(process.info),
                 _ => Lookup::Gone,
@@ -1025,6 +1077,37 @@ mod tests {
         assert!(table.live(106) && table.live(107));
         let signals = table.signals.borrow();
         assert!(signals.iter().all(|(pid, _)| *pid == 101), "{signals:?}");
+    }
+
+    /// A fork-and-exit chain is gone each time a round reaches it, but it
+    /// is never converged on: every listing names a different member.
+    #[test]
+    fn a_fork_and_exit_chain_is_never_a_converged_zero() {
+        let table = Fake::default();
+        table.add(info(100, 1, 100, 500));
+        table.add(info(1_000, 100, 100, 1_100));
+        *table.chain.borrow_mut() = Some(1_000);
+        let swept = sweep(&table, &scope(100), &BTreeMap::new());
+        assert_eq!(swept.count(), None, "{swept:?}");
+        assert!(table.signals.borrow().is_empty());
+    }
+
+    /// A process that leaves the group just before it is checked, and whose
+    /// parent is stopped later in the same round, is caught in the next.
+    #[test]
+    fn a_setsid_child_of_a_later_stopped_parent_is_killed() {
+        let table = Fake {
+            setsid_on_info: Some(800),
+            ..Fake::default()
+        };
+        table.add(info(100, 1, 100, 500));
+        // The parent's pid is above the child's: pids wrapped.
+        table.add(info(900, 100, 100, 2_000));
+        table.add(info(800, 900, 100, 2_100));
+        let swept = sweep(&table, &scope(100), &BTreeMap::new());
+        assert_eq!(swept.count(), Some(2), "{swept:?}");
+        assert!(!table.live(800) && !table.live(900));
+        assert!(table.live(100));
     }
 
     #[test]
