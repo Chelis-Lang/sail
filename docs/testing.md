@@ -362,8 +362,9 @@ options. Parity and the named variance set are in
 [ADR 0181](decisions/0181-kani-parity-and-outcomes.md), the harness, fault arm
 and tiers in [ADR 0183](decisions/0183-kani-conformance-harness.md), and the
 results in the [validation record](validation/kani-conformance.md). Stock
-against the fork, the stage path, Cargo's build-directory hash, check order and
-the vtable-size description are mapped, and Sail's warm kept target may omit
+against the fork, the stage path, Cargo's build-directory hash, check order
+(with `Check N:` numbers and failed-check order), CBMC's solver rounds and the
+vtable-size description are mapped, and Sail's warm kept target may omit
 build output; see [ADR 0184](decisions/0184-kani-run-modes.md) and the
 [run-modes record](validation/kani-run-modes.md). Sail's integrity
 supervisor's three driver-environment entries are mapped too

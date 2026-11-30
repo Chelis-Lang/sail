@@ -60,16 +60,33 @@ The mutation suite found it on Vest (`vest-logic-003`,
 [record](validation/mutation-suite.md)). Any other status flip is still a
 difference.
 
-### Kani fork vtable sanity-check description
+### Kani fork output differences
 
 The experimental Kani backend runs Sail's Kani fork; stock Kani 0.68.0 is its
-oracle ([ADR 0187](decisions/0187-kani-deterministic-output-fork.md)). The
-description of Kani's internal "Correct CBMC vtable size" sanity check prints
-the MIR type with `Display`; stock prints `Debug` of its kind, with rustc
-table indices that change from run to run. Stock-versus-fork comparison masks
-only descriptions that start "Correct CBMC vtable size"; their status,
-location and every other check stay exact
+oracle ([ADR 0187](decisions/0187-kani-deterministic-output-fork.md)). Every
+verdict, every check's status and the exit code match stock, as do check
+locations and descriptions apart from the stage path and the vtable check
+below. The stock-versus-fork comparison
+([ADR 0184](decisions/0184-kani-run-modes.md)) maps exactly these five
+differences and nothing else:
+
+| What differs | Why | How the comparison maps it |
+|---|---|---|
+| Check order: export `id`s, printed `Check N:` numbers and the order of the summary's failed checks | The fork writes the symbol table sorted by name, so CBMC reports properties in another order | Each check is matched to one with identical fields, as a multiset, then renumbered (`fork:check order`) |
+| CBMC solver rounds: the number and sizes of rounds, from `Running propositional reduction` to the round's result and timing lines | Rounds follow the order in which properties are decided | Solver-round lines are exempt |
+| The description of Kani's internal "Correct CBMC vtable size" sanity check | The fork prints the MIR type with `Display`; stock prints `Debug` of its kind, with rustc table indices that change from run to run | Only descriptions that start "Correct CBMC vtable size" on both sides are masked; their status and location stay exact |
+| The tool stage path in library check locations | Stock and the fork are installed in different stages | Both stage paths, absolute or relative to the package, compare as one token (`fork:stage path`) |
+| Cargo's build-directory hash for the harness crate | The hash covers the compiler, which differs between stock's and the fork's `kani-compiler` | Mapped (`fork:build directory hash`) |
+
+Within one stage, check order stays exact. A user comparing `sail verify
+--backend kani` with `cargo kani` sees the same checks and verdicts, but the
+same check can carry a different `Check N:` number
 ([record](validation/kani-fork.md)).
+
+Separately from the fork, Sail builds in a kept per-project target
+([ADR 0186](decisions/0186-kani-batch-executor.md)), so like a warm `cargo kani`
+it may omit compiler diagnostics and `Compiling` lines a fresh build prints;
+it never adds or changes one (`sail:kept-target build`).
 
 ### Kani integrity supervision (downgrade only)
 

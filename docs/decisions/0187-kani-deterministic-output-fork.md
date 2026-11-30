@@ -54,6 +54,13 @@ reproducible run to run (two stock runs of the arrayvec pilot agree on it for
 lead admits it as a diagnostic-only difference: the stock-versus-fork
 comparison masks exactly descriptions starting "Correct CBMC vtable size" and
 nothing else, and any status difference on those checks remains a failure.
+(Correction, 2026-11-30: it is the one difference in check text. The fork's
+sorted symbol table also changes check order, so `Check N:` numbers, export
+ids, the summary's failed-check order and CBMC's solver rounds differ, and
+the stage path and Cargo's build-directory hash differ with the installation.
+[ADR 0184](0184-kani-run-modes.md) maps all five; the
+[divergences register](../divergences.md#kani-fork-output-differences) lists
+them.)
 
 **Runtime and oracle.** Sail's Kani runtime is the fork's Linux x86-64
 release bundle, built by the fork's `sail-bundle.yml` the way upstream's
@@ -90,7 +97,9 @@ fork shrinks to the rest.
   embedded build date and host. CBMC, `goto-cc`, `goto-instrument` and all
   Rust libraries are byte-identical to stock.
 - Conformance (W3) compares Sail's fork-backed results with direct stock Kani
-  and names the vtable description as the one masked field.
+  and names the vtable description as the one masked text field; ADR 0184
+  maps check order, solver rounds, the stage path and the build-directory
+  hash as well.
 - Every Kani upgrade costs a cherry-pick, two measurements and a bundle
   build. The bundle workflow ran in under six minutes on a hosted runner.
 - Exact-bytes keys still miss across checkout paths when a project compiles
