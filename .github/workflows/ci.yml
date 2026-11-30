@@ -1,6 +1,13 @@
 name: ci
 
-# Every push and PR to main or the release branch runs the six required checks.
+# Hosted CI runs once per merge-ready head (ADR 0195). A ready (non-draft)
+# PR to main or the release branch runs the six required checks; a draft PR
+# runs nothing, and `CI completion` fails until it is marked ready. A PR that
+# changes only docs/, book/ or top-level Markdown skips the solver,
+# conformance, end-to-end and GitHub Action jobs; the workspace gate and book
+# still run. A push to main runs only when dependency, toolchain or image
+# inputs change, and then only the cache-saving jobs: branch protection is
+# strict, so the merged tree is the tested PR tree.
 # Jobs after the authorship check run inside the CI image
 # (ci/Dockerfile, ADR 0013), through ci/run.sh, the same steps `ci/local.sh`
 # runs locally. CI serves rapid iteration: each job should finish in about
@@ -10,18 +17,29 @@ name: ci
 # `host` check) are local-only.
 
 on:
-  push:
-    branches: [main, release/0.1.0]
   pull_request:
     branches: [main, release/0.1.0]
-  workflow_dispatch:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+    # Inputs of the rust-cache keys, the corpus cache and the CI image.
+    paths:
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .cargo/**
+      - corpus/corpus.toml
+      - corpus/toolchain.toml
+      - ci/Dockerfile
+      - engine/verus/**
+      - .github/workflows/ci.yml
+      - .github/workflows/image.yml
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -30,16 +48,22 @@ env:
 jobs:
   completion:
     name: CI completion
-    if: ${{ always() }}
+    if: ${{ always() && github.event_name == 'pull_request' }}
     needs: [no-ai-authorship, image, workspace-gate, solver-tests, end-to-end, conformance, book]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Require a ready pull request
+        if: ${{ github.event.pull_request.draft }}
+        run: |
+          echo "::error::Draft pull requests do not run CI; mark it ready for review to run the required checks."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Require successful execution of every gate
         env:
+          SCOPE: ${{ needs.no-ai-authorship.outputs.scope }}
           AUTHORSHIP: ${{ needs.no-ai-authorship.result }}
           IMAGE: ${{ needs.image.result }}
           GATE: ${{ needs.workspace-gate.result }}
@@ -47,13 +71,16 @@ jobs:
           E2E: ${{ needs.end-to-end.result }}
           CONFORMANCE: ${{ needs.conformance.result }}
           BOOK: ${{ needs.book.result }}
-        run: bash ci/check-completion.sh "$AUTHORSHIP" "$IMAGE" "$GATE" "$SOLVER" "$E2E" "$CONFORMANCE" "$BOOK"
+        run: bash ci/check-completion.sh "$SCOPE" "$AUTHORSHIP" "$IMAGE" "$GATE" "$SOLVER" "$E2E" "$CONFORMANCE" "$BOOK"
 
   no-ai-authorship:
     # Required check name; must match `cargo xtask protect-main`.
     name: No AI authorship markers
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,9 +104,24 @@ jobs:
             # New branch, force push, or manual run: scan full history.
             scripts/check-ai-markers.sh all "$SHA"
           fi
+      - name: Select the change scope (full, docs or cache)
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            scope="$(bash ci/change-scope.sh "$EVENT" "$PR_BASE" "$PR_HEAD")"
+          else
+            scope="$(bash ci/change-scope.sh "$EVENT")"
+          fi
+          echo "Change scope: $scope"
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
 
   book:
     name: Documentation book
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -94,6 +136,7 @@ jobs:
       - run: python3 scripts/check-book-links.py target/book
 
   image:
+    if: ${{ !github.event.pull_request.draft }}
     permissions:
       contents: read
       packages: write
@@ -126,6 +169,7 @@ jobs:
     # and fault injection.
     name: Solver tests
     needs: [no-ai-authorship, image]
+    if: ${{ needs.no-ai-authorship.outputs.scope == 'full' || needs.no-ai-authorship.outputs.scope == 'cache' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -149,10 +193,11 @@ jobs:
       - run: ci/run.sh solver
 
   end-to-end:
-    # Preserve the required check name and reject failed, cancelled or skipped phases.
+    # Preserve the required check name and reject failed, cancelled or skipped
+    # phases; a documentation-only PR must instead have skipped every phase.
     name: End to end
-    if: ${{ always() }}
-    needs: [e2e-legacy, e2e-managed, e2e-managed-copies, e2e-managed-native, e2e-scripts, e2e-repair, e2e-output, e2e-flags, e2e-loader]
+    if: ${{ always() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+    needs: [no-ai-authorship, e2e-legacy, e2e-managed, e2e-managed-copies, e2e-managed-native, e2e-scripts, e2e-repair, e2e-output, e2e-flags, e2e-loader]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -161,6 +206,7 @@ jobs:
           persist-credentials: false
       - name: Require successful execution of all end-to-end phases
         env:
+          SCOPE: ${{ needs.no-ai-authorship.outputs.scope }}
           LEGACY: ${{ needs.e2e-legacy.result }}
           MANAGED: ${{ needs.e2e-managed.result }}
           MANAGED_COPIES: ${{ needs.e2e-managed-copies.result }}
@@ -170,13 +216,14 @@ jobs:
           OUTPUT: ${{ needs.e2e-output.result }}
           FLAGS: ${{ needs.e2e-flags.result }}
           LOADER: ${{ needs.e2e-loader.result }}
-        run: bash ci/check-e2e.sh "$LEGACY" "$MANAGED" "$MANAGED_COPIES" "$MANAGED_NATIVE" "$SCRIPTS" "$REPAIR" "$OUTPUT" "$FLAGS" "$LOADER"
+        run: bash ci/check-e2e.sh "$SCOPE" "$LEGACY" "$MANAGED" "$MANAGED_COPIES" "$MANAGED_NATIVE" "$SCRIPTS" "$REPAIR" "$OUTPUT" "$FLAGS" "$LOADER"
 
   e2e-build:
     # The release binaries every e2e phase runs, built once per CI run
     # rather than once per phase (issue #112).
     name: End to end (build)
     needs: [no-ai-authorship, image]
+    if: ${{ needs.no-ai-authorship.outputs.scope == 'full' || needs.no-ai-authorship.outputs.scope == 'cache' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -195,7 +242,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ci/run.sh e2e-build target/e2e-bin
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - if: ${{ needs.no-ai-authorship.outputs.scope == 'full' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: e2e-bin
           path: target/e2e-bin/e2e-bin.tar
@@ -206,6 +254,7 @@ jobs:
     # `sail verify` against `cargo verus verify` on a fresh project.
     name: End to end (legacy)
     needs: [no-ai-authorship, image, e2e-build]
+    if: ${{ needs.no-ai-authorship.outputs.scope == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -233,6 +282,7 @@ jobs:
     # loop (ADR 0046), then unchanged-call replay and its misses (ADR 0082).
     name: End to end (output)
     needs: [no-ai-authorship, image, e2e-build]
+    if: ${{ needs.no-ai-authorship.outputs.scope == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -268,6 +318,7 @@ jobs:
     # without proof reuse (ADR 0046).
     name: End to end (flags)
     needs: [no-ai-authorship, image, e2e-build]
+    if: ${{ needs.no-ai-authorship.outputs.scope == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -303,6 +354,7 @@ jobs:
     # plain Cargo-Verus's output (ADR 0046).
     name: End to end (loader)
     needs: [no-ai-authorship, image, e2e-build]
+    if: ${{ needs.no-ai-authorship.outputs.scope == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -337,6 +389,7 @@ jobs:
     # Complete target receipts and persistent CLI/MCP verification jobs.
     name: End to end (managed)
     needs: [no-ai-authorship, image, e2e-build]
+    if: ${{ needs.no-ai-authorship.outputs.scope == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -371,6 +424,7 @@ jobs:
     # Each fresh workspace establishes and reuses only its own proof receipts.
     name: End to end (managed copies)
     needs: [no-ai-authorship, image, e2e-build]
+    if: ${{ needs.no-ai-authorship.outputs.scope == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -405,6 +459,7 @@ jobs:
     # Fresh plain output and actual same-PATH native compiler replacement.
     name: End to end (managed native)
     needs: [no-ai-authorship, image, e2e-build]
+    if: ${{ needs.no-ai-authorship.outputs.scope == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -440,6 +495,7 @@ jobs:
     # dev-dependency scripts, on a project of its own.
     name: End to end (scripts)
     needs: [no-ai-authorship, image, e2e-build]
+    if: ${{ needs.no-ai-authorship.outputs.scope == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -475,6 +531,7 @@ jobs:
     # acceptance and late compiler errors.
     name: End to end (repair)
     needs: [no-ai-authorship, image, e2e-build]
+    if: ${{ needs.no-ai-authorship.outputs.scope == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -516,6 +573,7 @@ jobs:
     # phase vs plain Verus.
     name: Conformance
     needs: [no-ai-authorship, image]
+    if: ${{ needs.no-ai-authorship.outputs.scope == 'full' || needs.no-ai-authorship.outputs.scope == 'cache' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -555,6 +613,7 @@ jobs:
   # CI image, and a lint of every workflow and of the action's use.
   workflow-lint:
     name: Workflow lint
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -568,7 +627,8 @@ jobs:
     # (ci/github-action-archive.sh) and verifies a fresh fixture, saving its
     # caches under a key private to this run.
     name: GitHub Action (cold)
-    needs: [e2e-build]
+    needs: [no-ai-authorship, e2e-build]
+    if: ${{ needs.no-ai-authorship.outputs.scope == 'full' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -713,7 +773,7 @@ jobs:
     # write token, and GitHub's own eviction still applies.
     name: GitHub Action (cache cleanup)
     needs: [action-cold, action-restored]
-    if: ${{ always() }}
+    if: ${{ always() && needs.action-cold.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

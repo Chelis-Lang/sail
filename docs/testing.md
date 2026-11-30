@@ -270,7 +270,15 @@ matrix header records additional project flags in `extra_verus_args_by_project`.
 CI builds the release binaries once, then runs nine independent jobs. Each
 job retains the existing ten-minute hard limit. The required `End to end`
 aggregate accepts only nine successful results: failure, cancellation and a
-skipped job all fail the aggregate.
+skipped job all fail the aggregate. The one exception is a pull request that
+changes only `docs/`, `book/` or top-level Markdown (`ci/change-scope.sh`,
+ADR 0195): then all nine phases must have been skipped.
+
+Hosted CI runs on ready pull requests only; a draft runs nothing and its
+`CI completion` fails until it is marked ready. Pushes to `main` run only the
+cache-saving jobs, and only when dependency, toolchain, corpus or image inputs
+change. `ci/test-completion.sh` (part of the workspace gate) checks the scope
+selection and both aggregates.
 
 | `ci/local.sh e2e PHASE` | Scope | Image |
 |---|---|---|
