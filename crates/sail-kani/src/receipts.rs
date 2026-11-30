@@ -673,4 +673,4 @@ pub(crate) fn refused_replay(status: Status, reason: String) -> Status {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

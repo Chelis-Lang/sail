@@ -454,3 +454,254 @@ fn the_store_applies_a_manifest_harness_timeout_or_turns_off()
     assert_eq!(settings(&[]), None);
     Ok(())
 }
+
+/// A receipt replay's attempt in `directory`, or a live one.
+fn replay_attempt(directory: PathBuf, hit: bool) -> Attempt<'static> {
+    Attempt {
+        exit: 0,
+        stdout: Vec::new(),
+        export: Vec::new(),
+        supervision: Supervision::load(&directory.join("supervision")),
+        scope_leftovers: None,
+        store: StoreSummary::default(),
+        receipt: if hit {
+            Status::Hit {
+                key: "k".into(),
+                receipt: "r".into(),
+                original_capture: "/old".into(),
+                closure_paths: 1,
+            }
+        } else {
+            crate::receipts::Prepared::ineligible("live")
+        },
+        prepared: None,
+        project: directory.clone(),
+        cargo_home: directory.clone(),
+        discovered: None,
+        directory,
+    }
+}
+
+fn refused(status: &Status) -> Option<&str> {
+    match status {
+        Status::NotStored { replay_refused, .. } => replay_refused.as_deref(),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_refused_replay_runs_live_and_records_why() -> Result<(), Box<dyn std::error::Error>> {
+    let root = directory()?;
+    let admit = |attempt: &Attempt<'_>| -> Result<(PathBuf, Status), Error> {
+        if attempt.exit == 7 {
+            return Err(refuse("replayed captures fail admission"));
+        }
+        Ok((attempt.directory.clone(), attempt.receipt.clone()))
+    };
+    for (case, exit, accepted) in [
+        ("admission", 7, Ok(())),
+        (
+            "route",
+            0,
+            Err("the replayed solver route disagrees".to_owned()),
+        ),
+    ] {
+        let replay = root.join(case);
+        std::fs::create_dir(&replay)?;
+        let mut first = replay_attempt(replay.clone(), true);
+        first.exit = exit;
+        let live = root.join(format!("{case}-live"));
+        let (directory, status) = replay_or_live(
+            &first,
+            admit,
+            |_, _| accepted.clone(),
+            || Ok(replay_attempt(live.clone(), false)),
+        )?;
+        assert_eq!(directory, live, "{case}");
+        let reason = refused(&status).ok_or("no recorded refusal")?;
+        assert!(
+            reason.contains(if exit == 7 { "admission" } else { "route" }),
+            "{case}: {reason}"
+        );
+        assert!(!replay.exists(), "{case}: the replay was not set aside");
+        assert!(
+            root.join(format!("{case}.replay-refused-0")).is_dir(),
+            "{case}"
+        );
+    }
+
+    // An accepted replay stands, and a live first attempt is admitted as is:
+    // neither runs the driver again.
+    for hit in [true, false] {
+        let first = root.join(format!("kept-{hit}"));
+        std::fs::create_dir(&first)?;
+        let (directory, _) = replay_or_live(
+            &replay_attempt(first.clone(), hit),
+            admit,
+            |_, _| Ok(()),
+            || Err(refuse("the driver ran again")),
+        )?;
+        assert_eq!(directory, first);
+    }
+    // A live first attempt's own refusal is not retried.
+    let failing = root.join("failing");
+    std::fs::create_dir(&failing)?;
+    let mut first = replay_attempt(failing, false);
+    first.exit = 7;
+    assert!(
+        replay_or_live(&first, admit, |_, _| Ok(()), || Err(refuse("retried")))
+            .is_err_and(|error| error.to_string().contains("fail admission"))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_replayed_batch_with_a_non_receiptable_harness_is_refused()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = directory()?;
+    let run = Supervision::load(&root.join("supervision"));
+    let harness = |observation: Result<Observation, crate::Error>| Checked {
+        decoded: crate::Harness {
+            name: "h".into(),
+            native_status: "Success".into(),
+            native_exit_status: None,
+            duration_ms: None,
+            goto_file: Some("/target/h.out".into()),
+            observation,
+        },
+        attributes: None,
+        supervision: Verdict::Clean {
+            peak_memory_bytes: None,
+            cbmc_ms: None,
+            memory: crate::supervise::Memory::Cgroup,
+            replayed: false,
+        },
+        replayed: true,
+    };
+    let batch = |harnesses| Batch {
+        directory: root.clone(),
+        harnesses,
+        discovered: Discovered::default(),
+        cgroup: None,
+        scope_leftovers: None,
+        store: StoreSummary::default(),
+        receipt: Status::Off,
+    };
+    // No harness is vacuously acceptable; a harness without an admitted
+    // result, or without a supervised solver route, is not.
+    assert!(accept_batch(&batch(Vec::new()), None, &run).is_ok());
+    assert!(
+        accept_batch(
+            &batch(vec![harness(Err(crate::refuse("no result")))]),
+            None,
+            &run
+        )
+        .is_err()
+    );
+    let (exit, stdout, export) = recorded("solver_cadical")?;
+    let observation = crate::decode("harnesses::solver_cadical", exit, &stdout, &export)?;
+    assert!(accept_batch(&batch(vec![harness(Ok(observation))]), None, &run).is_err());
+    Ok(())
+}
+
+/// A recorded exit status, stdout and export.
+type Recorded = (i32, Vec<u8>, Vec<u8>);
+
+/// Kani 0.68.0's own records for one run-modes harness.
+fn recorded(harness: &str) -> Result<Recorded, Box<dyn std::error::Error>> {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus/kani/run-modes/recorded")
+        .join(harness);
+    Ok((
+        std::fs::read_to_string(directory.join("exit"))?
+            .trim()
+            .parse()?,
+        std::fs::read(directory.join("stdout"))?,
+        std::fs::read(directory.join("export.json"))?,
+    ))
+}
+
+#[test]
+fn a_replayed_harness_without_its_supervised_route_is_refused()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = directory()?;
+    let (exit, stdout, export) = recorded("solver_cadical")?;
+    let observation = crate::decode("harnesses::solver_cadical", exit, &stdout, &export)?;
+    let captured = Captured {
+        directory: root.clone(),
+        observation,
+        attributes: Attributes {
+            unwind: None,
+            solver: None,
+            stubs: Vec::new(),
+            verified_stubs: Vec::new(),
+        },
+        supervision: Verdict::Clean {
+            peak_memory_bytes: None,
+            cbmc_ms: None,
+            memory: crate::supervise::Memory::Cgroup,
+            replayed: false,
+        },
+        cgroup: None,
+        store: StoreSummary::default(),
+        receipt: Status::Off,
+    };
+    // The evidence itself is admitted; only the route is missing.
+    captured.bounded_evidence(None)?;
+    let run = Supervision::load(&root.join("supervision"));
+    assert!(
+        accept_single(&captured, None, &run)
+            .is_err_and(|reason| reason.contains("solver route disagrees"))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_receipt_whose_captures_cannot_be_restored_runs_live() -> Result<(), Box<dyn std::error::Error>>
+{
+    let observations = serde_json::to_vec(&RunObservations {
+        scope_leftovers: None,
+        cbmc_store_used: false,
+    })?;
+    for (case, blobs) in [
+        // The receipt lacks its run observations.
+        ("observations", vec![("exit".to_owned(), b"0\n".to_vec())]),
+        // The restored exit status is unreadable.
+        (
+            "exit",
+            vec![
+                ("run-observations.json".to_owned(), observations.clone()),
+                ("exit".to_owned(), b"zero\n".to_vec()),
+            ],
+        ),
+    ] {
+        let root = directory()?.canonicalize()?;
+        let store = crate::receipts::Store::open(&root)?;
+        let prepared = crate::receipts::tests::current_receipt(&store, &root, &blobs)
+            .map_err(|error| error.to_string())?;
+        let captures = root.join("captures");
+        std::fs::DirBuilder::new().mode(0o700).create(&captures)?;
+        let destination = captures.join("run");
+        let directory = new_directory(&destination)?;
+        let looked = lookup(
+            &prepared,
+            directory,
+            &destination,
+            &AtomicBool::new(false),
+            MAX_CAPTURE_BYTES,
+            &root,
+            &root,
+        )?;
+        let Looked::Live(live, Some(status)) = looked else {
+            return Err(format!("{case}: a broken receipt was not refused for a live run").into());
+        };
+        assert_eq!(live, destination, "{case}");
+        assert!(refused(&status).is_some(), "{case}");
+        assert!(
+            live.join("home").is_dir() && live.join("tmp").is_dir(),
+            "{case}"
+        );
+        assert!(captures.join("run.replay-refused-0").is_dir(), "{case}");
+    }
+    Ok(())
+}

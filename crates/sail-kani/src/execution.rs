@@ -1223,42 +1223,89 @@ pub fn run(
         MAX_CAPTURE_BYTES,
         true,
     )?;
+    replay_or_live(
+        &first,
+        |attempt| admit_single(target, request, attempt, cancel),
+        |captured, attempt| accept_single(captured, request.unwind, &attempt.supervision),
+        || {
+            attempt(
+                stage,
+                check,
+                target,
+                request,
+                destination,
+                cancel,
+                MAX_CAPTURE_BYTES,
+                false,
+            )
+        },
+    )
+}
+
+/// Admit `first`. When it is a receipt replay that admission or `accept`
+/// refuses, set its capture aside and admit a live attempt instead, which
+/// records why the replay was refused. A refused replay never becomes a
+/// result or a refusal of its own.
+fn replay_or_live<'s, T>(
+    first: &Attempt<'s>,
+    admit: impl Fn(&Attempt<'s>) -> Result<T, Error>,
+    accept: impl FnOnce(&T, &Attempt<'s>) -> Result<(), String>,
+    live: impl FnOnce() -> Result<Attempt<'s>, Error>,
+) -> Result<T, Error> {
     if !first.receipt.hit() {
-        return admit_single(target, request, &first, cancel);
+        return admit(first);
     }
-    let directory = first.directory.clone();
-    let reason = match admit_single(target, request, &first, cancel) {
-        Ok(captured) => match captured.bounded_evidence(request.unwind) {
-            Ok(_)
-                if pinned_receipt_solver(
-                    &first.supervision,
-                    captured.observation.harness_metadata["goto_file"].as_str(),
-                    &captured.observation.mode.solver,
-                ) =>
-            {
-                return Ok(captured);
-            }
-            Ok(_) => "the replayed solver route disagrees with the export".to_owned(),
-            Err(error) => error.to_string(),
+    let reason = match admit(first) {
+        Ok(result) => match accept(&result, first) {
+            Ok(()) => return Ok(result),
+            Err(reason) => reason,
         },
         Err(error) => error.to_string(),
     };
-    set_aside(&directory)?;
-    let mut live = attempt(
-        stage,
-        check,
-        target,
-        request,
-        destination,
-        cancel,
-        MAX_CAPTURE_BYTES,
-        false,
-    )?;
+    set_aside(&first.directory)?;
+    let mut live = live()?;
     live.receipt = crate::receipts::refused_replay(
         crate::receipts::Prepared::ineligible("not yet recorded"),
         reason,
     );
-    admit_single(target, request, &live, cancel)
+    admit(&live)
+}
+
+/// Whether a replayed single harness may stand: its evidence is admitted and
+/// the supervised solver route agrees with the export.
+fn accept_single(
+    captured: &Captured,
+    unwind: Option<u32>,
+    run: &Supervision,
+) -> Result<(), String> {
+    captured
+        .bounded_evidence(unwind)
+        .map_err(|error| error.to_string())?;
+    if pinned_receipt_solver(
+        run,
+        captured.observation.harness_metadata["goto_file"].as_str(),
+        &captured.observation.mode.solver,
+    ) {
+        Ok(())
+    } else {
+        Err("the replayed solver route disagrees with the export".to_owned())
+    }
+}
+
+/// Whether a replayed batch may stand: every harness is receiptable.
+fn accept_batch(batch: &Batch, unwind: Option<u32>, run: &Supervision) -> Result<(), String> {
+    if batch
+        .harnesses
+        .iter()
+        .all(|checked| checked.receiptable(unwind, run))
+    {
+        Ok(())
+    } else {
+        Err(
+            "a replayed harness lacks a completed result or a matching supervised solver route"
+                .to_owned(),
+        )
+    }
 }
 
 fn admit_single(
@@ -1368,41 +1415,23 @@ pub fn run_batch(
         MAX_BATCH_CAPTURE_BYTES,
         true,
     )?;
-    if !first.receipt.hit() {
-        return admit_batch(target, request, &first, cancel);
-    }
-    let directory = first.directory.clone();
-    let reason = match admit_batch(target, request, &first, cancel) {
-        Ok(batch)
-            if batch
-                .harnesses
-                .iter()
-                .all(|checked| checked.receiptable(request.unwind, &first.supervision)) =>
-        {
-            return Ok(batch);
-        }
-        Ok(_) => {
-            "a replayed harness lacks a completed result or a matching supervised solver route"
-                .to_owned()
-        }
-        Err(error) => error.to_string(),
-    };
-    set_aside(&directory)?;
-    let mut live = attempt(
-        stage,
-        check,
-        target,
-        request,
-        destination,
-        cancel,
-        MAX_BATCH_CAPTURE_BYTES,
-        false,
-    )?;
-    live.receipt = crate::receipts::refused_replay(
-        crate::receipts::Prepared::ineligible("not yet recorded"),
-        reason,
-    );
-    admit_batch(target, request, &live, cancel)
+    replay_or_live(
+        &first,
+        |attempt| admit_batch(target, request, attempt, cancel),
+        |batch, attempt| accept_batch(batch, request.unwind, &attempt.supervision),
+        || {
+            attempt(
+                stage,
+                check,
+                target,
+                request,
+                destination,
+                cancel,
+                MAX_BATCH_CAPTURE_BYTES,
+                false,
+            )
+        },
+    )
 }
 
 fn admit_batch(

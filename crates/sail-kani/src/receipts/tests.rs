@@ -1027,3 +1027,36 @@ fn a_module_outside_every_package_binds_its_alternatives() -> Result {
     assert!(!current());
     Ok(())
 }
+
+/// A keyed request under `root` whose one receipt is current and holds a
+/// pinned solver route and `blobs`, for the execution layer's replay
+/// fallback tests.
+pub(crate) fn current_receipt<'s>(
+    store: &'s Store,
+    root: &Path,
+    blobs: &[(String, Vec<u8>)],
+) -> Result<Prepared<'s>> {
+    let target = root.join("target");
+    std::fs::DirBuilder::new().mode(0o700).create(&target)?;
+    let key = store::sha256(root.display().to_string().as_bytes());
+    let mut blobs = blobs.to_vec();
+    blobs.push(solver_capture(&[])?);
+    let absent = root.join("absent");
+    let closure = vec![Entry {
+        probe: Probe::File,
+        path: absent.display().to_string(),
+        digest: closure::ABSENT.into(),
+    }];
+    store.publish(&receipt(&key, closure, 1, &blobs)?, &blobs)?;
+    Ok(Prepared {
+        store,
+        key,
+        started: SystemTime::now(),
+        target,
+        workspace_root: root.to_path_buf(),
+        manifests: Vec::new(),
+        members: Vec::new(),
+        stage: root.to_path_buf(),
+        tool_path: String::new(),
+    })
+}
