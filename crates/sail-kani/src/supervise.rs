@@ -35,6 +35,7 @@ pub mod launch;
 mod output;
 pub(crate) mod selection;
 mod standin;
+pub(crate) use standin::Exited;
 pub mod store;
 mod tee;
 pub mod verdict;

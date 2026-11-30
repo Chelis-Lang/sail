@@ -2185,6 +2185,9 @@ fn capture_bounded(
         .as_mut()
         .ok_or_else(|| refuse("missing original child"))?;
     let pid = Pid::from_child(child);
+    // Wakes as soon as the driver exits; the captures are still checked at
+    // least every 10 ms while it runs.
+    let exited = crate::supervise::Exited::open(child.id());
     loop {
         if cancel.load(Ordering::SeqCst) || Instant::now() >= deadline {
             return Err(refuse("execution cancelled or timed out"));
@@ -2210,7 +2213,7 @@ fn capture_bounded(
         {
             break;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        exited.wait(Duration::from_millis(10));
     }
     match rustix::process::kill_process_group(pid, Signal::KILL) {
         Ok(()) | Err(rustix::io::Errno::SRCH) => {}

@@ -1110,13 +1110,13 @@ const SAMPLE: Duration = Duration::from_millis(200);
 
 /// Waits for a child's exit. On Linux a pidfd wakes the observer as soon as
 /// the child exits; elsewhere, or when no pidfd can be opened, it polls.
-struct Exited {
+pub(crate) struct Exited {
     #[cfg(target_os = "linux")]
     pidfd: Option<rustix::fd::OwnedFd>,
 }
 
 impl Exited {
-    fn open(pid: u32) -> Self {
+    pub(crate) fn open(pid: u32) -> Self {
         #[cfg(target_os = "linux")]
         {
             let pidfd = i32::try_from(pid)
@@ -1143,7 +1143,7 @@ impl Exited {
             reason = "the portable wait uses the same interface"
         )
     )]
-    fn wait(&self, wait: Duration) {
+    pub(crate) fn wait(&self, wait: Duration) {
         #[cfg(target_os = "linux")]
         if let Some(pidfd) = &self.pidfd {
             let timeout = rustix::event::Timespec {
