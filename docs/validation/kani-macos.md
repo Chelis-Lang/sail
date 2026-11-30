@@ -23,20 +23,42 @@ remain the qualification gates.
 | Check | Result |
 |---|---|
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| `sail-kani`, `sail-api`, `sail-mcp`, `sail-conformance`, `sail-bench` | 504 passed, 2 skipped |
-| `sail-kani --features fault-injection` | 152 passed |
-| `kani_supervise` (unix and macOS cases) | 22 passed, three runs |
-| `kani_supervise --features kani-fault-injection` | 23 passed, three runs; injected tracking and footprint failures are never clean |
-| `sail-solve` Kani and MCP tests | 33 passed |
+| `sail-kani`, `sail-api`, `sail-mcp`, `sail-conformance`, `sail-bench` | 509 passed, 2 skipped |
+| `sail-kani --features fault-injection` | 157 passed |
+| `kani_supervise` (unix and macOS cases) | 26 passed in each of nine runs but one; that run had one failure of `sails_deadline_kills_a_hang_and_its_descendants` (1.0 s), which did not recur |
+| `kani_supervise --features kani-fault-injection` | 27 passed, three runs; injected tracking, footprint and lifetime-footprint failures are never clean |
+| `sail-solve` tests matching `kani` and the `mcp` binary; the `SAIL6306` CLI test | 14 passed; 1 passed |
 | `ci/test-kani-{bundle,toolchain,install,fetch}.py` under Python 3.12 | pass, including `renamex_np(RENAME_EXCL)` refusing an existing destination |
-| `ci/run.sh host` | clippy clean; nextest 1,709 passed, 16 failed, 60 skipped. Every Kani test passed. The 16 failures (daemon, shared cache, temporal, symbolic, edit-session, no-reuse and MCP handshake tests) also fail on the base commit `cd27d859` on this host, run in isolation (19 failed there) |
+| `ci/run.sh host` | clippy clean; nextest 1,715 passed, 20 failed, 60 skipped. The 13 daemon, shared cache, temporal, symbolic, edit-session and no-reuse failures that also fail in isolation fail at the base commit `cd27d859` too (14 failed there). The other seven pass in isolation: two `receipts` tests (an existing temporary directory), the MCP handshake, the stand-in's sampled-spike unit test (a sample landed inside the spike; the test now accepts that outcome) and two `kani_supervise` tests whose 60 s deadline fired during a macOS exec stall |
 
 Under a full workspace run macOS held fresh `exec` calls for up to about
 45 seconds (processes sat at 32 KiB resident before their first
 instruction). Kani tests that read a pid file or waited 10 s for a first
 record failed until they were changed to find descendants by a command-line
 marker and to wait up to 120 s for readiness. None of those failures came
-from the supervision code.
+from the supervision code. The deadline tests now require the descendant's
+pid, recorded by its parent right after the fork, and set the run up again
+with a longer deadline if the deadline fired before the fork.
+
+A compiled fork-and-exit chain (each member forks and exits at once) left
+in the tool's group made the sweep record zero leftovers and a clean run on
+every attempt before the sweep required a repeated listing; it is never
+clean now (`a_fork_and_exit_chain_is_never_clean`, ten attempts per run).
+A chain that also held the tool's standard output kept the stand-in reading
+until the chain ended, past Sail's deadline. A read that waits 5 s after the
+sweep now ends forwarding, as no claim
+(`a_chain_holding_the_output_does_not_hold_the_stand_in`); forwarding blocked
+on a slow driver is not cut short (`a_slow_driver_gets_every_byte`).
+
+Each review fix was reverted alone on this host, and its test failed:
+the repeated-listing convergence, group retirement, the permanent-mismatch
+cache, the reaped-children peak, events without the lifetime footprint, the
+deadline tests' ready descendant, the `SAIL6306` prefix and the held-output
+bound. The review's adversarial probes, re-run against the branch: the
+compiled chain was clean 0 of 10 times (10 of 10 before), and the longest
+stand-in took 6.6 s (19.7 s before). With a 5 s deadline it took at most
+6.2 s (21 s before). Double fork with `setsid`, `daemon(3)`, the fork storm, the deadline
+storm and a killed stand-in still leave no survivor and no clean run.
 
 ## Platform facts measured
 
@@ -81,4 +103,6 @@ gone. Only an uncatchable signal ends it, so the harness timeout sends
   60-commit replay and the two-crate workspace; ADR 0187 determinism; cold,
   warm and seed timings against stock.
 - A clean `cargo install sail-solve` on a Mac with only the Command Line
-  Tools.
+  Tools, and one with Xcode alone and `SDKROOT` set (libproc's bindgen
+  build looks for the SDK at `SDKROOT`, else at the Command Line Tools'
+  path).
