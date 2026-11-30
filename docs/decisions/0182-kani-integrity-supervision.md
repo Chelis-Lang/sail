@@ -60,10 +60,14 @@ and adds no dependency or layering edge.
 `systemd-run --user --scope -p Delegate=yes -p MemoryMax=<budget>
 -p MemorySwapMax=0 -p OOMPolicy=continue`. The launcher moves itself into a
 `driver` leaf of the delegated scope and enables the memory controller below
-it. Each supervised process gets its own leaf `<tool>-<pid>` with
+it. Each `cbmc` process gets its own leaf `cbmc-<pid>` with
 `memory.max` set to the per-harness limit, swap off and `memory.oom.group`,
 so a kill takes the whole tool process tree and is counted in that leaf's
-`memory.events`. `OOMPolicy=continue` keeps one kill from stopping the
+`memory.events`. A `goto-instrument` process stays in the `driver` leaf,
+under the scope's cap, and its record says `memory: driver_leaf`: exit,
+signal, deadline and descendants are supervised as without delegation (the
+stand-in is the child subreaper), and a kernel kill shows as a signal, which
+the rule refuses. See the 2026-11-30 amendment. `OOMPolicy=continue` keeps one kill from stopping the
 others. Sail remembers a successful delegation probe in the kept target for
 the same boot, user session and launcher identities. Each run still
 requires its own delegation evidence. If actual scope setup or evidence
@@ -185,3 +189,28 @@ Kani.
   starts a parallel batch's harnesses longest first by the previous batch's
   times, so the two compose: the driver starts long harnesses first and the
   memory gate admits them.
+
+## Amendment 2026-11-30: cold-path supervision cost
+
+A native cold A/B decomposition on 2026-11-30 (`c7i.8xlarge`, `us-east-2`,
+source `51b147ab`, archive sha256
+`d8a3ea8cacf3713f5b7442947ab2ad82aa2dfdfc1d177dc43bf3c4f66b0006bf`, kept
+outside the repository) put Sail's per-tool-process cost at about
+8-9 ms of serial time, about 5 ms of it the per-process cgroup leaf (mkdir,
+three control writes, enter, leave, drain, rmdir). Run-modes starts 58
+`goto-instrument` processes for 18 `cbmc` ones, so the leaf alone was most of
+its +25% cold gap.
+
+- **Leaf only for `cbmc`.** No verdict, store entry or receipt reads a
+  `goto-instrument` process's memory limit, events or peak: the rule's memory
+  clause concerns CBMC, and the store keys and replays only `cbmc`. In a
+  delegated run, `goto-instrument` therefore runs in the `driver` leaf with
+  the record's memory mode `driver_leaf` (new). Its exit status, signal,
+  Sail's deadline and leftover processes are still observed (the stand-in is
+  the child subreaper, as in an undelegated run), and a missing observation
+  is still no claim. Its memory is bounded by the run's scope, as its own
+  leaf's default limit (the whole budget) bounded it before; an
+  out-of-memory kill shows as a signal and the harness is no claim. A `cbmc`
+  record in `driver_leaf` mode is refused. CBMC's leaf, limit, events, peak,
+  admission and store eligibility are unchanged.
+

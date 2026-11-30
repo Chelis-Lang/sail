@@ -106,6 +106,8 @@ memory, crash or incomplete. With a user systemd manager that delegates
 cgroups, the run is a scope capped at `--memory-max SIZE` (default: host
 memory less a tenth or 2 GiB, whichever is larger) and each CBMC process a
 cgroup capped at `--harness-memory-max SIZE` (default: the whole budget).
+`goto-instrument` processes stay in the driver's cgroup, under the run's cap,
+with exit, signal, deadline and leftover-process supervision.
 CBMC processes start only when their previous peak fits the budget, longest
 first. Sizes take `K`, `M`, `G` or `T`. Where delegation is unavailable, for
 example in a container, Sail prints `warning[SAIL6342]` and supervises

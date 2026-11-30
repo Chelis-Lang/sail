@@ -159,6 +159,10 @@ impl Findings {
                 record.oom_kill_events.unwrap_or(0)
             ));
         }
+        if tool == "cbmc" && record.memory == Some(Memory::DriverLeaf) {
+            self.reasons
+                .push("cbmc ran without its own memory leaf".into());
+        }
         if record.memory == Some(Memory::Cgroup)
             && (record.oom_events.is_none() || record.oom_kill_events.is_none())
         {

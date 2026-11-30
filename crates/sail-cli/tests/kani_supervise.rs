@@ -484,6 +484,76 @@ fn a_delegated_leaf_enforces_memory_and_records_the_kill() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// With a delegated user scope (skipped where none can be made):
+/// `goto-instrument` runs in the driver's leaf with no leaf of its own, its
+/// leftovers are still found and killed, and `cbmc` keeps its own leaf. The
+/// forwarded bytes, statuses and verdict are those of a leaf per process.
+#[test]
+fn goto_instrument_shares_the_driver_leaf_and_cbmc_keeps_its_own()
+-> Result<(), Box<dyn std::error::Error>> {
+    let supervisor = Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise"));
+    if let Err(reason) = supervise::launch::available(supervisor) {
+        eprintln!("skipped: {reason}");
+        return Ok(());
+    }
+    let script = r#"if [[ "$(basename "$0")" == goto-instrument ]]; then
+  sleep 1000 >/dev/null 2>&1 &
+  echo instrumented; exit 0
+fi
+cat "$COMPLETE"; exit 0"#;
+    let run = setup("shared-leaf", script, 60_000)?;
+    let driver = run.root.join("driver");
+    std::fs::write(
+        &driver,
+        "#!/bin/bash
+goto-instrument --json-ui \"$GOTO\"\necho \"gi $?\"\ncbmc --json-ui \"$GOTO\"\necho \"cbmc $?\"\n",
+    )?;
+    std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))?;
+    let mut command = supervise::launch::command(supervisor, &run.directory, &driver, 4 << 30)?;
+    command.env_clear();
+    supervise::launch::session(&mut command);
+    let output = command
+        .env("PATH", format!("{}:/usr/bin:/bin", run.bin.display()))
+        .env("GOTO", &run.goto)
+        .env("COMPLETE", run.root.join("complete.json"))
+        .env(supervise::ENV_REAL_BIN, &run.real)
+        .env(supervise::ENV_DIRECTORY, &run.directory)
+        .stdin(Stdio::null())
+        .output()?;
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("instrumented\ngi 0\n{COMPLETE}cbmc 0\n")
+    );
+    assert!(matches!(
+        supervise::read_cgroup(&run.directory),
+        Some(Cgroup::Delegated { .. })
+    ));
+    let mut records = run.records()?;
+    records.sort_by(|a, b| a.tool.cmp(&b.tool));
+    let [cbmc, instrument] = records.as_slice() else {
+        return Err(format!("{records:?}").into());
+    };
+    assert_eq!(instrument.tool, "goto-instrument");
+    assert_eq!(instrument.memory, Some(Memory::DriverLeaf));
+    assert_eq!(instrument.leftover_processes, Some(1));
+    assert_eq!(instrument.exit_code, Some(0));
+    assert!(
+        instrument.supervised && instrument.finished,
+        "{instrument:?}"
+    );
+    assert_eq!(cbmc.memory, Some(Memory::Cgroup));
+    assert_eq!((cbmc.oom_events, cbmc.oom_kill_events), (Some(0), Some(0)));
+    assert!(cbmc.output.as_ref().is_some_and(|output| output.complete));
+    // A leftover makes the harness no-claim, exactly as with a leaf of its own.
+    assert!(
+        !supervise::verdict::Supervision::load(&run.directory)
+            .judge(&run.goto, Some(1))
+            .clean()
+    );
+    assert_eq!(supervise::launch::clean(&run.directory), Some(0));
+    Ok(())
+}
+
 /// Every entry file in a test run's store.
 fn entries(run: &Run) -> usize {
     let Ok(shards) = std::fs::read_dir(

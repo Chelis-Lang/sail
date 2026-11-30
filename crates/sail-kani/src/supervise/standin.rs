@@ -83,6 +83,14 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
     }
 }
 
+/// Whether `tool` runs in a cgroup leaf of its own in a delegated run. Only
+/// `cbmc` does: its memory limit, events and peak feed the verdict and the
+/// store; every other tool stays in the driver's leaf (ADR 0182).
+#[cfg(target_os = "linux")]
+fn own_leaf(tool: &str) -> bool {
+    tool == "cbmc"
+}
+
 fn copy_argv(args: &[OsString]) -> Vec<String> {
     args.iter()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -491,6 +499,12 @@ impl<'a> Session<'a> {
         }
         #[cfg(target_os = "linux")]
         let (leaf, home) = match &cgroup {
+            // Memory supervision matters for CBMC; a leaf per millisecond-scale
+            // `goto-instrument` only adds its setup and teardown to every start.
+            Cgroup::Delegated { .. } if !own_leaf(tool) => {
+                record.memory = Some(Memory::DriverLeaf);
+                (None, None)
+            }
             Cgroup::Delegated { root } => {
                 let root = Path::new(root);
                 let leaf = super::cgroup::Leaf::create(
