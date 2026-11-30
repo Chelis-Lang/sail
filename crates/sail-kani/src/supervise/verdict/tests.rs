@@ -462,3 +462,75 @@ fn goto_instrument_in_the_driver_leaf_keeps_the_verdict() -> Result<(), Box<dyn 
     );
     Ok(())
 }
+
+/// An unfinished `cbmc` record, with or without the stand-in's timeout mark,
+/// judged with or without the driver's timeout report.
+fn interrupted(
+    name: &str,
+    marked: bool,
+    driver_timeout: bool,
+) -> Result<Verdict, Box<dyn std::error::Error>> {
+    let root = directory(name)?;
+    let mut cbmc = clean("cbmc", 2);
+    cbmc.finished = false;
+    cbmc.ended_unix_ms = None;
+    cbmc.exit_code = None;
+    cbmc.output = None;
+    for record in [clean("goto-instrument", 1), cbmc] {
+        let path = super::records(&root).join(format!("{}-{}.json", record.tool, record.pid));
+        std::fs::write(&path, serde_json::to_vec(&record)?)?;
+        if marked && record.tool == "cbmc" {
+            std::fs::write(path.with_extension(super::super::HARNESS_TIMEOUT_MARK), b"")?;
+        }
+    }
+    let verdict = Supervision::load(&root).judge_reported(Path::new(GOTO), None, driver_timeout);
+    std::fs::remove_dir_all(root)?;
+    Ok(verdict)
+}
+
+#[test]
+fn kanis_harness_timeout_is_a_timeout_only_with_the_stand_ins_mark_and_the_drivers_report()
+-> Result<(), Box<dyn std::error::Error>> {
+    let timed_out = interrupted("kani-timeout", true, true)?;
+    assert_eq!(outcome(&timed_out), Some(Outcome::Timeout), "{timed_out:?}");
+    assert!(
+        timed_out
+            .message()
+            .is_some_and(|message| message.contains("Kani's harness timeout was due")),
+        "{timed_out:?}"
+    );
+    // Either piece alone leaves the unfinished record a crash.
+    for (name, marked, reported) in [
+        ("kani-timeout-unmarked", false, true),
+        ("kani-timeout-unreported", true, false),
+        ("kani-timeout-neither", false, false),
+    ] {
+        let verdict = interrupted(name, marked, reported)?;
+        assert_eq!(
+            outcome(&verdict),
+            Some(Outcome::Crash),
+            "{name}: {verdict:?}"
+        );
+        assert!(
+            verdict
+                .message()
+                .is_some_and(|message| message.contains("has no final evidence")),
+            "{name}: {verdict:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_timeout_mark_does_not_change_a_finished_record() -> Result<(), Box<dyn std::error::Error>> {
+    let root = directory("kani-timeout-finished")?;
+    for record in [clean("goto-instrument", 1), clean("cbmc", 2)] {
+        let path = super::records(&root).join(format!("{}-{}.json", record.tool, record.pid));
+        std::fs::write(&path, serde_json::to_vec(&record)?)?;
+        std::fs::write(path.with_extension(super::super::HARNESS_TIMEOUT_MARK), b"")?;
+    }
+    let verdict = Supervision::load(&root).judge_reported(Path::new(GOTO), Some(7), true);
+    std::fs::remove_dir_all(root)?;
+    assert!(verdict.clean(), "{verdict:?}");
+    Ok(())
+}

@@ -270,6 +270,7 @@ mod tests {
             store: Some(policy.clone()),
             solver_policy: Some(SolverPolicy::Select),
             capture_checks: false,
+            harness_timeout_ms: None,
         };
         let mut training = policy.clone();
         training.namespace = measurement_namespace(&policy.namespace);

@@ -115,7 +115,10 @@ tools' bytes unchanged and records how each process ended. A harness gets a
 result only when its CBMC process exited normally with complete output, no
 signal, no out-of-memory kill and nothing left running, before Sail's
 deadline; otherwise it has no claim (`SAIL6340`), labelled timeout, out of
-memory, crash or incomplete. With a user systemd manager that delegates
+memory, crash or incomplete. When Kani's own `--harness-timeout` kills a CBMC
+process, Sail labels it a timeout as Kani does, provided the supervisor saw the
+process still running when the timeout was due and Kani reported the timeout;
+otherwise an interrupted process is a crash. With a user systemd manager that delegates
 cgroups, the run is a scope capped at `--memory-max SIZE` (default: host
 memory less a tenth or 2 GiB, whichever is larger) and each CBMC process a
 cgroup capped at `--harness-memory-max SIZE` (default: the whole budget).
@@ -373,7 +376,8 @@ result and its assumptions.
 with zero failed unwind checks does not quantify its distance from the bound.
 A batch can retain a timeout from the Kani export alongside a distinct
 supervision outcome. For example, Kani can report a timeout while Sail records
-a crash because the process evidence is incomplete. That row has no claim and
+a crash because the process evidence is incomplete and the supervisor has no
+evidence that the process was still running when Kani's timeout was due. That row has no claim and
 its evidence tier remains null.
 
 ## Experimental MCP tools

@@ -85,7 +85,17 @@ pub struct Config {
     /// Capture the live ordinary arm's complete checks for acceptance.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub capture_checks: bool,
+    /// Kani's effective `--harness-timeout`, when the run has one Sail can
+    /// read. A `cbmc` stand-in still running when it is due leaves a
+    /// [`HARNESS_TIMEOUT_MARK`] beside its record, as the driver's kill on
+    /// timeout cannot be caught.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_timeout_ms: Option<u64>,
 }
+
+/// Extension of the mark a `cbmc` stand-in leaves beside its record when
+/// Kani's harness timeout is due while it still runs.
+pub const HARNESS_TIMEOUT_MARK: &str = "harness-timeout";
 
 /// The stand-in's action for the named policy.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -246,6 +256,10 @@ pub struct Record {
     pub solver_choice: Option<SolverChoice>,
     /// The record is final: the process ended and every field is observed.
     pub finished: bool,
+    /// The stand-in was still running when Kani's harness timeout was due:
+    /// its [`HARNESS_TIMEOUT_MARK`] exists. Read from the mark, never stored.
+    #[serde(skip)]
+    pub harness_timeout_reached: bool,
 }
 
 /// What the result store did for one `cbmc` process.
@@ -420,6 +434,7 @@ fn read_tool_config(directory: &Path) -> Result<Config, String> {
         store: None,
         solver_policy: None,
         capture_checks: false,
+        harness_timeout_ms: None,
     })
 }
 
@@ -552,6 +567,7 @@ mod tests {
             }),
             solver_policy: Some(SolverPolicy::Select),
             capture_checks: true,
+            harness_timeout_ms: Some(3_000),
         };
         std::fs::write(directory.join(CONFIG), serde_json::to_vec(&full)?)?;
         assert_eq!(read_config(&directory)?, full);
@@ -563,6 +579,7 @@ mod tests {
                 store: None,
                 solver_policy: None,
                 capture_checks: false,
+                harness_timeout_ms: None,
                 ..full.clone()
             }
         );

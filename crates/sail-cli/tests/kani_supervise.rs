@@ -49,6 +49,17 @@ fn setup_full(
     memory: u64,
     store: bool,
 ) -> Result<Run, Box<dyn std::error::Error>> {
+    setup_timed(name, script, deadline_ms, memory, store, None)
+}
+
+fn setup_timed(
+    name: &str,
+    script: &str,
+    deadline_ms: u64,
+    memory: u64,
+    store: bool,
+    harness_timeout_ms: Option<u64>,
+) -> Result<Run, Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("sail-kani-sup-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("real"))?;
@@ -80,6 +91,7 @@ fn setup_full(
             max_bytes: 1 << 30,
             harness_timeout_ms: None,
         }),
+        harness_timeout_ms,
     };
     let bin = supervise::prepare(
         &directory,
@@ -440,6 +452,95 @@ fn sails_deadline_kills_a_hang_and_its_descendants() -> Result<(), Box<dyn std::
             verdict,
             supervise::verdict::Verdict::NoClaim {
                 outcome: sail_api::bounded::Outcome::Timeout,
+                ..
+            }
+        ),
+        "{verdict:?}"
+    );
+    Ok(())
+}
+
+/// Run a hanging `cbmc` stand-in under Kani's harness timeout and kill it
+/// with `SIGKILL` after `kill_after`, as the driver does on timeout.
+fn killed_by_the_driver(
+    name: &str,
+    harness_timeout_ms: u64,
+    kill_after: std::time::Duration,
+) -> Result<Run, Box<dyn std::error::Error>> {
+    use std::os::unix::process::CommandExt as _;
+    let run = setup_timed(
+        name,
+        "exec sleep 60",
+        60_000,
+        1 << 30,
+        false,
+        Some(harness_timeout_ms),
+    )?;
+    let mut child = run
+        .command("cbmc", true)
+        .stdout(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    std::thread::sleep(kill_after);
+    let killed = Command::new("kill")
+        .args(["-KILL", &child.id().to_string()])
+        .status();
+    let status = child.wait()?;
+    // Then the rest of the group: the real tool the stand-in left.
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .status();
+    assert!(killed?.success());
+    assert_eq!(status.signal(), Some(9));
+    Ok(run)
+}
+
+#[test]
+fn kanis_harness_timeout_kill_is_a_timeout_not_a_crash() -> Result<(), Box<dyn std::error::Error>> {
+    let run = killed_by_the_driver("kani-timeout", 1_000, std::time::Duration::from_secs(2))?;
+    let record = run.one()?;
+    assert!(!record.finished, "{record:?}");
+    let supervision = supervise::verdict::Supervision::load(&run.directory);
+    let verdict = supervision.judge_reported(&run.goto, None, true);
+    assert!(
+        matches!(
+            verdict,
+            supervise::verdict::Verdict::NoClaim {
+                outcome: sail_api::bounded::Outcome::Timeout,
+                ..
+            }
+        ),
+        "{verdict:?}"
+    );
+    // Without the driver's own timeout report it stays a crash.
+    let unreported = supervision.judge(&run.goto, None);
+    assert!(
+        matches!(
+            unreported,
+            supervise::verdict::Verdict::NoClaim {
+                outcome: sail_api::bounded::Outcome::Crash,
+                ..
+            }
+        ),
+        "{unreported:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_kill_before_kanis_harness_timeout_stays_a_crash() -> Result<(), Box<dyn std::error::Error>> {
+    let run = killed_by_the_driver(
+        "kani-early-kill",
+        60_000,
+        std::time::Duration::from_millis(500),
+    )?;
+    let verdict =
+        supervise::verdict::Supervision::load(&run.directory).judge_reported(&run.goto, None, true);
+    assert!(
+        matches!(
+            verdict,
+            supervise::verdict::Verdict::NoClaim {
+                outcome: sail_api::bounded::Outcome::Crash,
                 ..
             }
         ),

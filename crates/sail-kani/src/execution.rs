@@ -665,20 +665,7 @@ fn store_settings(
     if policy.is_none() && crate::arguments::default_reuse_refusal(request.arguments).is_some() {
         return None;
     }
-    let manifest =
-        crate::receipts::manifest_harness_timeouts(&request.project.join("Cargo.toml")).ok()?;
-    let arguments = request
-        .arguments
-        .iter()
-        .filter_map(|argument| match argument {
-            Argument::HarnessTimeout(value) => Some(value.as_str()),
-            _ => None,
-        });
-    let mut harness_timeout_ms: Option<u64> = None;
-    for value in manifest.iter().map(String::as_str).chain(arguments) {
-        let ms = crate::supervise::store::harness_timeout_ms(value)?;
-        harness_timeout_ms = Some(harness_timeout_ms.map_or(ms, |old| old.min(ms)));
-    }
+    let harness_timeout_ms = harness_timeout(request).ok()?;
     let namespace = policy.map_or_else(
         || "default".into(),
         |(action, manifest)| {
@@ -700,6 +687,30 @@ fn store_settings(
         max_bytes: store.max_bytes,
         harness_timeout_ms,
     })
+}
+
+/// Kani's effective `--harness-timeout` in milliseconds, `None` when neither
+/// the arguments nor the manifest's Kani flag tables set one. The driver
+/// takes the option from both, so both count, and the shortest applies.
+///
+/// # Errors
+/// Sail cannot read the manifest or a value.
+fn harness_timeout(request: &Request<'_>) -> Result<Option<u64>, String> {
+    let manifest = crate::receipts::manifest_harness_timeouts(&request.project.join("Cargo.toml"))?;
+    let arguments = request
+        .arguments
+        .iter()
+        .filter_map(|argument| match argument {
+            Argument::HarnessTimeout(value) => Some(value.as_str()),
+            _ => None,
+        });
+    let mut harness_timeout_ms: Option<u64> = None;
+    for value in manifest.iter().map(String::as_str).chain(arguments) {
+        let ms = crate::supervise::store::harness_timeout_ms(value)
+            .ok_or_else(|| format!("unreadable harness timeout {value:?}"))?;
+        harness_timeout_ms = Some(harness_timeout_ms.map_or(ms, |old| old.min(ms)));
+    }
+    Ok(harness_timeout_ms)
 }
 
 /// The unwind settings the driver applies: Sail's `--unwind`, and the
@@ -829,6 +840,7 @@ fn supervise(
         solver_policy: policy.filter(|_| store.is_some()).map(|(action, _)| action),
         store,
         capture_checks,
+        harness_timeout_ms: harness_timeout(request).ok().flatten(),
     };
     let supervision = directory.join("supervision");
     let bin =
@@ -1414,6 +1426,17 @@ fn export_goto(export: &[u8]) -> Option<String> {
     }
 }
 
+/// Whether a single-harness export reports Kani's harness timeout for its
+/// only harness.
+fn export_timeout(export: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(export).is_ok_and(|value| {
+        match value["error_details"].as_array().map(Vec::as_slice) {
+            Some([only]) => only["exit_status"] == "timeout",
+            _ => false,
+        }
+    })
+}
+
 /// A receipt authenticates the actual supervised route behind the export's
 /// solver label. Ambiguity leaves the live result available without reuse.
 fn pinned_receipt_solver(run: &Supervision, goto: Option<&str>, solver: &str) -> bool {
@@ -1565,9 +1588,11 @@ fn admit_single(
         Err(_) => export_goto(&attempt.export),
     }
     .ok_or_else(|| refuse("SAIL6340: integrity supervision: the harness has no GOTO path"))?;
-    let supervision = attempt
-        .supervision
-        .judge(Path::new(&goto), decoded.as_ref().ok().map(checks));
+    let supervision = attempt.supervision.judge_reported(
+        Path::new(&goto),
+        decoded.as_ref().ok().map(checks),
+        export_timeout(&attempt.export),
+    );
     if let Some(message) = supervision.message() {
         return Err(refuse(message));
     }
@@ -1712,9 +1737,10 @@ fn admit_batch(
     let harnesses: Vec<Checked> = decoded
         .into_iter()
         .map(|mut decoded| {
-            let supervision = attempt.supervision.judge(
+            let supervision = attempt.supervision.judge_reported(
                 Path::new(decoded.goto_file.as_deref().unwrap_or_default()),
                 decoded.observation.as_ref().ok().map(checks),
+                decoded.native_exit_status.as_deref() == Some("timeout"),
             );
             let attributes = discovered.harnesses.get(&decoded.id()).cloned();
             decoded.observation = decoded.observation.and_then(|mut observation| {

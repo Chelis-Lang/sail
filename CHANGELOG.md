@@ -5,6 +5,8 @@ semantic versioning once the API is published.
 
 ## Unreleased
 
+- Experimental Kani checks label a harness that Kani's `--harness-timeout` stopped as the no-claim outcome `timeout`, as Kani reports it, instead of `crash` ([ADR 0182](docs/decisions/0182-kani-integrity-supervision.md)).
+
 - Update the shared-cache signature dependencies to address [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html). Existing signed entries remain compatible.
 - Quiet bare-metal performance setup verifies the frequency policy for every online CPU and skips offline SMT siblings.
 
