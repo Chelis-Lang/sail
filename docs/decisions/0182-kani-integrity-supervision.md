@@ -239,9 +239,9 @@ its +25% cold gap.
   so CBMC blocked on its pipe while Sail hashed (about 0.7 s per 100 MB of
   output; Firecracker emits 6.55 GB at j1). Now the forwarding thread reads
   up to 1 MiB, writes it to a duplicate of the driver's descriptor (no
-  user-space buffer, so no flush), and then moves the buffer through a
-  bounded queue of eight chunks to an evidence thread, which hashes it,
-  writes the spool and returns the buffer. The driver gets every byte before
+  user-space buffer, so no flush), and then copies the bytes read into a
+  reused buffer and moves it through a bounded queue of eight chunks to an
+  evidence thread, which hashes it, writes the spool and returns the buffer. The driver gets every byte before
   the evidence side sees it, in order; the queue blocks rather than drops.
   If the evidence thread cannot start, the old single-thread tee runs. If it
   stops, its queue closes or a buffer cannot be allocated, forwarding
