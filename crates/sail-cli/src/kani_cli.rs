@@ -17,6 +17,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod health;
+
 /// Longest admitted child-process budget, in milliseconds (24 hours).
 const MAX_TIMEOUT_MS: u64 = 86_400_000;
 /// The result store's default size bound (ADR 0188).
@@ -525,6 +528,52 @@ fn store_note(store: &sail_kani::execution::StoreSummary, receipt_hit: bool) -> 
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn harness_document(
+    options: &Options,
+    checked: &sail_kani::execution::Checked,
+    receipt_hit: bool,
+) -> Result<(&'static str, serde_json::Value), String> {
+    let harness = &checked.decoded;
+    let evidence = checked
+        .bounded_evidence(options.unwind)
+        .map_err(|error| error.to_string())?;
+    let outcome = checked
+        .admitted()
+        .map(|observation| outcome_name(observation.outcome()));
+    let health = health::harness(
+        &evidence,
+        &checked.supervision,
+        checked.admitted(),
+        harness.duration_ms,
+        harness.native_exit_status.as_deref(),
+        receipt_hit,
+        &options.arguments,
+    );
+    let document = serde_json::json!({
+        "harness": harness.name,
+        "backend": "kani",
+        "evidence_tier": evidence_tier(&evidence),
+        "outcome": outcome,
+        "native_status": harness.native_status,
+        "native_exit_status": harness.native_exit_status,
+        "duration_ms": harness.duration_ms,
+        "attributes": checked.attributes,
+        "solver": checked.admitted().and_then(|observation| {
+            checked
+                .attributes
+                .as_ref()
+                .map(|attributes| solver(&options.arguments, attributes, observation.mode(), checked.supervision.solver_choice()))
+        }),
+        "observation": checked.admitted(),
+        "refusal": checked.refusal(),
+        "supervision": checked.supervision,
+        "health": health,
+        "evidence": evidence,
+    });
+    Ok((outcome.unwrap_or("refused"), document))
+}
+
 /// Print a batch and choose its exit: 0 when every harness is a bounded
 /// success, 2 when any harness has no admitted observation, otherwise 1.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -543,34 +592,9 @@ fn report(
     ]);
     let mut harnesses = Vec::new();
     for checked in &batch.harnesses {
-        let harness = &checked.decoded;
-        let evidence = checked
-            .bounded_evidence(options.unwind)
-            .map_err(|error| error.to_string())?;
-        let outcome = checked
-            .admitted()
-            .map(|observation| outcome_name(observation.outcome()));
-        *counts.entry(outcome.unwrap_or("refused")).or_insert(0) += 1;
-        harnesses.push(serde_json::json!({
-            "harness": harness.name,
-            "backend": "kani",
-            "evidence_tier": evidence_tier(&evidence),
-            "outcome": outcome,
-            "native_status": harness.native_status,
-            "native_exit_status": harness.native_exit_status,
-            "duration_ms": harness.duration_ms,
-            "attributes": checked.attributes,
-            "solver": checked.admitted().and_then(|observation| {
-                checked
-                    .attributes
-                    .as_ref()
-                    .map(|attributes| solver(&options.arguments, attributes, observation.mode(), checked.supervision.solver_choice()))
-            }),
-            "observation": checked.admitted(),
-            "refusal": checked.refusal(),
-            "supervision": checked.supervision,
-            "evidence": evidence,
-        }));
+        let (outcome, document) = harness_document(options, checked, batch.receipt.hit())?;
+        *counts.entry(outcome).or_insert(0) += 1;
+        harnesses.push(document);
     }
     let code = if counts["refused"] > 0 {
         2
@@ -641,6 +665,15 @@ fn single(
         .bounded_evidence(options.unwind)
         .map_err(|error| error.to_string())?;
     if options.json {
+        let health = health::harness(
+            &evidence,
+            &capture.supervision,
+            Some(&capture.observation),
+            None,
+            None,
+            capture.receipt.hit(),
+            &options.arguments,
+        );
         let mut result = serde_json::json!({
             "kind": "sail-kani-bounded-result", "version": 1, "backend": "kani",
             "experimental": true, "harness": options.harnesses[0], "unwind": options.unwind,
@@ -648,7 +681,7 @@ fn single(
             "observation": capture.observation, "attributes": capture.attributes,
             "solver": solver(&options.arguments, &capture.attributes, capture.observation.mode(), capture.supervision.solver_choice()),
             "evidence_tier": evidence_tier(&evidence),
-            "evidence": evidence, "capture": capture.directory,
+            "evidence": evidence, "capture": capture.directory, "health": health,
             "supervision": capture.supervision, "memory_supervision": capture.cgroup,
             "result_store": capture.store,
             "input_closure_authenticated": capture.receipt.hit(), "proof_authority": false,

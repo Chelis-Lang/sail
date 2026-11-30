@@ -302,5 +302,7 @@ or reuse a receipt. A fresh owned target is required before retrying.
 | `SAIL6321` | Kani conformance could not prepare a project: checkout, lock file, dependency fetch or harness discovery failed | Read the message; a project the shared argv cannot build is reported as blocked, not compared |
 | `SAIL6322` | Kani conformance could not run an arm: a directory, process or capture was missing | Infrastructure error, never a conformance result; rerun after fixing the host |
 | `SAIL6330` | An experimental Kani pass-through option, unstable feature, solver or value is not admitted (ADR 0184) | Use the options listed in the [Kani guide](kani.md); a project's own `[package.metadata.kani]` features need no option. No run started |
+| `SAIL6390` | Experimental MCP `kani_verify` refused request arguments, could not run Kani or received no admissible bounded report | Check the native runtime, exact harness names and returned CLI diagnostic. The call carries no claim. |
+| `SAIL6391` | Experimental MCP `kani_health` received invalid arguments or the capture is absent from its session history | Supply a retained capture from this server's `kani_verify` reply. |
 
 - `SAIL6306`: experimental Kani CLI/setup refusal; use exact harness names, a prepared Cargo home and the pinned native Linux x86-64 runtime.

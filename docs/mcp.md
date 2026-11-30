@@ -608,6 +608,16 @@ function was verified.
 The tool checks `sail help fragility` on every call. A `sail` without the command
 gets `isError: true` with `{"available": false, "error": "not_available"}`.
 
+### Experimental Kani
+
+Source candidates with the experimental Kani tools list `kani_verify` and
+`kani_health` in `tools/list`. `kani_verify` runs the explicit Kani backend
+and returns the bounded CLI report with its original per-harness provenance.
+`kani_health` reads recorded observations and costs for a capture from the
+same server session. Kani captures carry no Verus verdict or currentness
+authority. See the [Kani guide](kani.md#experimental-mcp-tools) for runtime
+preparation, arguments and the bounded evidence contract.
+
 ## The result store
 
 Every `verify` that produces results is recorded per project. A record holds

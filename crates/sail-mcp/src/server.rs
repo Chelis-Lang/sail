@@ -504,7 +504,9 @@ mod tests {
                 #[cfg(unix)]
                 "runtime_capabilities",
                 #[cfg(unix)]
-                "runtime_execute"
+                "runtime_execute",
+                "kani_verify",
+                "kani_health",
             ]
         );
         assert!(by_id(&r, 3)["result"].is_object());
