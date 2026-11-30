@@ -36,6 +36,7 @@ mod output;
 pub(crate) mod selection;
 mod standin;
 pub mod store;
+mod tee;
 pub mod verdict;
 
 pub use output::Output;

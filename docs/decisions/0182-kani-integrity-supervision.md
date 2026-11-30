@@ -77,7 +77,9 @@ user manager, no `systemd-run`, a container without delegation) Sail says so
 (`SAIL6342`) and supervises everything except memory.
 
 Sail forwards CBMC output and reaps the tool and its descendants before
-analysing a private copy. A copy of up to 4 MiB is parsed in the stand-in
+analysing a private copy. The forwarding thread writes each chunk straight to
+the driver's descriptor and only then queues it, through a bounded queue, to
+a second thread that hashes it and writes the private copy. A copy of up to 4 MiB is parsed in the stand-in
 itself, with the parse the separate parser uses for small captures; a larger
 one is parsed in a separate process. The separate parser has a deadline
 and, on Linux, raises its OOM score before parsing to protect the driver.
@@ -232,4 +234,21 @@ its +25% cold gap.
   checks Sail's deadline; any failure is a missing observation and so no
   claim. Forwarding has finished by then, so the bytes the driver received
   cannot change. Larger captures keep the isolated, OOM-score-raised parser.
+- **CBMC no longer waits for the tee.** The stand-in used to write each
+  64 KiB chunk to the driver, flush it, hash it and spool it on one thread,
+  so CBMC blocked on its pipe while Sail hashed (about 0.7 s per 100 MB of
+  output; Firecracker emits 6.55 GB at j1). Now the forwarding thread reads
+  up to 1 MiB, writes it to a duplicate of the driver's descriptor (no
+  user-space buffer, so no flush), and then moves the buffer through a
+  bounded queue of eight chunks to an evidence thread, which hashes it,
+  writes the spool and returns the buffer. The driver gets every byte before
+  the evidence side sees it, in order; the queue blocks rather than drops.
+  If the evidence thread cannot start, the old single-thread tee runs. If it
+  stops, its queue closes or a buffer cannot be allocated, forwarding
+  continues unchanged and the record's output carries the reason and no
+  digest, so the harness is no claim and nothing is stored. If the
+  descriptor cannot be duplicated, the locked standard output is flushed per
+  chunk as before. The isolated parser still reads the complete spool after
+  the tool is reaped; a concurrent streaming parse was not adopted because
+  its equivalence on cut or erroneous streams is not established.
 

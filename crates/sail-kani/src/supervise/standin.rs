@@ -914,15 +914,24 @@ fn mirror(signal: i32) -> ExitCode {
 struct Forwarded {
     output: Output,
     copy: Option<std::fs::File>,
+    /// Why the digest and private copy do not cover the stream, if they do not.
+    lost: Option<String>,
 }
 
-/// Forward each byte before making a private copy for integrity evidence.
-fn forward(mut stdout: std::process::ChildStdout, path: &Path) -> Forwarded {
-    let mut output = Output {
-        forwarded: true,
-        ..Output::default()
-    };
-    let mut copy = std::fs::OpenOptions::new()
+/// The driver's end of standard output: this process's descriptor, written
+/// directly so no byte waits in a buffer, or (if it cannot be duplicated)
+/// the locked standard output, flushed after each chunk as before.
+fn driver_sink() -> (Box<dyn std::io::Write>, bool) {
+    match rustix::io::dup(std::io::stdout()) {
+        Ok(fd) => (Box::new(std::fs::File::from(fd)), false),
+        Err(_) => (Box::new(std::io::stdout().lock()), true),
+    }
+}
+
+/// Forward each byte to the driver before it reaches the digest or the
+/// private copy for integrity evidence ([`super::tee`]).
+fn forward(stdout: std::process::ChildStdout, path: &Path) -> Forwarded {
+    let copy = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create_new(true)
@@ -933,34 +942,19 @@ fn forward(mut stdout: std::process::ChildStdout, path: &Path) -> Forwarded {
             Ok(file)
         })
         .ok();
-    let mut sink = std::io::stdout().lock();
-    let mut digest = Sha256::new();
-    let mut buffer = vec![0_u8; 1 << 16];
-    loop {
-        let count = match stdout.read(&mut buffer) {
-            Ok(0) => {
-                output.ended = true;
-                break;
-            }
-            Ok(count) => count,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        };
-        let bytes = &buffer[..count];
-        if output.forwarded && sink.write_all(bytes).and_then(|()| sink.flush()).is_err() {
-            output.forwarded = false;
-        }
-        digest.update(bytes);
-        output.bytes += count as u64;
-        if copy
-            .as_mut()
-            .is_some_and(|file| file.write_all(bytes).is_err())
-        {
-            copy = None;
-        }
+    let (sink, flush_each) = driver_sink();
+    let teed = super::tee::forward(stdout, sink, flush_each, copy);
+    Forwarded {
+        output: Output {
+            bytes: teed.bytes,
+            sha256: teed.sha256,
+            forwarded: teed.forwarded,
+            ended: teed.ended,
+            ..Output::default()
+        },
+        copy: teed.copy,
+        lost: teed.lost,
     }
-    output.sha256 = format!("{:x}", digest.finalize());
-    Forwarded { output, copy }
 }
 
 impl Forwarded {
@@ -972,8 +966,14 @@ impl Forwarded {
         collect: bool,
         detailed: bool,
     ) -> (Output, Option<std::fs::File>) {
-        let Self { mut output, copy } = self;
-        let (evidence, kept) = if let Some(mut copy) = copy {
+        let Self {
+            mut output,
+            copy,
+            lost,
+        } = self;
+        let (evidence, kept) = if let Some(problem) = lost {
+            (Err(problem), None)
+        } else if let Some(mut copy) = copy {
             let evidence = copy
                 .rewind()
                 .and_then(|()| copy.try_clone())
@@ -1385,6 +1385,53 @@ mod tests {
         assert_eq!(drifted.exit_code, original.exit_code);
         assert_eq!(drifted.output, original.output);
         std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// Lost tee evidence is a missing observation even when a private copy
+    /// exists: the output is incomplete and nothing is kept for the store.
+    #[test]
+    fn lost_tee_evidence_is_incomplete_output() -> Result<(), Box<dyn std::error::Error>> {
+        let text = br#"[{"result":[]},{"cProverStatus":"success"}]"#;
+        let spool = |name: &str| -> Result<std::fs::File, Box<dyn std::error::Error>> {
+            let path =
+                std::env::temp_dir().join(format!("sail-kani-tee-{name}-{}", std::process::id()));
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&path)?;
+            std::fs::remove_file(&path)?;
+            file.write_all(text)?;
+            Ok(file)
+        };
+        let forwarded = |copy, lost| Forwarded {
+            output: Output {
+                bytes: text.len() as u64,
+                sha256: "digest".into(),
+                forwarded: true,
+                ended: true,
+                ..Output::default()
+            },
+            copy: Some(copy),
+            lost,
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let (output, kept) = forwarded(spool("whole")?, None).analyse(deadline, true, false);
+        assert!(output.complete, "{output:?}");
+        assert!(kept.is_some());
+        let (output, kept) = forwarded(
+            spool("lost")?,
+            Some("the output evidence thread stopped".into()),
+        )
+        .analyse(deadline, true, false);
+        assert!(!output.complete);
+        assert_eq!(output.problems, ["the output evidence thread stopped"]);
+        assert!(kept.is_none());
+        let mut record = clean_run();
+        record.output = Some(output);
+        assert!(storable(&record, Some("g")).is_err());
         Ok(())
     }
 
