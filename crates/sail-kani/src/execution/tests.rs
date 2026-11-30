@@ -1214,3 +1214,68 @@ fn unwind_settings_follow_the_manifest_kani_flags() -> Result<(), Box<dyn std::e
     std::fs::remove_dir_all(project)?;
     Ok(())
 }
+
+/// A single-harness run of a name two crates define refuses with
+/// `SAIL6314`, naming both crates, before the missing GOTO path of a lone
+/// harness can turn it into a supervision refusal (#853).
+#[test]
+fn a_single_harness_run_of_a_shared_name_refuses_as_a_collision()
+-> Result<(), Box<dyn std::error::Error>> {
+    let parent = directory()?;
+    let project = directory()?;
+    let capture = directory()?;
+    let cancel = AtomicBool::new(false);
+    let target = Target::acquire(&parent, &project, "tools", Duration::from_secs(1), &cancel)?;
+    let harnesses = vec!["proofs::check".to_owned()];
+    let request = Request {
+        project: &project,
+        cargo_home: &project,
+        harnesses: &harnesses,
+        unwind: None,
+        jobs: None,
+        arguments: &[],
+        solver_policy: crate::SolverPolicy::Original,
+        process_limit: Duration::from_secs(1),
+        supervisor: Supervisor {
+            binary: Path::new("/nonexistent/sail-kani-supervise"),
+            budget: None,
+            harness_memory_max: None,
+            store: None,
+        },
+        receipts: None,
+    };
+    let record = |crate_name: &str| {
+        serde_json::json!({
+            "pretty_name": "proofs::check",
+            "crate_name": crate_name,
+            "goto_file": format!("/target/{crate_name}.out"),
+        })
+    };
+    let mut attempt = replay_attempt(capture.clone(), false);
+    attempt.export = serde_json::to_vec(&serde_json::json!({
+        "metadata": {"version": "1.0", "kani_version": "0.68.0"},
+        "tools": {"kani": "0.68.0", "cbmc": "6.11.0 (cbmc-6.11.0)"},
+        "harness_metadata": [record("pilot"), record("copilot")],
+    }))?;
+    let refusal = admit_single(&target, &request, &attempt, &cancel)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(refusal.contains("SAIL6314"), "{refusal}");
+    assert!(!refusal.contains("SAIL6340"), "{refusal}");
+    assert!(refusal.contains("(`copilot`, `pilot`)"), "{refusal}");
+    // One harness of the name is not a collision.
+    attempt.export = serde_json::to_vec(&serde_json::json!({
+        "harness_metadata": [record("pilot")],
+    }))?;
+    let refusal = admit_single(&target, &request, &attempt, &cancel)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(!refusal.contains("SAIL6314"), "{refusal}");
+    drop(target);
+    for path in [parent, project, capture] {
+        std::fs::remove_dir_all(path)?;
+    }
+    Ok(())
+}

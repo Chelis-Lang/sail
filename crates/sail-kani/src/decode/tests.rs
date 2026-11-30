@@ -499,6 +499,7 @@ fn same_named_harnesses_of_two_crates_are_reported_without_a_result() -> Result<
             .map(ToString::to_string)
             .unwrap_or_default();
         assert!(refusal.contains("SAIL6314"), "{refusal}");
+        assert!(refusal.contains("(`copilot`, `pilot`)"), "{refusal}");
         assert_eq!(harness.native_status, "Success");
         assert_eq!(harness.duration_ms, None);
         let record = harness.bounded_evidence(None, &crate::UnwindSettings::argument(None))?;

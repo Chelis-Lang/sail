@@ -1580,7 +1580,14 @@ fn admit_single(
         return Err(refuse("execution cancelled before observation admission"));
     }
     // A supervision fault explains a missing or partial result better than
-    // the decoder's refusal of it, so it is reported first.
+    // the decoder's refusal of it, so it is reported first. A name several
+    // crates share has no one GOTO path to judge and no attributable result,
+    // so that refusal comes before either (#853).
+    if decoded.is_err()
+        && let Some(collision) = crate::decode::collision(harness, &attempt.export)
+    {
+        return Err(refuse(collision));
+    }
     let goto = match &decoded {
         Ok(observation) => observation.harness_metadata["goto_file"]
             .as_str()
