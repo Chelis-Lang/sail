@@ -434,15 +434,19 @@ struct Recorded {
 /// kill does not reach them or their tools. While the driver runs, the
 /// group of every stand-in that is gone (as after Kani's harness-timeout
 /// `SIGKILL` of a stand-in, which orphans its `cbmc`) is swept at once; when
-/// the driver has ended, every recorded group is swept. A group whose
-/// leader pid now belongs to a process started after its record is
-/// another's group and is skipped. The count is `scope_leftovers`.
+/// the driver has ended, every recorded group still live is swept. A group
+/// whose leader pid now belongs to a process started after its record is
+/// another's group and is skipped. A group seen empty once its leader is
+/// gone is retired and never swept again: macOS reuses a group's number
+/// only after the group is empty, so anything in it later is another's.
+/// The count is `scope_leftovers`.
 pub struct RunSweep {
     directory: PathBuf,
     not_before_us: u64,
     uid: u32,
     groups: BTreeMap<String, Recorded>,
     swept: BTreeSet<u32>,
+    retired: BTreeSet<u32>,
     killed: u64,
     unobserved: bool,
     polled: Option<Instant>,
@@ -459,6 +463,7 @@ impl RunSweep {
             uid: own_uid(),
             groups: BTreeMap::new(),
             swept: BTreeSet::new(),
+            retired: BTreeSet::new(),
             killed: 0,
             unobserved: false,
             polled: None,
@@ -514,6 +519,15 @@ impl RunSweep {
         }
     }
 
+    /// Retire a group whose leader is gone once it lists no process at all,
+    /// zombies included. `true` when it is (now) retired.
+    fn retire_if_empty(&mut self, table: &dyn ProcTable, pgid: u32) -> bool {
+        if !self.retired.contains(&pgid) && table.group(pgid).is_ok_and(|pids| pids.is_empty()) {
+            self.retired.insert(pgid);
+        }
+        self.retired.contains(&pgid)
+    }
+
     fn sweep_group(&mut self, table: &dyn ProcTable, pgid: u32) {
         let scope = Scope {
             pgid,
@@ -536,27 +550,36 @@ impl RunSweep {
         }
         self.polled = Some(Instant::now());
         self.discover();
-        let table = Libproc;
+        self.poll_table(&Libproc);
+    }
+
+    fn poll_table(&mut self, table: &dyn ProcTable) {
         let pending: Vec<Recorded> = self
             .groups
             .values()
-            .filter(|recorded| !self.swept.contains(&recorded.pgid))
+            .filter(|recorded| !self.retired.contains(&recorded.pgid))
             .copied()
             .collect();
         for recorded in pending {
             // The stand-in leads its group: its pid is the group's.
             match table.info(recorded.pgid) {
-                Lookup::Found(_) if Self::reused(&recorded, &table) == Some(true) => {
-                    self.swept.insert(recorded.pgid);
+                Lookup::Found(_) if Self::reused(&recorded, table) == Some(true) => {
+                    self.retired.insert(recorded.pgid);
                 }
-                Lookup::Gone => self.sweep_group(&table, recorded.pgid),
+                Lookup::Gone => {
+                    if !self.retire_if_empty(table, recorded.pgid)
+                        && !self.swept.contains(&recorded.pgid)
+                    {
+                        self.sweep_group(table, recorded.pgid);
+                    }
+                }
                 Lookup::Found(_) | Lookup::Failed(_) => {}
             }
         }
     }
 
-    /// After the driver: sweep every recorded group. The number of
-    /// processes killed by the whole run sweep, or `None` when a record,
+    /// After the driver: sweep every recorded group not retired. The number
+    /// of processes killed by the whole run sweep, or `None` when a record,
     /// a listing or a group's leader could not be read or a sweep did not
     /// converge.
     #[must_use]
@@ -564,11 +587,23 @@ impl RunSweep {
         if !self.discover() {
             self.unobserved = true;
         }
-        let table = Libproc;
-        let groups: Vec<Recorded> = self.groups.values().copied().collect();
+        self.finish_table(&Libproc)
+    }
+
+    fn finish_table(mut self, table: &dyn ProcTable) -> Option<u64> {
+        let groups: Vec<Recorded> = self
+            .groups
+            .values()
+            .filter(|recorded| !self.retired.contains(&recorded.pgid))
+            .copied()
+            .collect();
         for recorded in groups {
-            match Self::reused(&recorded, &table) {
-                Some(false) => self.sweep_group(&table, recorded.pgid),
+            match Self::reused(&recorded, table) {
+                Some(false) => {
+                    if !self.retire_if_empty(table, recorded.pgid) {
+                        self.sweep_group(table, recorded.pgid);
+                    }
+                }
                 Some(true) => {}
                 None => self.unobserved = true,
             }
@@ -1108,6 +1143,65 @@ mod tests {
         assert_eq!(swept.count(), Some(2), "{swept:?}");
         assert!(!table.live(800) && !table.live(900));
         assert!(table.live(100));
+    }
+
+    fn run_sweep(groups: &[(&str, u32)]) -> RunSweep {
+        RunSweep {
+            directory: PathBuf::new(),
+            not_before_us: 1_000,
+            uid: 501,
+            groups: groups
+                .iter()
+                .map(|(name, pgid)| {
+                    (
+                        (*name).to_owned(),
+                        Recorded {
+                            pgid: *pgid,
+                            started_unix_ms: 1,
+                        },
+                    )
+                })
+                .collect(),
+            swept: BTreeSet::new(),
+            retired: BTreeSet::new(),
+            killed: 0,
+            unobserved: false,
+            polled: None,
+        }
+    }
+
+    /// A gone stand-in's group is swept, then retired once it is empty: a
+    /// same-user process that later leads a group with the reused number is
+    /// never signalled.
+    #[test]
+    fn a_retired_group_is_never_swept_after_its_number_is_reused() {
+        let table = Fake::default();
+        // The stand-in 4242 is gone; its orphaned tool is still in its group.
+        table.add(info(5_000, 1, 4_242, 2_000));
+        let mut run = run_sweep(&[("a.json", 4_242)]);
+        run.poll_table(&table);
+        assert!(!table.live(5_000));
+        // The group is empty now.
+        run.poll_table(&table);
+        // Later in the run the number is reused by a stranger's group,
+        // whose leader has exited and left a member behind.
+        table.processes.borrow_mut().remove(&5_000);
+        table.add(info(5_000, 1, 4_242, 50_100));
+        table.signals.borrow_mut().clear();
+        assert_eq!(run.finish_table(&table), Some(1));
+        assert!(table.live(5_000));
+        let signals = table.signals.borrow();
+        assert!(signals.is_empty(), "{signals:?}");
+    }
+
+    /// A group that was not empty when last seen is still swept at the end.
+    #[test]
+    fn the_final_sweep_reaches_a_group_not_yet_seen_empty() {
+        let table = Fake::default();
+        table.add(info(5_000, 1, 4_242, 2_000));
+        let run = run_sweep(&[("a.json", 4_242)]);
+        assert_eq!(run.finish_table(&table), Some(1));
+        assert!(!table.live(5_000));
     }
 
     #[test]
