@@ -84,7 +84,8 @@ pub enum Status {
     NotStored {
         /// `SAIL6361` ineligible inputs, `SAIL6362` a no-claim or incomplete
         /// result, `SAIL6363` an input changed during the run, `SAIL6364` a
-        /// store error, `SAIL6365` the request could not be keyed.
+        /// store error, `SAIL6365` the request could not be keyed, `SAIL6366` a
+        /// default-mode option without stock conformance coverage.
         code: String,
         /// Why.
         reason: String,
@@ -156,6 +157,11 @@ pub(crate) struct Identity<'a> {
     pub(crate) fault_substitute: Option<String>,
     pub(crate) cbmc_store: Option<(String, u64)>,
     pub(crate) environment: Vec<(&'a str, String)>,
+    /// A non-default solver policy. Absent in default mode, so default keys
+    /// are unchanged; present, it keeps every other policy's receipts apart
+    /// from default mode's even if a caller forgets to turn receipts off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) solver_policy: Option<&'static str>,
 }
 
 /// A request keyed and ready for lookup and, after a live run, recording.

@@ -360,3 +360,48 @@ fn a_replayed_result_carries_store_provenance() -> Result<(), Box<dyn std::error
     );
     Ok(())
 }
+
+fn selected(pid: u32, measured: &str, actual: Option<&str>) -> Record {
+    let mut record = clean("cbmc", pid);
+    record.solver_choice = Some(crate::supervise::SolverChoice {
+        name: "minisat".into(),
+        identity: "builtin:default".into(),
+        measurement_key: "b".repeat(64),
+        baseline_key: "c".repeat(64),
+        checks_sha256: measured.into(),
+    });
+    if let Some(output) = record.output.as_mut() {
+        output.checks_sha256 = actual.map(Into::into);
+    }
+    record
+}
+
+#[test]
+fn a_selected_solver_whose_checks_differ_from_the_measurement_is_no_claim()
+-> Result<(), Box<dyn std::error::Error>> {
+    let measured = "d".repeat(64);
+    // Agreement with the measured baseline: clean, carrying the choice.
+    let agreeing = judged(
+        "selected-agree",
+        &[
+            clean("goto-instrument", 1),
+            selected(2, &measured, Some(&measured)),
+        ],
+    )?;
+    assert!(agreeing.clean());
+    assert!(agreeing.solver_choice().is_some());
+    // A different per-check fingerprint, or none at all, is SAIL6381.
+    for actual in [Some("e".repeat(64)), None] {
+        let verdict = judged(
+            "selected-differ",
+            &[
+                clean("goto-instrument", 1),
+                selected(2, &measured, actual.as_deref()),
+            ],
+        )?;
+        assert!(!verdict.clean());
+        assert!(verdict.solver_choice().is_none());
+        assert!(verdict.message().is_some_and(|m| m.contains("SAIL6381")));
+    }
+    Ok(())
+}

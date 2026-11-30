@@ -66,7 +66,10 @@ Cargo selection and a few Kani options pass through to the driver in the
 order given, exactly as `cargo kani` takes them (ADR 0184): `-p`/`--package`,
 `--features`/`-F`, `--all-features`, `--no-default-features`, `--workspace`,
 `-Z unstable-options|stubbing|function-contracts|loop-contracts|restrict-vtable`,
-`--solver cadical|kissat|minisat`, `--harness-timeout` and `--randomize-layout`. Unstable features a
+`--solver cadical|kissat|minisat`, `--harness-timeout` and `--randomize-layout`. No stock
+Kani conformance entry covers `--randomize-layout`, so a default-mode run with
+it always executes the real tools: it reads and writes no closure receipt
+(`SAIL6366`) and no result-store entry. Unstable features a
 project enables under `[package.metadata.kani]` or `[workspace.metadata.kani]`
 need no option: the driver reads them itself. Any other Kani option, feature or
 solver refuses with `SAIL6330` before a run starts.
@@ -145,14 +148,16 @@ sail verify --backend kani --harness proof --solver-policy remembered-best --sol
 sail verify --backend kani --harness proof --solver-policy remembered-best --output json
 ```
 
-With no explicit solver, the policy uses a faster prior candidate only when
-the complete CBMC checks agreed and the measurements still match the current
+With no explicit solver, the policy uses a prior candidate only when its
+measurement took at most 90% of the ordinary solver's, the complete CBMC checks agreed and the measurements still match the current
 instrumented program, tool identities and invocation. Measurements expire
 after 30 days and can be evicted from the local result store. With missing or
 inapplicable measurements, unavailable delegation, or `--no-store`, Kani's
 ordinary choice applies. A solver annotation or a manifest solver setting is
 respected. Each harness uses
-one solver per invocation. JSON gives an actual replacement
+one solver per invocation. If the selected solver times out, runs out of
+memory or crashes, the harness has no claim; Sail does not retry it with the
+ordinary solver, so a harness stock Kani verifies can end as no claim. JSON gives an actual replacement
 `solver.source = "remembered_best"` and records its measurement keys.
 Raw Kani exports retain the driver's original solver request. The policy
 uses separate CBMC result keys and runs without closure receipts.

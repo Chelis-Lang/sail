@@ -120,9 +120,15 @@ unpinned harness when prior matching clean runs agree per check
 ([ADR 0192](decisions/0192-kani-remembered-best.md)). The actual CBMC argv,
 solver provenance, and measurement keys are retained. Solver-specific raw
 logs, timings and traces can differ. A per-check disagreement suppresses the
-bounded result. The opt-in policy has disjoint result-store keys and uses
-no closure receipts. Native qualification is
-[pending](validation/kani-solver-selection.md).
+bounded result (`SAIL6381`). Outcomes can also differ: once a selected solver
+starts, a timeout, out-of-memory kill or crash leaves the harness with no
+claim, and Sail does not fall back to the ordinary solver. A harness stock
+Kani verifies within its limits can therefore end as no claim; it is never
+reported as verified. A candidate must have measured at least 10% faster than
+the ordinary solver. The opt-in policy has disjoint result-store keys, and its
+receipt keys differ from default mode's even though it uses no closure
+receipts. Native S7 [qualified](validation/kani-solver-selection.md) the
+MiniSat replacement route; no Kissat replacement has run natively.
 
 ## Accepted default-mode progress ordering
 

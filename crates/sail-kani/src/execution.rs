@@ -578,6 +578,9 @@ fn store_settings(
     harness_memory_max: u64,
 ) -> Option<crate::supervise::store::Settings> {
     let store = request.supervisor.store?;
+    if policy.is_none() && crate::arguments::default_reuse_refusal(request.arguments).is_some() {
+        return None;
+    }
     let manifest =
         crate::receipts::manifest_harness_timeouts(&request.project.join("Cargo.toml")).ok()?;
     let arguments = request
@@ -894,6 +897,7 @@ fn keyed<'s>(
             ("PATH after the supervisor", tool_path.clone()),
             (crate::supervise::ENV_REAL_BIN, real_bin),
         ],
+        solver_policy: receipt_policy(request.solver_policy),
     };
     let scratch = directory.join("receipt");
     std::fs::DirBuilder::new()
@@ -1075,10 +1079,37 @@ pub(crate) fn refresh_for_live(prepared: Option<&Prepared<'_>>) -> Result<(), Er
     Ok(())
 }
 
+/// The receipt key's solver-policy component: none in default mode.
+fn receipt_policy(policy: SolverPolicy) -> Option<&'static str> {
+    match policy {
+        SolverPolicy::Original => None,
+        SolverPolicy::RememberedBest => Some("remembered-best"),
+    }
+}
+
+/// Receipts serve only default mode (ADR 0192); the key also binds the
+/// policy, so this is one of two independent separations.
 fn receipt_store<'a>(request: &Request<'a>) -> Option<&'a crate::receipts::Store> {
-    request
-        .receipts
-        .filter(|_| request.solver_policy == SolverPolicy::Original)
+    request.receipts.filter(|_| {
+        request.solver_policy == SolverPolicy::Original
+            && crate::arguments::default_reuse_refusal(request.arguments).is_none()
+    })
+}
+
+/// The receipt status of a run that may not use receipts it requested.
+fn receipts_refused(request: &Request<'_>) -> Status {
+    match (
+        request.receipts,
+        request.solver_policy,
+        crate::arguments::default_reuse_refusal(request.arguments),
+    ) {
+        (Some(_), SolverPolicy::Original, Some(reason)) => Status::NotStored {
+            code: "SAIL6366".into(),
+            reason: reason.into(),
+            replay_refused: None,
+        },
+        _ => Status::Off,
+    }
 }
 
 #[allow(
@@ -1102,7 +1133,7 @@ fn attempt<'s>(
     scratch(&directory, &["home", "tmp"])?;
     let single = bound == MAX_CAPTURE_BYTES;
     let (prepared, receipt) = match receipt_store(request) {
-        None => (None, Status::Off),
+        None => (None, receipts_refused(request)),
         Some(store) => match keyed(
             store,
             stage,

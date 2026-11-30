@@ -1,9 +1,18 @@
 # Kani remembered-best solver acceptance
 
 **Status:** native S7 passed all 96 harnesses. The opt-in policy selected an
-alternative in 18 cases. Each case matched the ordinary solver's exact GOTO
+alternative in 18 cases, all MiniSat. Each case matched the ordinary solver's exact GOTO
 digest, non-solver arguments, bounded outcome and complete native check
-inventory.
+inventory. This qualifies the MiniSat replacement route only. No Kissat
+candidate was trained or selected: the one S7 row nominating Kissat (row 52)
+is annotation-pinned, so the runner never trains it. The external Kissat
+route (PATH and bundle identity checks, completion recheck, version and
+binary provenance) has unit coverage only.
+
+Two selections were slower than the ordinary solver (rows 56 and 76) and ten
+changed by under 3%. Only rows 7 and 8 (Firecracker, about 4x) gained
+materially; total CBMC time fell about 5%. The run predates the 10% selection
+margin (ADR 0192), which is unit-tested and has not run natively.
 
 ## Native result
 

@@ -148,7 +148,7 @@ Corpus: fast tier `arrayvec`, `x86_64`, lading, zerocopy; standard s2n-quic, Fir
 
 **After Kani, in order:**
 
-1. **SAT solver identity** (Kissat, CaDiCaL, MiniSat) inside the exact CBMC key. The opt-in [remembered-best policy](../decisions/0192-kani-remembered-best.md) matched all 96 cases in the [native S7 gate](../validation/kani-solver-selection.md), with 18 alternative selections.
+1. **SAT solver identity** (Kissat, CaDiCaL, MiniSat) inside the exact CBMC key. The opt-in [remembered-best policy](../decisions/0192-kani-remembered-best.md) matched all 96 cases in the [native S7 gate](../validation/kani-solver-selection.md), with 18 alternative selections, all MiniSat; the Kissat replacement route has not run natively.
 2. **Bitwuzla, then cvc5, through CBMC's SMT path.** Needed for quantified harnesses with symbolic bounds; each is its own named backend with its own conformance. This is where cvc5 gets a real consumer, and it reuses the cvc5 runtime work already merged.
 3. **Concurrency: Loom.** Not the next backend; a spike-gated client of the Kani executor. See [Loom after Kani](loom-after-kani.md).
 4. **Creusot.** After cvc5 is a qualified multi-solver backend, driven through `why3find` first. See [Creusot after Kani](creusot-after-kani.md).

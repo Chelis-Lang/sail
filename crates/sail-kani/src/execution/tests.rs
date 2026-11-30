@@ -560,6 +560,220 @@ fn a_refused_replay_runs_live_and_records_why() -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+fn choice(name: &str, identity: &str) -> crate::supervise::SolverChoice {
+    crate::supervise::SolverChoice {
+        name: name.into(),
+        identity: identity.into(),
+        measurement_key: "b".repeat(64),
+        baseline_key: "c".repeat(64),
+        checks_sha256: "d".repeat(64),
+    }
+}
+
+fn observed(solver: &str) -> Observation {
+    Observation {
+        harness: "h".into(),
+        outcome: crate::Outcome::BoundedSuccess,
+        evidence_tier: None,
+        check_counts: BTreeMap::new(),
+        failed_checks: Vec::new(),
+        cover_checks: Vec::new(),
+        mode: crate::Mode {
+            native_success: true,
+            should_panic: false,
+            contract_target: None,
+            recursive_contract: false,
+            loop_contracts: false,
+            solver: solver.into(),
+            solver_version: None,
+        },
+        harness_metadata: serde_json::Value::Null,
+        backend_configuration: serde_json::Value::Null,
+        property_details: serde_json::Value::Null,
+    }
+}
+
+#[test]
+fn a_selected_solver_is_admitted_only_over_an_unconfigured_original_run() {
+    let clean = |choice| Verdict::Clean {
+        peak_memory_bytes: None,
+        cbmc_ms: Some(1),
+        memory: crate::supervise::Memory::Cgroup,
+        replayed: false,
+        solver_choice: choice,
+    };
+    let unpinned = Attributes {
+        unwind: None,
+        solver: None,
+        stubs: Vec::new(),
+        verified_stubs: Vec::new(),
+    };
+    let pinned = Attributes {
+        solver: Some(serde_json::json!("cadical")),
+        ..unpinned.clone()
+    };
+    let minisat = clean(Some(choice("minisat", "builtin:default")));
+
+    // No choice: the observation is untouched.
+    let mut plain = observed("cadical");
+    assert!(apply_solver_choice(&mut plain, Some(&pinned), &clean(None)).is_ok());
+    assert_eq!(plain, observed("cadical"));
+
+    // An unpinned CaDiCaL run that selection replaced with MiniSat.
+    let mut selected = observed("cadical");
+    assert!(apply_solver_choice(&mut selected, Some(&unpinned), &minisat).is_ok());
+    assert_eq!(selected.mode.solver, "minisat");
+    assert_eq!(selected.mode.solver_version, None);
+
+    // Refusals: an annotated harness, unknown attributes, a run the driver
+    // did not configure for CaDiCaL, or an identity that is not the pin.
+    for (mut observation, attributes, verdict) in [
+        (observed("cadical"), Some(&pinned), &minisat),
+        (observed("cadical"), None, &minisat),
+        (observed("minisat"), Some(&unpinned), &minisat),
+        (
+            observed("cadical"),
+            Some(&unpinned),
+            &clean(Some(choice("minisat", "builtin:cadical"))),
+        ),
+        (
+            observed("cadical"),
+            Some(&unpinned),
+            &clean(Some(choice("kissat", "external:/elsewhere/kissat"))),
+        ),
+        (
+            observed("cadical"),
+            Some(&unpinned),
+            &clean(Some(choice("glucose", "builtin:default"))),
+        ),
+    ] {
+        let refused = apply_solver_choice(&mut observation, attributes, verdict);
+        assert!(refused.is_err_and(|error| error.to_string().contains("SAIL6381")));
+    }
+}
+
+#[test]
+fn remembered_best_never_shares_receipts_or_store_entries_with_default_mode()
+-> Result<(), Box<dyn std::error::Error>> {
+    let project = directory()?;
+    let root = project.join("store");
+    let harnesses = Vec::new();
+    let receipts = crate::receipts::Store::open(&project)?;
+    let mut request = Request {
+        project: &project,
+        cargo_home: &project,
+        harnesses: &harnesses,
+        unwind: None,
+        jobs: None,
+        arguments: &[],
+        solver_policy: crate::SolverPolicy::Original,
+        process_limit: Duration::from_secs(60),
+        supervisor: Supervisor {
+            binary: Path::new("/nonexistent/sail-kani-supervise"),
+            budget: None,
+            harness_memory_max: None,
+            store: Some(StoreRequest {
+                root: &root,
+                max_bytes: 1 << 30,
+            }),
+        },
+        receipts: Some(&receipts),
+    };
+
+    // Receipts: off under the policy, and keyed apart if ever consulted.
+    assert!(receipt_store(&request).is_some());
+    assert_eq!(receipt_policy(request.solver_policy), None);
+    request.solver_policy = crate::SolverPolicy::RememberedBest;
+    assert!(receipt_store(&request).is_none());
+    assert_eq!(
+        receipt_policy(request.solver_policy),
+        Some("remembered-best")
+    );
+    let identity = |solver_policy| crate::receipts::Identity {
+        single: true,
+        tools: "tools".into(),
+        stage: "/stage",
+        supervisor_sha256: "0".repeat(64),
+        project: "/project",
+        cargo_home: "/home",
+        target: "/target",
+        harnesses: vec!["h"],
+        unwind: None,
+        jobs: None,
+        arguments: Vec::new(),
+        process_limit_ms: 60_000,
+        budget: 1,
+        harness_memory_max: 1,
+        fault_substitute: None,
+        cbmc_store: None,
+        environment: Vec::new(),
+        solver_policy,
+    };
+    let default_key = serde_json::to_string(&identity(None))?;
+    assert!(!default_key.contains("solver_policy"));
+    assert_ne!(
+        default_key,
+        serde_json::to_string(&identity(receipt_policy(request.solver_policy)))?
+    );
+
+    store_namespaces_are_disjoint(&request)?;
+    std::fs::remove_dir_all(project)?;
+    Ok(())
+}
+
+/// Each policy action has its own CBMC store namespace, so an entry made
+/// under one is never found by another's lookup of the same run.
+fn store_namespaces_are_disjoint(request: &Request<'_>) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::supervise::store::{self, Header, Store};
+    let default = store_settings(request, None, 1 << 30, 1 << 30).ok_or("default store")?;
+    assert_eq!(default.namespace, "default");
+    let mut namespaces = vec![default];
+    for action in [
+        crate::supervise::SolverPolicy::Select,
+        crate::supervise::SolverPolicy::Measure,
+    ] {
+        namespaces.push(
+            store_settings(request, Some((action, "manifest")), 1 << 30, 1 << 30)
+                .ok_or("policy store")?,
+        );
+    }
+    let args: Vec<std::ffi::OsString> = ["--sat-solver", "cadical", "h.out", "--json-ui"]
+        .iter()
+        .map(Into::into)
+        .collect();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let empty = format!("{:x}", Sha256::digest(b""));
+    for (written, settings) in namespaces.iter().enumerate() {
+        let key = store::key(settings, &args, "goto", "builtin:cadical");
+        Store::open(settings)?.put(
+            &Header {
+                kind: "sail-kani-cbmc-entry".into(),
+                version: store::VERSION,
+                key,
+                exit_code: 0,
+                stdout_bytes: 0,
+                stdout_sha256: empty.clone(),
+                stderr_bytes: 0,
+                stderr_sha256: empty.clone(),
+                created_unix_ms: 1,
+                cbmc_ms: 1,
+                checks_sha256: Some("d".repeat(64)),
+                peak_bytes: 1,
+                memory: crate::supervise::Memory::Cgroup,
+            },
+            &b""[..],
+            &b""[..],
+            deadline,
+        )?;
+        for (read, other) in namespaces.iter().enumerate() {
+            let key = store::key(other, &args, "goto", "builtin:cadical");
+            let found = Store::open(other)?.get(&key, deadline, |_| true).is_some();
+            assert_eq!(found, read <= written, "written {written}, read {read}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_replayed_batch_with_a_non_receiptable_harness_is_refused()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -709,5 +923,56 @@ fn a_receipt_whose_captures_cannot_be_restored_runs_live() -> Result<(), Box<dyn
         );
         assert!(captures.join("run.replay-refused-0").is_dir(), "{case}");
     }
+    Ok(())
+}
+
+#[test]
+fn randomize_layout_runs_live_in_default_mode() -> Result<(), Box<dyn std::error::Error>> {
+    let project = directory()?;
+    let root = project.join("store");
+    let harnesses = Vec::new();
+    let receipts = crate::receipts::Store::open(&project)?;
+    let arguments = [Argument::RandomizeLayout];
+    let mut request = Request {
+        project: &project,
+        cargo_home: &project,
+        harnesses: &harnesses,
+        unwind: None,
+        jobs: None,
+        arguments: &arguments,
+        solver_policy: crate::SolverPolicy::Original,
+        process_limit: Duration::from_secs(60),
+        supervisor: Supervisor {
+            binary: Path::new("/nonexistent/sail-kani-supervise"),
+            budget: None,
+            harness_memory_max: None,
+            store: Some(StoreRequest {
+                root: &root,
+                max_bytes: 1 << 30,
+            }),
+        },
+        receipts: Some(&receipts),
+    };
+    // Default mode: admitted, but no receipt and no store entry is used.
+    assert!(validate(&request, &AtomicBool::new(false)).is_ok());
+    assert!(receipt_store(&request).is_none());
+    assert!(matches!(
+        receipts_refused(&request),
+        Status::NotStored { ref code, .. } if code == "SAIL6366"
+    ));
+    assert!(store_settings(&request, None, 1 << 30, 1 << 30).is_none());
+    // Without the option, default mode reuses as before.
+    request.arguments = &[];
+    assert!(receipt_store(&request).is_some());
+    assert!(matches!(receipts_refused(&request), Status::Off));
+    assert!(store_settings(&request, None, 1 << 30, 1 << 30).is_some());
+    // The opt-in policy keeps its own store namespace and never uses receipts.
+    request.arguments = &arguments;
+    request.solver_policy = crate::SolverPolicy::RememberedBest;
+    assert!(receipt_store(&request).is_none());
+    assert!(matches!(receipts_refused(&request), Status::Off));
+    let policy = (crate::supervise::SolverPolicy::Select, "manifest");
+    assert!(store_settings(&request, Some(policy), 1 << 30, 1 << 30).is_some());
+    std::fs::remove_dir_all(project)?;
     Ok(())
 }

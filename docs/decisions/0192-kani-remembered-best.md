@@ -1,6 +1,6 @@
 # 0192: Opt-in remembered-best Kani SAT solver selection
 
-- **Status:** accepted for implementation, pending native qualification
+- **Status:** accepted; native S7 qualified the MiniSat replacement route ([record](../validation/kani-solver-selection.md)). No Kissat replacement has been exercised natively
 - **Date:** 2026-11-29
 
 ## Context
@@ -35,15 +35,20 @@ driver PATH to the exact authenticated staged bundle member. The measurement, se
 The two opt-in namespaces also bind the requested process budget, memory,
 per-harness timeout, parallelism mode and the exact Cargo manifest bytes. Disable local closure receipts in
 the named policy because a later measurement can change the choice even
-when the compiled source closure is unchanged.
+when the compiled source closure is unchanged. The receipt request key also
+binds a non-default policy, so receipt separation does not rest on that one
+guard; default-mode keys are unchanged.
 
 Collect completed, clean, cgroup-supervised observations with nonzero
 monotonic CBMC wall time. Require the baseline and the candidate to have
 identical CBMC completion and the same SHA-256 of the exact multiset of
 `(property, description, status)`, including properties Kani hides and every
 duplicate. Compare recent measurements up to 30 days old that fit the
-current limits. Use each faster candidate only if its measurement and
-the original solver's measurement both authenticate. A miss, ambiguity,
+current limits. Use a candidate only if its measurement took at most 90% of
+the original solver's and both measurements authenticate. Each solver has one
+retained sample per key, so the margin, not repetition, keeps single-sample
+noise from switching a harness to an equal or slower solver: in the native S7
+run, without the margin, two selections were slower and ten were within 3%. A miss, ambiguity,
 fault substitution, refused selected-route setup or unavailable memory
 delegation leaves the driver's original solver in effect. The result store and its budget bound retained
 measurements. A short deadline bounds attempts to read them.
@@ -61,6 +66,17 @@ result reports the actual solver with `remembered_best` provenance.
 A mismatch gives no claim with `SAIL6381`.
 
 ## Consequences
+
+Once the selected solver starts, its run stands. A timeout, out-of-memory
+kill or crash makes the harness a no-claim; nothing retries it with the
+ordinary solver, so a harness stock Kani verifies can end as no claim. This
+outcome difference is listed in `docs/divergences.md`.
+
+The policy admits Kani's `--randomize-layout`, which the S7 zerocopy
+harnesses need. Its store keys bind the exact instrumented GOTO bytes, so a
+layout change can only miss. No stock Kani conformance entry covers the
+option, so default mode admits it only for live runs, with no receipt
+(`SAIL6366`) and no result-store entry.
 
 Training is explicit and takes separate runs, preferably serial on the host
 where the measurements will be used. Lost or evicted measurements simply

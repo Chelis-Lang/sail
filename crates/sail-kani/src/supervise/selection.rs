@@ -12,6 +12,15 @@ const SELECTION_BUDGET: Duration = Duration::from_secs(2);
 const CADICAL: &[&str] = &["--sat-solver", "cadical"];
 const KISSAT: &[&str] = &["--external-sat-solver", "kissat"];
 const MINISAT: &[&str] = &[];
+/// A candidate replaces the original solver only when its measurement is at
+/// most this percentage of the original's, so run-to-run noise between two
+/// single samples cannot switch a harness to an equal or slower solver.
+const MAX_CANDIDATE_PERCENT: u64 = 90;
+
+/// Whether `candidate_ms` beats `baseline_ms` by the required margin.
+fn improves(candidate_ms: u64, baseline_ms: u64) -> bool {
+    u128::from(candidate_ms) * 100 <= u128::from(baseline_ms) * u128::from(MAX_CANDIDATE_PERCENT)
+}
 
 /// The measurement namespace has the same resource scope as the policy
 /// namespace, but its entries are never replayed by selection runs.
@@ -115,6 +124,7 @@ pub(super) fn choose(
             suitable(header)
                 && header.exit_code == baseline.exit_code
                 && header.checks_sha256.as_deref() == Some(checks)
+                && improves(header.cbmc_ms, baseline.cbmc_ms)
                 && header.cbmc_ms < best_ms
         };
         if let Some(measured) = store.get(&key, lookup_deadline, candidate_is_better) {
@@ -180,6 +190,15 @@ mod tests {
             peak_bytes: 1 << 26,
             memory: Memory::Cgroup,
         }
+    }
+
+    #[test]
+    fn a_candidate_must_beat_the_original_by_the_margin() {
+        assert!(improves(900, 1000));
+        assert!(!improves(901, 1000));
+        assert!(!improves(1000, 1000));
+        assert!(!improves(1, 0));
+        assert!(improves(u64::MAX / 2, u64::MAX));
     }
 
     #[test]
@@ -283,6 +302,11 @@ mod tests {
             300,
             &fingerprint,
         )?;
+        assert!(choose(&config, &original, &record, &root, deadline).is_none());
+        // Faster, but within the noise margin of one sample each.
+        put(candidate.clone(), now, 950, &fingerprint)?;
+        assert!(choose(&config, &original, &record, &root, deadline).is_none());
+        put(candidate.clone(), now, 901, &fingerprint)?;
         assert!(choose(&config, &original, &record, &root, deadline).is_none());
         put(candidate, now, 300, &fingerprint)?;
         let (actual, choice) =

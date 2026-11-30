@@ -112,7 +112,7 @@ generates no harnesses or contracts. The Kani fork for deterministic output goes
 in the public `Chelis-Lang/kani` repository; stock Kani remains the conformance oracle.
 
 SAT solver identity is bound in the exact CBMC key. The opt-in remembered-best
-policy matched the ordinary solver throughout the [native S7 gate](validation/kani-solver-selection.md).
+policy matched the ordinary solver throughout the [native S7 gate](validation/kani-solver-selection.md); all 18 replacements were MiniSat, and no Kissat replacement has run natively.
 After Kani: Bitwuzla and cvc5
 through CBMC's SMT path, alongside cvc5 in the supported SMT runtime
 ([ADR 0108](decisions/0108-supported-smt-runtime.md), #137);

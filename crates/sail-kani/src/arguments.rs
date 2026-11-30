@@ -53,7 +53,8 @@ pub enum Argument {
     NoDefaultFeatures,
     /// `--workspace`.
     Workspace,
-    /// `--randomize-layout`, Kani’s compiler layout option.
+    /// `--randomize-layout`, Kani’s compiler layout option. Default mode
+    /// never reuses its results (see [`default_reuse_refusal`]).
     RandomizeLayout,
 }
 
@@ -164,6 +165,22 @@ impl Argument {
             Self::RandomizeLayout => vec!["--randomize-layout".into()],
         }
     }
+}
+
+/// Why a default-mode run with `arguments` may not reuse or store results, or
+/// `None` when it may.
+///
+/// `--randomize-layout` passes rustc's `-Z randomize-layout`, which changes
+/// compiled layouts. No stock-oracle Kani conformance entry covers it, so a
+/// default-mode run with it always executes the real tools: no closure
+/// receipt and no result-store entry is read or written. The opt-in
+/// remembered-best policy (ADR 0192) keeps its own store namespace, whose keys
+/// bind the exact instrumented GOTO bytes, and never uses receipts.
+#[must_use]
+pub fn default_reuse_refusal(arguments: &[Argument]) -> Option<&'static str> {
+    arguments
+        .contains(&Argument::RandomizeLayout)
+        .then_some("`--randomize-layout` has no stock Kani conformance coverage; the run is live")
 }
 
 #[cfg(test)]
