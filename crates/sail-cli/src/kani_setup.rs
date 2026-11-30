@@ -14,7 +14,9 @@ pub(crate) fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> 
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) if error.starts_with("error[") => {
+        // The Python check carries its own code; every other setup error,
+        // including an inner coded one, is reported under SAIL6306.
+        Err(error) if error.starts_with("error[SAIL6308]") => {
             let _ = writeln!(err, "{error}");
             ExitCode::from(2)
         }
