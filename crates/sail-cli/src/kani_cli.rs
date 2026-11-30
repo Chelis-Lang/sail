@@ -381,6 +381,15 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
         .map_err(|error| format!("Cargo home: {error}"))?;
     let root = crate::kani_setup::root()?;
     let cancel = cancellation()?;
+    // Installed beside `sail`, as `sail-runtime-worker` is.
+    let supervisor = std::env::current_exe()
+        .map_err(|error| format!("cannot locate sail: {error}"))?
+        .with_file_name(sail_kani::supervise::BINARY);
+    if options.receipts && options.solver_policy == sail_kani::SolverPolicy::Original {
+        // A receipt key binds the supervisor's digest; hash it beside the
+        // stage check instead of after it.
+        sail_kani::receipts::prefetch_file_sha256(&supervisor);
+    }
     let (stage, manifest) = stage(&root)?;
     let targets = root.join("targets");
     {
@@ -408,11 +417,7 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
             .and_then(std::num::NonZeroU32::new)
             .map_or(Jobs::Default, Jobs::Count)
     });
-    // Installed beside `sail`, as `sail-runtime-worker` is.
     let store_root = root.join("cbmc-store");
-    let supervisor = std::env::current_exe()
-        .map_err(|error| format!("cannot locate sail: {error}"))?
-        .with_file_name(sail_kani::supervise::BINARY);
     let request = Request {
         project: &project,
         cargo_home: &cargo_home,

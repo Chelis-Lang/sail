@@ -177,12 +177,60 @@ pub(crate) struct Prepared<'s> {
     tool_path: String,
 }
 
-/// SHA-256 of a file, streamed.
+/// SHA-256 of a file, streamed. A digest [`prefetch_file_sha256`] started
+/// for the same path in this process is taken instead of hashing again.
 pub(crate) fn file_sha256(path: &Path) -> Result<String, String> {
+    let prefetched = prefetched()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(path);
+    match prefetched.map(std::thread::JoinHandle::join) {
+        Some(Ok(digest)) => digest,
+        Some(Err(_)) | None => hash_file(path),
+    }
+}
+
+fn hash_file(path: &Path) -> Result<String, String> {
     let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut digest = <sha2::Sha256 as sha2::Digest>::new();
-    std::io::copy(&mut file, &mut digest).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut buffer = vec![0_u8; 1 << 20];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => sha2::Digest::update(&mut digest, &buffer[..count]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
+    }
     Ok(format!("{:x}", sha2::Digest::finalize(digest)))
+}
+
+type Prefetched =
+    std::collections::HashMap<PathBuf, std::thread::JoinHandle<Result<String, String>>>;
+
+fn prefetched() -> &'static std::sync::Mutex<Prefetched> {
+    static PREFETCHED: std::sync::OnceLock<std::sync::Mutex<Prefetched>> =
+        std::sync::OnceLock::new();
+    PREFETCHED.get_or_init(std::sync::Mutex::default)
+}
+
+/// Start hashing `path` on a thread, so that a later receipt key in this
+/// process, which binds the file's digest (the supervisor binary's), does not
+/// wait for it. The bytes hashed are the file's bytes when the thread reads
+/// them, as when the key hashes them itself; a thread that cannot start, or
+/// fails, leaves the key to hash the file as before.
+pub fn prefetch_file_sha256(path: &Path) {
+    let owned = path.to_path_buf();
+    let Ok(handle) = std::thread::Builder::new()
+        .name("prefetch-digest".into())
+        .spawn(move || hash_file(&owned))
+    else {
+        return;
+    };
+    prefetched()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(path.to_path_buf(), handle);
 }
 
 /// How the workspace is described: `cargo metadata --no-deps --offline` run

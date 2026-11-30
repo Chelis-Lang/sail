@@ -829,6 +829,25 @@ fn file_digest_streams_whole_files() -> Result {
     Ok(())
 }
 
+#[test]
+fn a_prefetched_digest_is_used_once_then_files_are_hashed_again() -> Result {
+    let root = directory()?;
+    let path = root.join("supervisor");
+    std::fs::write(&path, vec![3_u8; 2 * 1024 * 1024 + 17])?;
+    let expected = store::sha256(&std::fs::read(&path)?);
+    super::prefetch_file_sha256(&path);
+    assert_eq!(file_sha256(&path)?, expected);
+    // Taken once: a later key hashes the file as it is then.
+    std::fs::write(&path, b"replaced")?;
+    assert_eq!(file_sha256(&path)?, store::sha256(b"replaced"));
+    // A missing file is still an error, prefetched or not.
+    std::fs::remove_file(&path)?;
+    super::prefetch_file_sha256(&path);
+    assert!(file_sha256(&path).is_err());
+    assert!(file_sha256(&path).is_err());
+    Ok(())
+}
+
 /// A member unit beside the harness unit: its own fingerprint, invocation
 /// and dep-info naming `inputs`.
 fn member_unit(
