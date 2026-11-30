@@ -590,8 +590,12 @@ fn failed_setup_runs_the_real_binary_unsupervised() -> Result<(), Box<dyn std::e
 #[test]
 fn a_delegated_leaf_enforces_memory_and_records_the_kill() -> Result<(), Box<dyn std::error::Error>>
 {
-    delegated_oom(0)?;
-    delegated_oom(1)
+    delegated_oom(0, 64 << 20)?;
+    delegated_oom(1, 64 << 20)?;
+    // The kernel keeps `memory.max` in whole pages: a limit that is not a
+    // multiple of the page size (as the default budget often is) reads back
+    // rounded down, and the seed's leaf must still check out.
+    delegated_oom(1, (64 << 20) + 1)
 }
 
 /// A driver prologue that waits (up to two seconds) until the spawner has a
@@ -616,7 +620,7 @@ fn assert_leaves(run: &Run, seeds: usize, count: usize) -> Result<(), Box<dyn st
     Ok(())
 }
 
-fn delegated_oom(seeds: usize) -> Result<(), Box<dyn std::error::Error>> {
+fn delegated_oom(seeds: usize, memory: u64) -> Result<(), Box<dyn std::error::Error>> {
     let supervisor = Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise"));
     if let Err(reason) = supervise::launch::available(supervisor) {
         eprintln!("skipped: {reason}");
@@ -625,7 +629,7 @@ fn delegated_oom(seeds: usize) -> Result<(), Box<dyn std::error::Error>> {
     let hog = format!(
         "{RECORD_LEAF}\nhead -c 400000000 /dev/zero | tail > /dev/null; cat \"$COMPLETE\"; exit 0"
     );
-    let run = setup_with(&format!("oom{seeds}"), &hog, 60_000, 64 << 20)?;
+    let run = setup_with(&format!("oom{seeds}-{memory}"), &hog, 60_000, memory)?;
     let driver = run.root.join("driver");
     std::fs::write(
         &driver,

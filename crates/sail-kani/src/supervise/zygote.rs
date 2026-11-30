@@ -610,6 +610,15 @@ fn read_value(path: &Path) -> Option<String> {
         .map(|text| text.trim().to_owned())
 }
 
+/// `memory.max` as the kernel shows it after `memory_max` was written: in
+/// whole pages, rounded down.
+fn shown_memory_max(memory_max: u64) -> String {
+    let page = u64::try_from(rustix::param::page_size())
+        .unwrap_or(4096)
+        .max(1);
+    (memory_max / page * page).to_string()
+}
+
 /// Claim a ready seed for a `cbmc` process, or `None` (use the old path).
 /// The seed's leaf must be a fresh `cbmc-z` leaf of this run's scope with
 /// the run's limit, swap off and group OOM kill, holding only the seed.
@@ -632,7 +641,7 @@ pub(super) fn claim(directory: &Path, root: &Path, memory_max: u64) -> Option<Cl
             .is_some_and(|name| name.starts_with(LEAF_PREFIX));
     let swap = leaf.join("memory.swap.max");
     let checked = fresh
-        && read_value(&leaf.join("memory.max")) == Some(memory_max.to_string())
+        && read_value(&leaf.join("memory.max")) == Some(shown_memory_max(memory_max))
         && read_value(&leaf.join("memory.oom.group")).as_deref() == Some("1")
         && (!swap.exists() || read_value(&swap).as_deref() == Some("0"))
         && read_value(&leaf.join("cgroup.procs")) == Some(pid.to_string());
@@ -767,4 +776,17 @@ pub fn stop(directory: &Path) -> bool {
         tv_nsec: 0,
     };
     matches!(rustix::event::poll(&mut fds, Some(&timeout)), Ok(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_checked_memory_limit_is_the_kernels_page_rounded_one() {
+        let page = u64::try_from(rustix::param::page_size()).unwrap_or(4096);
+        assert_eq!(shown_memory_max(64 << 20), (64_u64 << 20).to_string());
+        assert_eq!(shown_memory_max((64 << 20) + 1), (64_u64 << 20).to_string());
+        assert_eq!(shown_memory_max(3 * page - 1), (2 * page).to_string());
+    }
 }
