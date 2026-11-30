@@ -2101,8 +2101,14 @@ mod tests {
         assert_eq!(hog.events, Some((1, 1)), "{:?}", hog.peak);
         assert!(hog.status.is_some_and(|status| status.code().is_none()));
         let spike = watch("{ my $x = 'a' x (256 << 20); } exit 0;")?;
-        assert!(spike.status.is_some_and(|status| status.success()));
-        assert_eq!(spike.events, Some((1, 0)), "{:?}", spike.peak);
+        // A sample inside the spike ends the process; otherwise it exits and
+        // the lifetime peak reports the spike. Either is out of memory.
+        if spike.events == Some((1, 1)) {
+            assert!(spike.status.is_some_and(|status| status.code().is_none()));
+        } else {
+            assert!(spike.status.is_some_and(|status| status.success()));
+            assert_eq!(spike.events, Some((1, 0)), "{:?}", spike.peak);
+        }
         assert!(spike.peak.is_some_and(|peak| peak > 64 << 20));
         let small = watch("my $x = 'a' x (1 << 20); exit 0;")?;
         assert_eq!(small.events, Some((0, 0)), "{:?}", small.peak);
