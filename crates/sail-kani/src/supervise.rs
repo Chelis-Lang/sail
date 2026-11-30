@@ -39,6 +39,8 @@ pub(crate) use standin::Exited;
 pub mod store;
 mod tee;
 pub mod verdict;
+#[cfg(target_os = "linux")]
+pub mod zygote;
 
 pub use output::Output;
 
@@ -337,6 +339,8 @@ fn subcommand(args: &[std::ffi::OsString]) -> std::process::ExitCode {
         match first {
             Some("launch") => return launch::launch(&args[1..]),
             Some("probe") => return launch::probe(),
+            Some("spawner") => return zygote::spawner(&args[1..]),
+            Some("seed") => return zygote::seed(&args[1..]),
             _ => {}
         }
     }
