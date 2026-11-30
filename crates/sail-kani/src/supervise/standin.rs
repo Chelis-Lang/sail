@@ -1217,28 +1217,82 @@ impl Observer {
                 return count;
             }
             // Without a cgroup, descendants were reparented to this
-            // subreaper: kill and reap them.
-            let text =
-                std::fs::read_to_string(format!("/proc/self/task/{}/children", std::process::id()))
-                    .ok()?;
-            let pids: Vec<i32> = text
-                .split_whitespace()
-                .filter_map(|pid| pid.parse().ok())
-                .collect();
-            for pid in &pids {
-                if let Some(pid) = rustix::process::Pid::from_raw(*pid) {
-                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-                    let _ =
-                        rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
-                }
-            }
-            Some(pids.len() as u64)
+            // subreaper.
+            adopted_leftovers()
         }
         #[cfg(not(target_os = "linux"))]
         {
             None
         }
     }
+}
+
+/// Reap every process this subreaper adopted and count the live ones.
+///
+/// The children list includes zombies: an orphan that had already exited
+/// (`gcc` exits without reaping a `cc1plus` whose exec failed) is not a
+/// leftover, unlike a cgroup's `cgroup.procs`, which never lists exited
+/// tasks. Each adopted child is first reaped without blocking; one that had
+/// exited is gone and not counted, and one still running is a leftover and
+/// is killed and reaped. A child that exits just after that check was still
+/// running when the tool had exited, so counting it can only err towards no
+/// claim. Killing a leftover reparents its own descendants here, so the list
+/// is re-read until it is empty. `None` (unobserved, no claim) if it cannot
+/// be read or does not settle.
+#[cfg(target_os = "linux")]
+fn adopted_leftovers() -> Option<u64> {
+    use rustix::process::{Pid, Signal, WaitOptions, kill_process, waitpid};
+    const ROUNDS: usize = 64;
+    let mut live = 0u64;
+    for _ in 0..ROUNDS {
+        let pids = adopted_children()?;
+        if pids.is_empty() {
+            return Some(live);
+        }
+        for pid in pids.into_iter().filter_map(Pid::from_raw) {
+            // An unreaped child's pid cannot be reused, so signalling it is safe.
+            let exited = loop {
+                match waitpid(Some(pid), WaitOptions::NOHANG) {
+                    Err(rustix::io::Errno::INTR) => {}
+                    Ok(reaped) => break Some(reaped.is_some()),
+                    Err(_) => break None,
+                }
+            };
+            if exited == Some(true) {
+                continue;
+            }
+            live += 1;
+            if exited.is_none() {
+                // Listed but not waitable: count it and let the next round
+                // see whether it remains.
+                continue;
+            }
+            let _ = kill_process(pid, Signal::KILL);
+            while let Err(rustix::io::Errno::INTR) = waitpid(Some(pid), WaitOptions::empty()) {}
+        }
+    }
+    None
+}
+
+/// Children of every thread of this process: the kernel hands an orphan to
+/// any live thread of the subreaper.
+#[cfg(target_os = "linux")]
+fn adopted_children() -> Option<Vec<i32>> {
+    let mut pids = Vec::new();
+    for task in std::fs::read_dir("/proc/self/task").ok()? {
+        let path = task.ok()?.path().join("children");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            // A thread that exited after the listing has no children.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        pids.extend(
+            text.split_whitespace()
+                .filter_map(|pid| pid.parse::<i32>().ok()),
+        );
+    }
+    Some(pids)
 }
 
 #[cfg(test)]
@@ -1267,6 +1321,39 @@ mod tests {
         };
         let watched = observer.watch(child);
         assert!(watched.deadline_fired);
+        Ok(())
+    }
+
+    /// Without a leaf, the stand-in adopts orphans as the child subreaper.
+    /// An orphan that already exited (as when `gcc` vforks a missing
+    /// `cc1plus` and exits without reaping it) is reaped, not counted; a
+    /// live one is still counted and killed. The subreaper setting is
+    /// process-wide, so both cases share one test.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_subreaper_reaps_exited_orphans_and_counts_live_ones()
+    -> Result<(), Box<dyn std::error::Error>> {
+        rustix::process::set_child_subreaper(Some(rustix::process::getpid()))?;
+        let observer = || Observer {
+            deadline: Instant::now() + Duration::from_secs(30),
+            leaf: None,
+        };
+        // `true` exits at once; `sleep` never reaps it and exits later, so
+        // the zombie grandchild is reparented to this process.
+        let child = Command::new("sh")
+            .args(["-c", "true & exec sleep 0.2"])
+            .spawn()?;
+        let watched = observer().watch(child);
+        assert!(watched.status.is_some_and(|status| status.success()));
+        assert_eq!(watched.leftovers, Some(0));
+        // A grandchild still running when the tool exits is a leftover.
+        let child = Command::new("sh")
+            .args(["-c", "sleep 30 & exec true"])
+            .spawn()?;
+        let watched = observer().watch(child);
+        assert_eq!(watched.leftovers, Some(1));
+        // It was killed and reaped: nothing remains to adopt.
+        assert_eq!(adopted_children(), Some(Vec::new()));
         Ok(())
     }
 
