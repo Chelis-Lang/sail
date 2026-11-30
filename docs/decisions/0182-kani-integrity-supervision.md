@@ -306,22 +306,38 @@ The launcher now also starts a spawner in the `driver` leaf. It keeps one
 seed per job ready (at most 16): a `sail-kani-supervise seed` process that
 moved itself into a fresh leaf `cbmc-z<n>` with the per-harness
 `memory.max`, swap off and `memory.oom.group`, and waits on a private
-channel. A `cbmc` stand-in claims a seed over an abstract Unix socket (the
-spawner serves only peers of the same user in the `driver` leaf), checks
-that the leaf belongs to the run's scope, has exactly those limits and holds
-only the seed, and sends the exact program, arguments, environment, working
-directory, resource limits and umask with its standard input, the stdout
-pipe and standard error (`SCM_RIGHTS`, through rustix's safe `sendmsg`). The
-seed replaces itself with the tool, so the tool is born in its leaf and is
-its only process. The spawner is the tool's parent and sends its raw wait
-status back; the stand-in kills through a pidfd and the leaf.
+channel. A `cbmc` stand-in claims a seed over an abstract Unix socket. The
+spawner serves only peers of the same user in the `driver` leaf, and the
+stand-in trusts only the spawner: the socket's peer credentials must be
+this user and the pid in the run's private `spawner.json`, the seed must be
+the spawner's child, and the pidfd it sends must be the seed's. The stand-in
+then checks that the leaf belongs to the run's scope, has exactly those
+limits (`memory.max` as the kernel shows it, rounded down to whole pages)
+and holds only the seed, and that the seed's niceness, real-time policy,
+OOM score adjustment and allowed CPUs and memory nodes are its own. It sends
+the exact program, arguments, environment, working directory, resource
+limits and umask with its standard input, the stdout pipe and standard
+error (`SCM_RIGHTS`, through rustix's safe `sendmsg`). The seed announces
+the exec on its close-on-exec channel immediately before replacing itself,
+so the announcement followed by the end of the channel is positive evidence
+that the tool started; any earlier failure is reported and exits nonzero.
+The tool is born in its leaf and is its only process. The spawner is the
+tool's parent and sends its raw wait status back; the stand-in kills
+through a pidfd and the leaf.
 
-Nothing else changes: argv, environment, forwarded bytes, admission,
-deadline, leaf events, peak, leftovers, records, store keys and receipts
-are as before. A missing spawner, no ready seed, a leaf that does not check
-out or a failed hand-over before the tool starts uses the previous path. A
-lost status after the start (the spawner died) is a missing exit
-observation, so no claim. An abandoned seed sees its channel close and exits
-without running anything; each leaf is used once. After the driver, Sail
-stops the spawner, which discards unclaimed seeds, before counting the
-scope's leftovers. `SAIL_KANI_SPAWNER=0` turns the spawner off.
+Nothing else changes: argv, forwarded bytes, admission, deadline, leaf
+events, peak, leftovers, records, store keys and receipts are as before.
+The environment has the same variables and values, in sorted order
+(CBMC reads it only by name). A missing spawner, no ready seed, or a leaf or
+seed that does not check out uses the previous path. A seed that reports a
+failure or ends without announcing the exec did not run the tool: the
+stand-in empties its leaf and uses the previous path in that leaf, which
+keeps its checked limits and the stand-in's admission. Anything else after
+the hand-over (a lost connection, a timeout, an unexpected message) kills
+the tool and leaves it unsupervised, and a lost status after the start
+(the spawner died) is a missing exit observation; both are no claim. An
+abandoned seed sees its channel close and exits without running anything;
+each leaf is used once. After the driver, Sail stops the spawner, which
+discards unclaimed seeds, before counting the scope's leftovers. The fault
+arm's substitute starts from seeds like the real tool.
+`SAIL_KANI_SPAWNER=0` turns the spawner off.
