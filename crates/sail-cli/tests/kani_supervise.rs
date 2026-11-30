@@ -928,7 +928,7 @@ fn seeded_cbmc_keeps_every_observation() -> Result<(), Box<dyn std::error::Error
     let script = format!(
         r#"{RECORD_LEAF}
 case "$MODE" in
-  echo) printf '%s|' "$0" "$@" "$PWD" "$EXTRA" >&2; head -c 5 >&2; cat "$COMPLETE"; exit 10 ;;
+  echo) printf '%s|' "$0" "$@" "$PWD" "$EXTRA" "$(ulimit -Sn)" "$(umask)" >&2; head -c 5 >&2; cat "$COMPLETE"; exit 10 ;;
   left) sleep 1000 >/dev/null 2>&1 & cat "$COMPLETE"; exit 0 ;;
   hang) sleep 1000 & exec sleep 1000 ;;
 esac"#
@@ -939,7 +939,7 @@ esac"#
         std::fs::write(
             &driver,
             format!(
-                "#!/bin/bash\n{WAIT_FOR_SEED}cd \"$WORK\" && echo input | cbmc --json-ui \"$GOTO\" 'two words' ''\necho \"cbmc $?\"\n"
+                "#!/bin/bash\n{WAIT_FOR_SEED}cd \"$WORK\" && ulimit -S -n 777 && umask 027 && echo input | cbmc --json-ui \"$GOTO\" 'two words' ''\necho \"cbmc $?\"\n"
             ),
         )?;
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))?;
@@ -976,7 +976,7 @@ esac"#
                 assert_eq!(
                     String::from_utf8_lossy(&output.stderr),
                     format!(
-                        "{}|--json-ui|{}|two words||{}|kept|input",
+                        "{}|--json-ui|{}|two words||{}|kept|777|0027|input",
                         run.real.join("cbmc").display(),
                         run.goto.display(),
                         work.display()
