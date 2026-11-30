@@ -920,6 +920,17 @@ fn goto_instrument_is_never_stored() -> Result<(), Box<dyn std::error::Error>> {
 /// still observed (leftovers, Sail's deadline) and no claim.
 #[test]
 fn seeded_cbmc_keeps_every_observation() -> Result<(), Box<dyn std::error::Error>> {
+    started_in_leaf_keeps_every_observation(false)
+}
+
+/// Measurement prototype: the same observations with `clone3`.
+#[test]
+fn cloned_cbmc_keeps_every_observation() -> Result<(), Box<dyn std::error::Error>> {
+    started_in_leaf_keeps_every_observation(true)
+}
+
+#[allow(clippy::too_many_lines, reason = "one scenario table")]
+fn started_in_leaf_keeps_every_observation(clone3: bool) -> Result<(), Box<dyn std::error::Error>> {
     let supervisor = Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise"));
     if let Err(reason) = supervise::launch::available(supervisor) {
         eprintln!("skipped: {reason}");
@@ -934,7 +945,10 @@ case "$MODE" in
 esac"#
     );
     for (mode, deadline) in [("echo", 60_000), ("left", 60_000), ("hang", 2_000)] {
-        let run = setup(&format!("seeded-{mode}"), &script, deadline)?;
+        let run = setup(&format!("seeded-{mode}-{clone3}"), &script, deadline)?;
+        if clone3 {
+            std::fs::write(run.directory.join(supervise::CLONE3_MARK), b"")?;
+        }
         let driver = run.root.join("driver");
         std::fs::write(
             &driver,
@@ -945,8 +959,13 @@ esac"#
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))?;
         let work = run.root.join("work dir");
         std::fs::create_dir_all(&work)?;
-        let mut command =
-            supervise::launch::command(supervisor, &run.directory, &driver, 4 << 30, 2)?;
+        let mut command = supervise::launch::command(
+            supervisor,
+            &run.directory,
+            &driver,
+            4 << 30,
+            if clone3 { 0 } else { 2 },
+        )?;
         command.env_clear();
         supervise::launch::session(&mut command);
         let output = command
@@ -961,7 +980,7 @@ esac"#
             .env(supervise::ENV_DIRECTORY, &run.directory)
             .stdin(Stdio::null())
             .output()?;
-        assert_leaves(&run, 1, 1)?;
+        assert_leaves(&run, usize::from(!clone3), 1)?;
         let record = run.one()?;
         assert_eq!(record.memory, Some(Memory::Cgroup), "{record:?}");
         assert!(record.supervised, "{record:?}");

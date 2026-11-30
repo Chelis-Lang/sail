@@ -36,11 +36,16 @@ mod output;
 pub(crate) mod selection;
 mod standin;
 pub(crate) use standin::Exited;
+#[cfg(target_os = "linux")]
+mod clone3;
 pub mod store;
 mod tee;
 pub mod verdict;
 #[cfg(target_os = "linux")]
 pub mod zygote;
+/// Measurement prototype only: a run whose supervision directory holds this
+/// file starts `cbmc` with `clone3(CLONE_INTO_CGROUP)`.
+pub const CLONE3_MARK: &str = "clone3";
 
 pub use output::Output;
 

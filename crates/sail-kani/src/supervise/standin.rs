@@ -180,6 +180,9 @@ struct Session<'a> {
     /// A seed already inside `leaf` ([`super::zygote`]).
     #[cfg(target_os = "linux")]
     seed: Option<super::zygote::Claim>,
+    /// Measurement prototype: start `cbmc` with `clone3`.
+    #[cfg(target_os = "linux")]
+    clone3: bool,
     ticket: Option<super::admission::Ticket>,
     plan: Plan,
 }
@@ -523,6 +526,7 @@ fn cbmc_leaf(
 }
 
 impl<'a> Session<'a> {
+    #[allow(clippy::too_many_lines, reason = "measurement prototype field")]
     /// Every step before the real binary starts. An error here means the
     /// real binary runs unsupervised.
     fn prepare(
@@ -587,6 +591,8 @@ impl<'a> Session<'a> {
                 home: None,
                 #[cfg(target_os = "linux")]
                 seed: None,
+                #[cfg(target_os = "linux")]
+                clone3: false,
                 ticket: None,
                 plan,
             });
@@ -629,6 +635,8 @@ impl<'a> Session<'a> {
             home,
             #[cfg(target_os = "linux")]
             seed,
+            #[cfg(target_os = "linux")]
+            clone3: directory.join(super::CLONE3_MARK).exists(),
             ticket: None,
             plan,
         };
@@ -709,7 +717,6 @@ impl<'a> Session<'a> {
             )?;
             return Ok((Running::Seeded(started), Some(Box::new(reader))));
         }
-        let stderr = stderr.map_or_else(Stdio::inherit, Stdio::from);
         let local = |result: std::io::Result<Child>| {
             result.map(|mut child| {
                 let stdout = child
@@ -719,6 +726,39 @@ impl<'a> Session<'a> {
                 (Running::Child(child), stdout)
             })
         };
+        #[cfg(target_os = "linux")]
+        if let (Some(leaf), Some(_), true) = (&self.leaf, &self.home, self.clone3) {
+            use std::os::fd::AsFd as _;
+            let (reader, writer) = std::io::pipe()?;
+            let stderr_fd = stderr.as_ref().map_or_else(
+                || std::io::stderr().as_fd().try_clone_to_owned(),
+                |writer| writer.as_fd().try_clone_to_owned(),
+            )?;
+            let extra: Vec<(OsString, OsString)> = if self.record.fault_substituted {
+                vec![("SAIL_KANI_FAULT_REAL".into(), self.real.clone().into())]
+            } else {
+                Vec::new()
+            };
+            match super::clone3::spawn(
+                &self.program,
+                self.tool,
+                self.actual_args(),
+                &extra,
+                &leaf.path,
+                writer.as_fd(),
+                stderr_fd.as_fd(),
+            ) {
+                super::clone3::Spawn::Started { pid, pidfd } => {
+                    return Ok((
+                        Running::Cloned(super::clone3::Cloned { pid, pidfd }),
+                        Some(Box::new(reader)),
+                    ));
+                }
+                super::clone3::Spawn::Failed(error) => return Err(error),
+                super::clone3::Spawn::Unsupported => {}
+            }
+        }
+        let stderr = stderr.map_or_else(Stdio::inherit, Stdio::from);
         #[cfg(target_os = "linux")]
         if let (Some(leaf), Some(home)) = (&self.leaf, &self.home) {
             super::cgroup::enter(&leaf.path, 0)?;
@@ -1239,6 +1279,8 @@ enum Running {
     Child(Child),
     #[cfg(target_os = "linux")]
     Seeded(super::zygote::Started),
+    #[cfg(target_os = "linux")]
+    Cloned(super::clone3::Cloned),
 }
 
 impl Running {
@@ -1247,6 +1289,8 @@ impl Running {
             Self::Child(child) => child.id(),
             #[cfg(target_os = "linux")]
             Self::Seeded(started) => started.id(),
+            #[cfg(target_os = "linux")]
+            Self::Cloned(cloned) => cloned.pid,
         }
     }
 
@@ -1255,6 +1299,8 @@ impl Running {
             Self::Child(child) => child.try_wait(),
             #[cfg(target_os = "linux")]
             Self::Seeded(started) => started.try_wait(),
+            #[cfg(target_os = "linux")]
+            Self::Cloned(cloned) => cloned.try_wait(),
         }
     }
 
@@ -1265,6 +1311,8 @@ impl Running {
             }
             #[cfg(target_os = "linux")]
             Self::Seeded(started) => started.kill(),
+            #[cfg(target_os = "linux")]
+            Self::Cloned(cloned) => cloned.kill(),
         }
     }
 
@@ -1274,6 +1322,10 @@ impl Running {
             #[cfg(target_os = "linux")]
             Self::Seeded(started) => Exited {
                 pidfd: started.wakeup(),
+            },
+            #[cfg(target_os = "linux")]
+            Self::Cloned(cloned) => Exited {
+                pidfd: rustix::io::dup(&cloned.pidfd).ok(),
             },
         }
     }

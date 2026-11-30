@@ -3,7 +3,7 @@
 //! Decoding is not execution, currentness, input-closure authentication or proof
 //! receipt authority. These observations never report an ordinary verified
 //! verdict. The eventual executor must bind original bytes and tool identity.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod arguments;
 mod decode;

@@ -15,6 +15,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 rustix.workspace = true
+libc = "=0.2.190"
 lz4_flex.workspace = true
 ed25519-dalek.workspace = true
 # Require the patched backend when restoring signed receipts (ADR 0194).
@@ -26,5 +27,19 @@ toml.workspace = true
 # substitute for `cbmc`. Never enabled in a shipped build.
 fault-injection = []
 
-[lints]
-workspace = true
+# Measurement prototype: unsafe code denied, not forbidden, so the isolated
+# `supervise::clone3` module can allow it.
+[lints.rust]
+missing_docs = "deny"
+unsafe_code = "deny"
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(sail_verus)"] }
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+dbg_macro = "deny"

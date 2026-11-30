@@ -1763,6 +1763,7 @@ version = "0.3.1"
 dependencies = [
  "curve25519-dalek",
  "ed25519-dalek",
+ "libc",
  "lz4_flex",
  "rustix",
  "sail-api",

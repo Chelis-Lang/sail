@@ -1039,6 +1039,13 @@ fn driver_command(
             .map_err(refuse)?;
             command.env_clear();
             crate::supervise::launch::session(&mut command);
+            if clone3_prototype() {
+                std::fs::write(
+                    supervised.directory.join(crate::supervise::CLONE3_MARK),
+                    b"",
+                )
+                .map_err(setup)?;
+            }
             Ok((command, true))
         }
         Err(reason) => {
@@ -1053,8 +1060,15 @@ fn driver_command(
 
 /// Seeds the CBMC spawner keeps ready: one per job, at most 16. Setting
 /// `SAIL_KANI_SPAWNER=0` turns the spawner off.
+/// Measurement prototype: `SAIL_KANI_CLONE3=1` starts `cbmc` with `clone3`
+/// and turns the spawner off.
+fn clone3_prototype() -> bool {
+    std::env::var_os("SAIL_KANI_CLONE3").is_some_and(|value| value == "1")
+}
+
 fn spawner_seeds(request: &Request<'_>) -> usize {
-    if std::env::var_os("SAIL_KANI_SPAWNER").is_some_and(|value| value == "0") {
+    if clone3_prototype() || std::env::var_os("SAIL_KANI_SPAWNER").is_some_and(|value| value == "0")
+    {
         return 0;
     }
     let jobs = match request.jobs {
