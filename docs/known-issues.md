@@ -233,6 +233,14 @@ Current numbers are in [performance](performance.md).
   a manifest the record's `bounds` can name the wrong unwind bound, or none,
   although the harness's outcome still matches `cargo kani`. Pass the bound
   with `--unwind` or `#[kani::unwind]` when the record must state it.
+- **A `should_panic` harness that only reaches a function without a
+  definition is a `bounded_success`.** Kani 0.68.0 classes the
+  ``Function `f` with missing definition is unreachable`` check as a panic,
+  so when it is a `should_panic` harness's only failure Kani reports the
+  harness SUCCESSFUL, and Sail keeps `bounded_success` to match `cargo kani`'s
+  verdict and exit status ([ADR 0184](decisions/0184-kani-run-modes.md)). Do
+  not rely on such a harness's success when its code calls functions Kani has
+  no definition for.
 
 ## Product limits
 
