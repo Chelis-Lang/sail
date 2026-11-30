@@ -123,7 +123,7 @@ Each runs in its own worktree under `.claude/worktrees/`, lands by PR, and ships
 | WS | Scope | Needs | Gate |
 |---|---|---|---|
 | W0 | Rebase and land `feat/v030-kani-cli` (executor, stage, CLI, ADRs 0152–0156); remove forced `--unwind`; authenticated PATH. **Can start now.** | — | Nine direct pairs Same; default Verus conformance unchanged |
-| W1 | Bounded-evidence types in `sail-api`, backend and tier in the ledger. **Can start now** so the D.I.V.E. symbolic pickup lands on them. Types landed (ADR 0185); Kani reports carry `backend` and `evidence_tier` per harness; the cross-backend ledger moves to W7's receipts. | — | Round-trips Kani and D.I.V.E. symbolic outcomes |
+| W1 | Bounded-evidence types in `sail-api` (ADR 0185). Kani reports carry `backend` and `evidence_tier` per harness. The staged W7 receipts persist original Kani captures. `sail-ledger` still holds Verus verdicts. A cross-backend ledger remains open. | — | Round-trips Kani and D.I.V.E. symbolic outcomes |
 | W2 | Fleet tooling (section 7) | — | A 60-commit replay survives a killed node and resumes |
 | W3 | Kani corpus (`corpus/kani-corpus.toml`), `KaniRunRecord`, per-harness and per-check conformance beside `crates/sail-conformance`, fault-injection arm with fake `cbmc`, `sail-bench` cold, warm, edit, history-replay and CI-rerun arms | W0 | Fast tier Same over three rounds |
 | W4 | Batch execution on a shared target, `kani list` discovery, harness kinds as run modes, supervision and scheduler | W0, S1, S5, S6 | S1 threshold in product; injected OOM and timeout never yield success |
@@ -132,7 +132,7 @@ Each runs in its own worktree under `.claude/worktrees/`, lands by PR, and ships
 | W7 | L1 input-closure authentication and [`kani-v1` receipts](../decisions/0189-kani-closure-receipts.md) ([native evidence](../validation/kani-receipts.md)) | W3, W4 | Warm unchanged ≤1 s; a miss costs ≤5% |
 | W8 | [Signed CI tier and GitHub Action for Kani](../decisions/0190-kani-signed-ci-receipts.md) ([qualification](../validation/kani-signed-ci.md)) | W6, W7 | Unchanged-PR rerun ≥20× on a fresh runner; tampered entry refused |
 | W9 | MCP tools, health for Kani (cost, peak memory, near-timeout, near-bound), consumer skill, `docs/kani.md` | W4 | Agent-loop bench row |
-| W10 | Release: performance matrix on the quiet pool, roadmap rewrite, changelog, known issues, Mac pins or a Linux-only statement | all | No row slower than stock unless listed as a failed gate |
+| W10 | Release: performance matrix on the quiet pool, roadmap rewrite, changelog, known issues, Mac pins or a Linux-only statement | all | No row slower than stock unless listed as a failed gate. [Native qualification](../validation/kani-native-qualification.md) |
 
 W9 status: unmet. The experimental `kani_verify` and `kani_health` tools,
 cost, peak-memory and near-timeout observations and the [Kani guide](../kani.md)

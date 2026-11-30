@@ -44,6 +44,12 @@ artifact comparison. Production routing and reuse are unimplemented, so the
 selected-runtime prerequisite (#232) stays failed. No artifact-equality check has
 been relaxed. See the [bounded record](validation/anvil-vstd-artifacts.md).
 
+## Experimental Kani platform scope
+
+The pinned Kani runtime supports native Linux x86-64. The arm64 macOS Kani
+gate has zero completed stock/Sail pairs. See the
+[native qualification record](validation/kani-native-qualification.md).
+
 ## Builtin diagnostic source paths
 
 The selected Mac fork can print a different builtin definition source path than
