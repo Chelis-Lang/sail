@@ -1,9 +1,12 @@
 //! The Kani tool supervisor against scripted stand-ins for the real `cbmc`
 //! and `goto-instrument` (ADR 0182). Forwarded bytes and exit statuses must be
 //! the real tool's; the evidence must show every fault.
-#![cfg(target_os = "linux")]
+//!
+//! The unix suite runs on Linux and macOS. Tests that need a delegated
+//! cgroup scope, or Linux's address-space limit, are Linux-only; the `macos`
+//! module tests process-group supervision and sampled memory (ADR 0196).
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
-use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
@@ -60,6 +63,29 @@ fn setup_timed(
     store: bool,
     harness_timeout_ms: Option<u64>,
 ) -> Result<Run, Box<dyn std::error::Error>> {
+    let state = Cgroup::Unavailable {
+        reason: "test".into(),
+    };
+    setup_state(
+        name,
+        script,
+        deadline_ms,
+        memory,
+        store,
+        harness_timeout_ms,
+        &state,
+    )
+}
+
+fn setup_state(
+    name: &str,
+    script: &str,
+    deadline_ms: u64,
+    memory: u64,
+    store: bool,
+    harness_timeout_ms: Option<u64>,
+    state: &Cgroup,
+) -> Result<Run, Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("sail-kani-sup-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("real"))?;
@@ -98,12 +124,7 @@ fn setup_timed(
         Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise")),
         &config,
     )?;
-    supervise::write_cgroup(
-        &directory,
-        &Cgroup::Unavailable {
-            reason: "test".into(),
-        },
-    )?;
+    supervise::write_cgroup(&directory, state)?;
     Ok(Run {
         root,
         real,
@@ -136,6 +157,7 @@ impl Run {
         command
     }
 
+    #[cfg(target_os = "linux")]
     fn delegated_cbmc(
         &self,
         unwind: Option<u32>,
@@ -196,6 +218,7 @@ impl Drop for Run {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_scope_launcher_requires_delegation_evidence_before_starting_the_driver()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -218,9 +241,12 @@ fn the_scope_launcher_requires_delegation_evidence_before_starting_the_driver()
     Ok(())
 }
 
+/// Linux only: macOS does not enforce an address-space limit.
+#[cfg(target_os = "linux")]
 #[test]
 fn parser_allocation_failure_preserves_the_forwarded_bytes_and_tool_exit()
 -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write as _;
     let run = setup("parser-memory", r#"cat "$COMPLETE"; exit 0"#, 60_000)?;
     let input = run.root.join("complete.json");
     let mut file = std::fs::File::create(&input)?;
@@ -438,16 +464,34 @@ fn a_signal_after_complete_results_is_mirrored_and_recorded()
     Ok(())
 }
 
+/// Whether a process recorded by a test script in `name` still runs.
+fn still_running(run: &Run, name: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    let pid = std::fs::read_to_string(run.root.join(name))?;
+    Ok(Command::new("kill")
+        .args(["-0", pid.trim()])
+        .stderr(Stdio::null())
+        .status()?
+        .success())
+}
+
 #[test]
 fn sails_deadline_kills_a_hang_and_its_descendants() -> Result<(), Box<dyn std::error::Error>> {
-    let run = setup("hang", "sleep 1000 & exec sleep 1000", 1_000)?;
+    let run = setup(
+        "hang",
+        r#"sleep 1000 & echo $! > "$COMPLETE.child"; exec sleep 1000"#,
+        1_000,
+    )?;
     let started = std::time::Instant::now();
     let output = run.command("cbmc", true).output()?;
     assert!(started.elapsed() < std::time::Duration::from_secs(30));
     assert_eq!(output.status.signal(), Some(9));
     let record = run.one()?;
     assert!(record.deadline_fired, "{record:?}");
-    assert_eq!(record.leftover_processes, Some(1));
+    // Linux kills the tool and finds the orphan as a leftover; macOS's
+    // deadline freezes and kills the whole group, which leaves nothing.
+    let expected = u64::from(cfg!(target_os = "linux"));
+    assert_eq!(record.leftover_processes, Some(expected));
+    assert!(!still_running(&run, "complete.json.child")?);
     let verdict = supervise::verdict::Supervision::load(&run.directory).judge(&run.goto, None);
     assert!(
         matches!(
@@ -483,6 +527,13 @@ fn killed_by_the_driver(
         .stdout(Stdio::null())
         .process_group(0)
         .spawn()?;
+    // Count from the stand-in's first record, not from a slow first start.
+    let started = std::time::Instant::now();
+    while run.records().map_or(true, |records| records.is_empty())
+        && started.elapsed() < std::time::Duration::from_secs(10)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     std::thread::sleep(kill_after);
     let killed = Command::new("kill")
         .args(["-KILL", &child.id().to_string()])
@@ -589,6 +640,7 @@ fn failed_setup_runs_the_real_binary_unsupervised() -> Result<(), Box<dyn std::e
 /// With a delegated user scope (skipped where none can be made, as in the CI
 /// container): the CBMC process's own leaf enforces its memory limit, and the
 /// kill is recorded as out of memory.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_delegated_leaf_enforces_memory_and_records_the_kill() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -602,15 +654,18 @@ fn a_delegated_leaf_enforces_memory_and_records_the_kill() -> Result<(), Box<dyn
 
 /// A driver prologue that waits (up to two seconds) until the spawner has a
 /// seed inside its leaf, so a test exercises the seeded start.
+#[cfg(target_os = "linux")]
 const WAIT_FOR_SEED: &str = r#"cg=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup); root=${cg%/driver}
 for i in $(seq 200); do [[ -n "$(cat "$root"/cbmc-z*/cgroup.procs 2>/dev/null)" ]] && break; sleep 0.01; done
 "#;
 
 /// A tool prologue that records which leaf the real tool runs in.
+#[cfg(target_os = "linux")]
 const RECORD_LEAF: &str = r#"[[ "$(basename "$0")" == cbmc ]] && sed -n 's/^0::.*\///p' /proc/self/cgroup >> "$LEAF_LOG""#;
 
 /// The leaves the real `cbmc` ran in, and whether each was the expected kind:
 /// a seed's (`cbmc-z<n>`) with a spawner, the stand-in's own otherwise.
+#[cfg(target_os = "linux")]
 fn assert_leaves(run: &Run, seeds: usize, count: usize) -> Result<(), Box<dyn std::error::Error>> {
     let log = std::fs::read_to_string(run.root.join("leaves"))?;
     let leaves: Vec<&str> = log.lines().collect();
@@ -622,6 +677,7 @@ fn assert_leaves(run: &Run, seeds: usize, count: usize) -> Result<(), Box<dyn st
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn delegated_oom(seeds: usize, memory: u64) -> Result<(), Box<dyn std::error::Error>> {
     let supervisor = Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise"));
     if let Err(reason) = supervise::launch::available(supervisor) {
@@ -686,6 +742,7 @@ fn delegated_oom(seeds: usize, memory: u64) -> Result<(), Box<dyn std::error::Er
 /// `goto-instrument` runs in the driver's leaf with no leaf of its own, its
 /// leftovers are still found and killed, and `cbmc` keeps its own leaf. The
 /// forwarded bytes, statuses and verdict are those of a leaf per process.
+#[cfg(target_os = "linux")]
 #[test]
 fn goto_instrument_shares_the_driver_leaf_and_cbmc_keeps_its_own()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -781,6 +838,7 @@ fn store_outcome(record: &Record) -> Option<supervise::StoreOutcome> {
     record.store.as_ref().map(|store| store.outcome.clone())
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_clean_run_is_stored_then_replayed_byte_for_byte() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(reason) =
@@ -834,6 +892,7 @@ fn a_clean_run_is_stored_then_replayed_byte_for_byte() -> Result<(), Box<dyn std
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_damaged_entry_is_a_miss_and_the_real_tool_runs() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(reason) =
@@ -867,6 +926,7 @@ fn a_damaged_entry_is_a_miss_and_the_real_tool_runs() -> Result<(), Box<dyn std:
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn no_fault_is_ever_stored() -> Result<(), Box<dyn std::error::Error>> {
     let supervisor = Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise"));
@@ -924,6 +984,7 @@ fn goto_instrument_is_never_stored() -> Result<(), Box<dyn std::error::Error>> {
 /// arguments, environment, working directory and standard input, and its
 /// bytes and status reach the driver unchanged; a fault after the start is
 /// still observed (leftovers, Sail's deadline) and no claim.
+#[cfg(target_os = "linux")]
 #[test]
 fn seeded_cbmc_keeps_every_observation() -> Result<(), Box<dyn std::error::Error>> {
     let supervisor = Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise"));
@@ -1029,11 +1090,13 @@ esac"#
 }
 
 /// A finished seeded run, its driver's output and the `cbmc` record.
+#[cfg(target_os = "linux")]
 type Seeded = (Run, std::process::Output, Record);
 
 /// The common part of the seeded tests below: a delegated run with one seed
 /// whose driver waits for it, runs `prologue`, then `cbmc` once, and the
 /// cbmc stand-in's own record.
+#[cfg(target_os = "linux")]
 fn seeded_run(
     name: &str,
     script: &str,
@@ -1087,6 +1150,7 @@ fn seeded_run(
     Ok(Some((run, output, record)))
 }
 
+#[cfg(target_os = "linux")]
 fn leaves(run: &Run) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     Ok(std::fs::read_to_string(run.root.join("leaves"))?
         .lines()
@@ -1097,6 +1161,7 @@ fn leaves(run: &Run) -> Result<Vec<String>, Box<dyn std::error::Error>> {
 /// The spawner dies while a seeded `cbmc` runs: the tool's status is lost,
 /// which is no claim, even with complete results and exit 0, and nothing is
 /// stored.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_spawner_killed_mid_run_loses_the_status_and_makes_no_claim()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1131,6 +1196,7 @@ fn a_spawner_killed_mid_run_loses_the_status_and_makes_no_claim()
 /// A stand-in whose inherited scheduling differs from the seed's (here the
 /// driver reniced itself after the spawner started) does not use the seed:
 /// `cbmc` runs in a leaf of its own with the stand-in's niceness.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_seed_with_other_inherited_attributes_is_not_used() -> Result<(), Box<dyn std::error::Error>> {
     let script = r#"cut -d' ' -f19 /proc/self/stat > "$LEAF_LOG.nice"; cat "$COMPLETE"; exit 0"#;
@@ -1166,6 +1232,7 @@ fn a_seed_with_other_inherited_attributes_is_not_used() -> Result<(), Box<dyn st
 /// A seed claimed but not used (here the stand-in's working directory was
 /// removed, so it cannot hand one over) is emptied out of its leaf and the
 /// tool starts on the old path in that same checked leaf, supervised.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_seed_not_handed_the_tool_falls_back_in_its_leaf() -> Result<(), Box<dyn std::error::Error>> {
     let script = r#"cat /proc/$PPID/comm > "$LEAF_LOG.parent"; cat "$COMPLETE"; exit 0"#;
@@ -1198,6 +1265,7 @@ fn a_seed_not_handed_the_tool_falls_back_in_its_leaf() -> Result<(), Box<dyn std
 /// The fault arm's substitute starts from a seed too, so the CBMC-boundary
 /// faults exercise the seeded start: complete results then `SIGKILL` is a
 /// crash and nothing is stored.
+#[cfg(target_os = "linux")]
 #[cfg(feature = "kani-fault-injection")]
 #[test]
 fn a_fault_substitute_starts_from_a_seed() -> Result<(), Box<dyn std::error::Error>> {
@@ -1227,4 +1295,289 @@ fn a_fault_substitute_starts_from_a_seed() -> Result<(), Box<dyn std::error::Err
     assert!(!verdict.clean(), "{verdict:?}");
     assert_eq!(supervise::launch::clean(&run.directory), Some(0));
     Ok(())
+}
+
+/// macOS process-group supervision and sampled memory (ADR 0196).
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+    use sail_api::bounded::Outcome;
+    use supervise::verdict::{Supervision, Verdict};
+
+    const LIMIT: u64 = 64 << 20;
+
+    fn sampled(name: &str, script: &str, store: bool) -> Result<Run, Box<dyn std::error::Error>> {
+        setup_state(
+            name,
+            script,
+            60_000,
+            LIMIT,
+            store,
+            None,
+            &Cgroup::Sampled {
+                interval_ms: supervise::SAMPLE_INTERVAL_MS,
+                limit: LIMIT,
+            },
+        )
+    }
+
+    fn outcome(verdict: &Verdict) -> Option<Outcome> {
+        match verdict {
+            Verdict::NoClaim { outcome, .. } => Some(*outcome),
+            Verdict::Clean { .. } => None,
+        }
+    }
+
+    /// Print the complete document from `perl` itself, so the tool is perl.
+    const PRINT: &str = "open my $f, q(<), $ENV{COMPLETE}; print <$f>;";
+
+    #[test]
+    fn a_clean_sampled_run_is_clean_and_names_its_group() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let run = sampled("mac-clean", r#"cat "$COMPLETE"; exit 0"#, false)?;
+        let output = run.command("cbmc", true).output()?;
+        assert_eq!(output.stdout, COMPLETE.as_bytes());
+        let record = run.one()?;
+        assert_eq!(record.memory, Some(Memory::Sampled));
+        assert_eq!(record.process_group, Some(record.pid));
+        assert_eq!(
+            (record.oom_events, record.oom_kill_events),
+            (Some(0), Some(0))
+        );
+        assert_eq!(record.leftover_processes, Some(0));
+        assert!(record.memory_peak_bytes.is_some_and(|peak| peak > 0));
+        let verdict = Supervision::load(&run.directory).judge(&run.goto, Some(1));
+        assert!(
+            matches!(
+                verdict,
+                Verdict::Clean {
+                    memory: Memory::Sampled,
+                    ..
+                }
+            ),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_footprint_hog_is_killed_and_out_of_memory() -> Result<(), Box<dyn std::error::Error>> {
+        let hog = "exec perl -e 'my $x = q(a) x (512 << 20); sleep 60;'";
+        let run = sampled("mac-hog", hog, false)?;
+        let started = std::time::Instant::now();
+        let output = run.command("cbmc", true).output()?;
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        assert_eq!(output.status.signal(), Some(9));
+        let record = run.one()?;
+        assert_eq!(record.oom_kill_events, Some(1), "{record:?}");
+        assert_eq!(record.oom_events, Some(1));
+        let verdict = Supervision::load(&run.directory).judge(&run.goto, Some(1));
+        assert_eq!(outcome(&verdict), Some(Outcome::OutOfMemory), "{verdict:?}");
+        Ok(())
+    }
+
+    /// A spike over the limit that ends before a sample, in a run that then
+    /// completes and exits 0, is caught by the tool's lifetime peak.
+    #[test]
+    fn a_fast_spike_over_the_limit_is_out_of_memory() -> Result<(), Box<dyn std::error::Error>> {
+        let spike = format!("exec perl -e '{{ my $x = q(a) x (256 << 20); }} {PRINT} exit 0;'");
+        let run = sampled("mac-spike", &spike, false)?;
+        let output = run.command("cbmc", true).output()?;
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(output.stdout, COMPLETE.as_bytes());
+        let record = run.one()?;
+        assert_eq!(
+            (record.oom_events, record.oom_kill_events),
+            (Some(1), Some(0))
+        );
+        let verdict = Supervision::load(&run.directory).judge(&run.goto, Some(1));
+        assert_eq!(outcome(&verdict), Some(Outcome::OutOfMemory), "{verdict:?}");
+        Ok(())
+    }
+
+    /// A descendant that leaves the group with `setsid` under a live parent
+    /// is found by fork tracking, killed and counted.
+    #[test]
+    fn a_setsid_daemon_is_tracked_and_counted() -> Result<(), Box<dyn std::error::Error>> {
+        let daemon = format!(
+            "exec perl -e 'use POSIX; if (fork() == 0) {{ POSIX::setsid(); open my $p, q(>), \"$ENV{{COMPLETE}}.child\"; print $p $$; close $p; sleep 60; exit 0 }} sleep 1; {PRINT} exit 0;'"
+        );
+        let run = sampled("mac-setsid", &daemon, false)?;
+        let output = run.command("cbmc", true).output()?;
+        assert_eq!(output.status.code(), Some(0));
+        let record = run.one()?;
+        assert!(record.supervised, "{record:?}");
+        assert_eq!(record.leftover_processes, Some(1));
+        assert!(!still_running(&run, "complete.json.child")?);
+        assert!(
+            !Supervision::load(&run.directory)
+                .judge(&run.goto, Some(1))
+                .clean()
+        );
+        Ok(())
+    }
+
+    /// A child that exited unreaped is no leftover.
+    #[test]
+    fn an_exited_orphan_is_not_counted() -> Result<(), Box<dyn std::error::Error>> {
+        let zombie =
+            format!("exec perl -e 'if (fork() == 0) {{ exit 0 }} sleep 1; {PRINT} exit 0;'");
+        let run = sampled("mac-zombie", &zombie, false)?;
+        run.command("cbmc", true).output()?;
+        let record = run.one()?;
+        assert_eq!(record.leftover_processes, Some(0), "{record:?}");
+        assert!(
+            Supervision::load(&run.directory)
+                .judge(&run.goto, Some(1))
+                .clean()
+        );
+        Ok(())
+    }
+
+    /// A deadline reaches a three-level tree: nothing survives.
+    #[test]
+    fn the_deadline_kills_a_three_level_tree() -> Result<(), Box<dyn std::error::Error>> {
+        let tree = r#"bash -c 'bash -c "sleep 1000 & echo \$! > \"$COMPLETE.child\"; wait" & wait' & exec sleep 1000"#;
+        let run = setup("mac-tree", tree, 1_500)?;
+        let output = run.command("cbmc", true).output()?;
+        assert_eq!(output.status.signal(), Some(9));
+        let record = run.one()?;
+        assert!(record.deadline_fired);
+        assert!(!still_running(&run, "complete.json.child")?);
+        let verdict = Supervision::load(&run.directory).judge(&run.goto, None);
+        assert_eq!(outcome(&verdict), Some(Outcome::Timeout), "{verdict:?}");
+        Ok(())
+    }
+
+    /// Kani's harness timeout kills only the stand-in; the run sweep finds
+    /// the orphaned tool in the stand-in's recorded group.
+    #[test]
+    fn the_run_sweep_catches_a_killed_stand_ins_orphan() -> Result<(), Box<dyn std::error::Error>> {
+        let run = setup(
+            "mac-orphan",
+            r#"echo $$ > "$COMPLETE.child"; exec sleep 60"#,
+            60_000,
+        )?;
+        let mut sweep = supervise::RunSweep::new(&run.directory);
+        let mut child = run.command("cbmc", true).stdout(Stdio::null()).spawn()?;
+        let marker = run.root.join("complete.json.child");
+        let started = std::time::Instant::now();
+        while !marker.exists() && started.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        child.kill()?;
+        child.wait()?;
+        assert!(still_running(&run, "complete.json.child")?);
+        // While the driver would still run, the gone stand-in's group is swept.
+        let started = std::time::Instant::now();
+        while still_running(&run, "complete.json.child")?
+            && started.elapsed() < std::time::Duration::from_secs(10)
+        {
+            sweep.poll();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!still_running(&run, "complete.json.child")?);
+        assert_eq!(sweep.finish(), Some(1));
+        Ok(())
+    }
+
+    /// The store keeps and replays a clean sampled run, and never a fault.
+    #[test]
+    fn a_clean_sampled_run_is_stored_then_replayed() -> Result<(), Box<dyn std::error::Error>> {
+        let script = format!(r#"{COUNTED}; cat "$COMPLETE"; echo warning >&2; exit 0"#);
+        let run = sampled("mac-store", &script, true)?;
+        let first = run.command("cbmc", true).output()?;
+        assert_eq!(runs(&run), 1);
+        assert_eq!(entries(&run), 1, "{:?}", run.records()?);
+        let second = run.command("cbmc", true).output()?;
+        assert_eq!(runs(&run), 1, "the replay ran no cbmc");
+        assert_eq!(second.stdout, first.stdout);
+        assert_eq!(second.stderr, b"warning\n");
+        let records = run.records()?;
+        assert!(
+            records
+                .iter()
+                .any(|record| store_outcome(record) == Some(supervise::StoreOutcome::Replayed))
+        );
+        // A damaged entry is a miss: the real tool runs.
+        let shard = std::fs::read_dir(
+            run.root
+                .join("store")
+                .join(format!("v{}", supervise::store::VERSION)),
+        )?
+        .flatten()
+        .find(|shard| shard.file_name().len() == 2)
+        .ok_or("no shard")?;
+        let entry = std::fs::read_dir(shard.path())?
+            .flatten()
+            .next()
+            .ok_or("no entry")?;
+        let mut bytes = std::fs::read(entry.path())?;
+        let last = bytes.len() - 2;
+        bytes[last] ^= 0x20;
+        std::fs::write(entry.path(), bytes)?;
+        let third = run.command("cbmc", true).output()?;
+        assert_eq!(runs(&run), 2);
+        assert_eq!(third.stdout, COMPLETE.as_bytes());
+        Ok(())
+    }
+
+    #[test]
+    fn no_sampled_fault_is_ever_stored() -> Result<(), Box<dyn std::error::Error>> {
+        let faults = [
+            r#"printf '[{"result": []}, {"messageText": "Out of memory", "messageType": "ERROR"}]\n'; exit 6"#.to_owned(),
+            r#"cat "$COMPLETE"; kill -KILL $$"#.to_owned(),
+            r#"cat "$COMPLETE"; exit 10"#.to_owned(),
+            r#"cat "$COMPLETE"; (sleep 30 &) ; exit 0"#.to_owned(),
+            format!("exec perl -e '{{ my $x = q(a) x (256 << 20); }} {PRINT} exit 0;'"),
+        ];
+        for (index, fault) in faults.iter().enumerate() {
+            let script = format!("{COUNTED}; {fault}");
+            let run = sampled(&format!("mac-fault-{index}"), &script, true)?;
+            run.command("cbmc", true).output()?;
+            assert_eq!(entries(&run), 0, "fault {index} was stored");
+            let record = run.one()?;
+            assert_eq!(
+                store_outcome(&record),
+                Some(supervise::StoreOutcome::NotStored),
+                "fault {index}: {record:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Contributor fault builds: a failed fork-tracking setup makes the
+    /// process unsupervised, and a failed footprint read leaves the memory
+    /// events unobserved. Neither is ever clean.
+    #[cfg(feature = "kani-fault-injection")]
+    #[test]
+    fn injected_supervision_failures_are_no_claim() -> Result<(), Box<dyn std::error::Error>> {
+        for (fault, check) in [
+            (
+                "tracking",
+                (|r: &Record| !r.supervised) as fn(&Record) -> bool,
+            ),
+            ("footprint", |r: &Record| r.oom_events.is_none()),
+        ] {
+            let run = sampled(
+                &format!("mac-inject-{fault}"),
+                r#"cat "$COMPLETE"; exit 0"#,
+                false,
+            )?;
+            let output = run
+                .command("cbmc", true)
+                .env("SAIL_KANI_FAULT_SUPERVISION", fault)
+                .output()?;
+            assert_eq!(output.stdout, COMPLETE.as_bytes());
+            let record = run.one()?;
+            assert!(check(&record), "{fault}: {record:?}");
+            assert!(
+                !Supervision::load(&run.directory)
+                    .judge(&run.goto, Some(1))
+                    .clean(),
+                "{fault}"
+            );
+        }
+        Ok(())
+    }
 }

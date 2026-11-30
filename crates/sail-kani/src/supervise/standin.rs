@@ -1584,6 +1584,17 @@ impl Tree {
     }
 }
 
+/// Fault injection only (contributor builds): a named macOS supervision
+/// failure to inject, `tracking` or `footprint`. Each can only take evidence
+/// away; a released build never reads it.
+#[cfg(target_os = "macos")]
+fn supervision_fault() -> Option<String> {
+    #[cfg(feature = "fault-injection")]
+    return std::env::var("SAIL_KANI_FAULT_SUPERVISION").ok();
+    #[cfg(not(feature = "fault-injection"))]
+    None
+}
+
 /// macOS: whether the child has exited, observed without reaping it.
 #[cfg(target_os = "macos")]
 fn exited(pid: u32) -> Result<bool, String> {
@@ -1633,7 +1644,13 @@ impl Observer {
             events: None,
         };
         let pid = child.id();
-        let (tracker, problem) = match Tracker::new(&Libproc, pid, self.group.not_before_us) {
+        let fault = supervision_fault();
+        let started = if fault.as_deref() == Some("tracking") {
+            Err("injected fault: cannot track forks".into())
+        } else {
+            Tracker::new(&Libproc, pid, self.group.not_before_us)
+        };
+        let (tracker, problem) = match started {
             Ok(tracker) => (Some(tracker), None),
             Err(error) => (None, Some(error)),
         };
@@ -1642,7 +1659,7 @@ impl Observer {
             tracker,
             problem,
             sum_peak: 0,
-            sum_observed: true,
+            sum_observed: fault.as_deref() != Some("footprint"),
             limit_killed: false,
             interval: SAMPLE,
         };
