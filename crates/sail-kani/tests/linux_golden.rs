@@ -43,6 +43,8 @@ fn cgroup_record() -> Record {
         version: 1,
         tool: "cbmc".into(),
         pid: 4_242,
+        // Never set on Linux: absent from every Linux record.
+        process_group: None,
         argv: vec!["--json-ui".into(), "/t/harness.out".into()],
         argv_sha256: "b".repeat(64),
         goto_file: "/t/harness.out".into(),

@@ -21,6 +21,11 @@ ed25519-dalek.workspace = true
 curve25519-dalek.workspace = true
 toml.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Process groups, fork tracking and footprints for supervision (ADR 0196).
+libproc.workspace = true
+nix = { workspace = true, features = ["event", "resource"] }
+
 [features]
 # Contributor fault arm only (ADR 0182): the stand-in may run a named
 # substitute for `cbmc`. Never enabled in a shipped build.

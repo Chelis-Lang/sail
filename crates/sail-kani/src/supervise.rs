@@ -30,6 +30,8 @@ use serde::{Deserialize, Serialize};
 mod admission;
 #[cfg(target_os = "linux")]
 mod cgroup;
+#[cfg(target_os = "macos")]
+mod darwin;
 #[cfg(target_os = "linux")]
 pub mod launch;
 mod output;
@@ -207,6 +209,10 @@ pub struct Record {
     pub tool: String,
     /// The stand-in's process identifier.
     pub pid: u32,
+    /// macOS: the process group the stand-in leads and its tool inherits,
+    /// named before the group is formed, so the run can sweep it (ADR 0196).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_group: Option<u32>,
     /// Arguments after the program name.
     pub argv: Vec<String>,
     /// SHA-256 of the arguments, each followed by a NUL byte. Empty for

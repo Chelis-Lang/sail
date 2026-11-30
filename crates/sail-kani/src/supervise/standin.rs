@@ -386,6 +386,21 @@ fn store(path: &Path, record: &Record) -> Result<(), String> {
     replace(path, &bytes).map_err(|error| format!("evidence record: {error}"))
 }
 
+/// Write the first record. On macOS the stand-in names its process group in
+/// it and only then forms the group, so no tool ever runs in a group the run
+/// cannot find (ADR 0196).
+fn first_store(path: &Path, record: &mut Record) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        record.process_group = Some(record.pid);
+    }
+    store(path, record)?;
+    #[cfg(target_os = "macos")]
+    rustix::process::setpgid(None, None)
+        .map_err(|error| format!("cannot form a process group: leftovers unobserved: {error}"))?;
+    Ok(())
+}
+
 fn hash(path: &Path) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
     let mut digest = Sha256::new();
@@ -536,7 +551,7 @@ impl<'a> Session<'a> {
         let cgroup = super::read_cgroup(directory).unwrap_or(Cgroup::Unavailable {
             reason: "no cgroup state recorded for the run".into(),
         });
-        store(path, &record)?;
+        first_store(path, &mut record)?;
         // The GOTO digest keys the store and checks a selected solver's input;
         // nothing reads it for another tool, so its input is not reread.
         if tool == "cbmc" {
@@ -720,17 +735,6 @@ impl<'a> Session<'a> {
                 .push("cannot adopt descendants: leftovers unobserved".into());
             self.record.supervised = false;
         }
-        #[cfg(target_os = "macos")]
-        {
-            let limit = rustix::process::getrlimit(rustix::process::Resource::Data);
-            let _ = rustix::process::setrlimit(
-                rustix::process::Resource::Data,
-                rustix::process::Rlimit {
-                    current: Some(self.config.harness_memory_max),
-                    maximum: limit.maximum,
-                },
-            );
-        }
         local(self.command(stderr).spawn())
     }
 
@@ -814,6 +818,8 @@ impl<'a> Session<'a> {
         let (stderr, errors) =
             capture.map_or((None, None), |(writer, relay)| (Some(writer), Some(relay)));
         let started = Instant::now();
+        #[cfg(target_os = "macos")]
+        let not_before_us = super::darwin::now_us();
         let (child, stdout) = match self.spawn(stderr) {
             Ok(spawned) => spawned,
             Err(error) => {
@@ -842,6 +848,12 @@ impl<'a> Session<'a> {
             deadline: self.deadline,
             #[cfg(target_os = "linux")]
             leaf: self.leaf.as_ref().map(|leaf| leaf.path.clone()),
+            #[cfg(target_os = "macos")]
+            group: Group {
+                pgid: self.record.pid,
+                own: self.record.pid,
+                not_before_us,
+            },
         };
         let monitor = std::thread::Builder::new()
             .name("watch".into())
@@ -866,6 +878,11 @@ impl<'a> Session<'a> {
         self.record.deadline_fired = watched.deadline_fired;
         self.record.leftover_processes = watched.leftovers;
         self.record.memory_peak_bytes = watched.peak;
+        #[cfg(target_os = "macos")]
+        if let Some(reason) = watched.unsupervised {
+            self.record.supervised = false;
+            self.record.unsupervised.push(reason);
+        }
         let (output, captured) = forwarded.map_or((None, None), |forwarded| {
             let detailed = self.config.capture_checks || self.config.solver_policy.is_some();
             let (output, captured) = forwarded.analyse(self.deadline, collect, detailed);
@@ -1237,6 +1254,7 @@ const SAMPLE: Duration = Duration::from_millis(200);
 
 /// Waits for a child's exit. On Linux a pidfd wakes the observer as soon as
 /// the child exits; elsewhere, or when no pidfd can be opened, it polls.
+/// The macOS observer waits on its fork-tracking queue instead.
 pub(crate) struct Exited {
     #[cfg(target_os = "linux")]
     pidfd: Option<rustix::fd::OwnedFd>,
@@ -1306,6 +1324,7 @@ impl Running {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
         match self {
             Self::Child(child) => child.try_wait(),
@@ -1314,6 +1333,7 @@ impl Running {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn kill(&mut self) {
         match self {
             Self::Child(child) => {
@@ -1324,6 +1344,7 @@ impl Running {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn exited(&self) -> Exited {
         match self {
             Self::Child(child) => Exited::open(child.id()),
@@ -1339,6 +1360,20 @@ struct Observer {
     deadline: Instant,
     #[cfg(target_os = "linux")]
     leaf: Option<PathBuf>,
+    #[cfg(target_os = "macos")]
+    group: Group,
+}
+
+/// macOS: the process group the tool runs in (ADR 0196).
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+struct Group {
+    /// The group: the stand-in's pid, or the tool's in a unit test.
+    pgid: u32,
+    /// The stand-in, never signalled (0: none).
+    own: u32,
+    /// Taken just before the tool was spawned, microseconds.
+    not_before_us: u64,
 }
 
 struct Watched {
@@ -1346,6 +1381,9 @@ struct Watched {
     deadline_fired: bool,
     leftovers: Option<u64>,
     peak: Option<u64>,
+    /// macOS: why tracking or observing the tree failed, if it did.
+    #[cfg(target_os = "macos")]
+    unsupervised: Option<String>,
 }
 
 impl Observer {
@@ -1356,6 +1394,7 @@ impl Observer {
             .map(|path| super::cgroup::Leaf { path: path.clone() })
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[cfg_attr(
         not(target_os = "linux"),
         allow(clippy::unused_self, reason = "only Linux tracks a cgroup leaf")
@@ -1369,6 +1408,7 @@ impl Observer {
     }
 
     /// Wait for the child, enforcing the deadline, then remove what it left.
+    #[cfg(not(target_os = "macos"))]
     fn watch(self, mut child: Running) -> Watched {
         let mut watched = Watched {
             status: None,
@@ -1411,6 +1451,7 @@ impl Observer {
     }
 
     /// Count and kill processes the tool left behind.
+    #[cfg(not(target_os = "macos"))]
     #[cfg_attr(
         not(target_os = "linux"),
         allow(clippy::unused_self, reason = "only Linux tracks a cgroup leaf")
@@ -1433,6 +1474,174 @@ impl Observer {
         {
             None
         }
+    }
+}
+
+/// macOS: the tool's tree as one watch sees it (ADR 0196).
+#[cfg(target_os = "macos")]
+struct Tree {
+    table: super::darwin::Libproc,
+    tracker: Option<super::darwin::Tracker>,
+    /// Why the tree is not fully observed, if it is not.
+    problem: Option<String>,
+    /// The largest sampled footprint sum over the tree.
+    sum_peak: u64,
+    /// Every footprint sample was read.
+    sum_observed: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl Tree {
+    fn tracked(&self) -> std::collections::BTreeMap<u32, u64> {
+        self.tracker
+            .as_ref()
+            .map(|tracker| tracker.tracked.clone())
+            .unwrap_or_default()
+    }
+
+    fn sweep(&self, scope: &super::darwin::Scope) -> super::darwin::Swept {
+        super::darwin::sweep(&self.table, scope, &self.tracked())
+    }
+
+    fn sample(&mut self, group: &Group) {
+        match super::darwin::footprint(&self.table, group.pgid, group.own, &self.tracked()) {
+            Ok(sum) => self.sum_peak = self.sum_peak.max(sum),
+            Err(_) => self.sum_observed = false,
+        }
+    }
+
+    /// Wait up to `wait` for the tool's exit or a fork.
+    fn wait(&mut self, wait: Duration) {
+        match self.tracker.as_mut() {
+            Some(tracker) => {
+                tracker.wait(&self.table, wait);
+            }
+            None => std::thread::sleep(wait.min(Duration::from_millis(10))),
+        }
+    }
+}
+
+/// macOS: whether the child has exited, observed without reaping it.
+#[cfg(target_os = "macos")]
+fn exited(pid: u32) -> Result<bool, String> {
+    use rustix::process::{Pid, WaitId, WaitIdOptions};
+    let pid = i32::try_from(pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or("the tool's pid is out of range")?;
+    loop {
+        match rustix::process::waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        ) {
+            Ok(status) => return Ok(status.is_some()),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(format!("cannot wait for the tool: {error}")),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Observer {
+    /// The sweep scope of the tool's group.
+    fn scope(&self) -> super::darwin::Scope {
+        super::darwin::Scope {
+            pgid: self.group.pgid,
+            own: self.group.own,
+            uid: super::darwin::own_uid(),
+            not_before_us: self.group.not_before_us,
+            mismatch: super::darwin::Mismatch::Unobserved,
+        }
+    }
+
+    /// Wait for the child, enforcing the deadline over its whole tree, then
+    /// remove what it left (ADR 0196). The exit is observed without reaping,
+    /// so the tool's pid and group stay pinned through the leftover sweep.
+    fn watch(self, child: Running) -> Watched {
+        use super::darwin::{Libproc, Lookup, ProcTable as _, Tracker};
+        // On macOS every tool is this process's child.
+        let Running::Child(mut child) = child;
+        let mut watched = Watched {
+            status: None,
+            deadline_fired: false,
+            leftovers: None,
+            peak: None,
+            unsupervised: None,
+        };
+        let pid = child.id();
+        let (tracker, problem) = match Tracker::new(&Libproc, pid, self.group.not_before_us) {
+            Ok(tracker) => (Some(tracker), None),
+            Err(error) => (None, Some(error)),
+        };
+        let mut tree = Tree {
+            table: Libproc,
+            tracker,
+            problem,
+            sum_peak: 0,
+            sum_observed: true,
+        };
+        let mut sampled: Option<Instant> = None;
+        let exit_observed = loop {
+            match exited(pid) {
+                Ok(true) => break true,
+                Ok(false) => {}
+                Err(error) => {
+                    tree.problem.get_or_insert(error);
+                    break false;
+                }
+            }
+            let now = Instant::now();
+            if !watched.deadline_fired && now >= self.deadline {
+                watched.deadline_fired = true;
+                let _ = tree.sweep(&self.scope());
+                let _ = child.kill();
+            }
+            if sampled.is_none_or(|at| at.elapsed() >= SAMPLE) {
+                sampled = Some(Instant::now());
+                tree.sample(&self.group);
+            }
+            // Wake at the child's exit, a fork, the next sample or the deadline.
+            let mut wait = SAMPLE.saturating_sub(sampled.map_or(SAMPLE, |at| at.elapsed()));
+            if !watched.deadline_fired {
+                wait = wait.min(self.deadline.saturating_duration_since(now));
+            }
+            tree.wait(wait);
+        };
+        // The tool is a zombie: its lifetime peak is still readable.
+        let lifetime = match tree.table.lifetime_peak(pid) {
+            Lookup::Found(bytes) => Some(bytes),
+            Lookup::Gone | Lookup::Failed(_) => None,
+        };
+        let swept = tree.sweep(&self.scope());
+        if let Some(reason) = tree
+            .tracker
+            .as_ref()
+            .and_then(|tracker| tracker.failed.clone())
+        {
+            tree.problem.get_or_insert(reason);
+        }
+        watched.leftovers = if tree.problem.is_none() {
+            swept.count()
+        } else {
+            None
+        };
+        watched.status = if exit_observed {
+            child.wait().ok()
+        } else {
+            // Without an observed exit the status is unobserved: end the
+            // tool and reap it, but record nothing.
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        };
+        watched.peak = match (lifetime, tree.sum_observed) {
+            (Some(lifetime), true) => Some(lifetime.max(tree.sum_peak)),
+            (Some(lifetime), false) => Some(lifetime),
+            (None, true) if tree.sum_peak > 0 => Some(tree.sum_peak),
+            (None, _) => None,
+        };
+        watched.unsupervised = tree.problem;
+        watched
     }
 }
 
@@ -1508,13 +1717,32 @@ fn adopted_children() -> Option<Vec<i32>> {
 mod tests {
     use super::*;
 
+    /// A child for the observer. On macOS it leads a group of its own, as a
+    /// stand-in's group would hold it, so a sweep never reaches the tests.
+    fn test_child(command: &mut Command) -> std::io::Result<Child> {
+        #[cfg(target_os = "macos")]
+        command.process_group(0);
+        command.spawn()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn test_group(child: &Child) -> Group {
+        Group {
+            pgid: child.id(),
+            own: 0,
+            not_before_us: 0,
+        }
+    }
+
     #[test]
     fn the_observer_wakes_when_the_child_exits() -> Result<(), Box<dyn std::error::Error>> {
-        let child = Command::new("sleep").arg("0.05").spawn()?;
+        let child = test_child(Command::new("sleep").arg("0.05"))?;
         let observer = Observer {
             deadline: Instant::now() + Duration::from_secs(30),
             #[cfg(target_os = "linux")]
             leaf: None,
+            #[cfg(target_os = "macos")]
+            group: test_group(&child),
         };
         let started = Instant::now();
         let watched = observer.watch(Running::Child(child));
@@ -1522,11 +1750,13 @@ mod tests {
         assert!(!watched.deadline_fired);
         // Not held for a whole sampling interval after the exit.
         assert!(started.elapsed() < SAMPLE + Duration::from_millis(150));
-        let child = Command::new("sleep").arg("30").spawn()?;
+        let child = test_child(Command::new("sleep").arg("30"))?;
         let observer = Observer {
             deadline: Instant::now() + Duration::from_millis(100),
             #[cfg(target_os = "linux")]
             leaf: None,
+            #[cfg(target_os = "macos")]
+            group: test_group(&child),
         };
         let watched = observer.watch(Running::Child(child));
         assert!(watched.deadline_fired);
@@ -1563,6 +1793,36 @@ mod tests {
         assert_eq!(watched.leftovers, Some(1));
         // It was killed and reaped: nothing remains to adopt.
         assert_eq!(adopted_children(), Some(Vec::new()));
+        Ok(())
+    }
+
+    /// macOS: the tool's group is swept after its exit, before it is reaped.
+    /// An exited grandchild is not a leftover; a live one is, and one that
+    /// left the group with `setsid` is still found by fork tracking.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_group_sweep_counts_live_descendants_only() -> Result<(), Box<dyn std::error::Error>> {
+        let watch = |script: &str| -> std::io::Result<Watched> {
+            let child = test_child(Command::new("sh").args(["-c", script]))?;
+            let observer = Observer {
+                deadline: Instant::now() + Duration::from_secs(30),
+                group: test_group(&child),
+            };
+            Ok(observer.watch(Running::Child(child)))
+        };
+        let watched = watch("true & exec sleep 0.2")?;
+        assert!(watched.status.is_some_and(|status| status.success()));
+        assert_eq!(watched.unsupervised, None);
+        assert_eq!(watched.leftovers, Some(0));
+        assert!(watched.peak.is_some_and(|peak| peak > 0));
+        let watched = watch("sleep 30 & exec true")?;
+        assert_eq!(watched.leftovers, Some(1));
+        // A child that leaves the group under a live parent is tracked.
+        let watched = watch(
+            "perl -e 'use POSIX; if (fork() == 0) { POSIX::setsid(); sleep 30; exit 0 } sleep 1'",
+        )?;
+        assert_eq!(watched.unsupervised, None);
+        assert_eq!(watched.leftovers, Some(1));
         Ok(())
     }
 

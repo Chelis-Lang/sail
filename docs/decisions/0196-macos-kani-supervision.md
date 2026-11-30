@@ -120,7 +120,7 @@ The store is enabled only with the fault-injection evidence in the same PR.
 **Dependencies.** `libproc` (exact pin, MIT) as a macOS-only dependency of
 `sail-kani`; it encapsulates its FFI. Its build script runs bindgen against
 the SDK's `libproc.h`, which needs libclang from the Command Line Tools,
-already required for rustc's linker. `nix` gains the `event` and `signal`
+already required for rustc's linker. `nix` gains the `event` and `resource`
 features on macOS only. `unsafe_code` stays forbidden in every Sail crate.
 
 **Residual escape.** A descendant that forks, calls `setsid`, and whose

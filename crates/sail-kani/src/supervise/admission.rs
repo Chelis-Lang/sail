@@ -136,6 +136,7 @@ pub(super) fn resident(pid: u32) -> Option<u64> {
 }
 
 /// Peak resident size of a process from `/proc` (Linux), in bytes.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn peak_resident(pid: u32) -> Option<u64> {
     status_field(pid, "VmHWM:")
 }
