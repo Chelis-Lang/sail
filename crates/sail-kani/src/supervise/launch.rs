@@ -172,11 +172,12 @@ pub fn available(supervisor: &Path) -> Result<(), String> {
         .spawn()
         .map_err(|error| format!("systemd-run: {error}"))?;
     let deadline = Instant::now() + Duration::from_secs(20);
+    let exited = super::Exited::open(child.id());
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
+                exited.wait(Duration::from_millis(10));
             }
             Ok(None) | Err(_) => {
                 let _ = child.kill();

@@ -75,6 +75,28 @@ fn completed_child_preserves_exit_and_exact_streams() -> Result<(), Box<dyn std:
     Ok(())
 }
 
+/// The driver's exit is noticed when it happens, not at the next 10 ms
+/// check of the captures: twenty short drivers would take 200 ms then.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_driver_exit_is_noticed_without_waiting_for_the_next_check()
+-> Result<(), Box<dyn std::error::Error>> {
+    let started = Instant::now();
+    for _ in 0..20 {
+        let root = directory()?;
+        let exit = capture(
+            Command::new("/bin/sh").args(["-c", "exit 3"]),
+            &root,
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )?;
+        assert_eq!(exit, 3);
+        std::fs::remove_dir_all(root)?;
+    }
+    assert!(started.elapsed() < Duration::from_millis(150));
+    Ok(())
+}
+
 #[test]
 fn cancellation_before_spawn_and_signal_exit_never_complete()
 -> Result<(), Box<dyn std::error::Error>> {
