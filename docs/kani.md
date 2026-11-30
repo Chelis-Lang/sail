@@ -119,7 +119,12 @@ GOTO bytes, arguments and SAT solver identity match. Sail still builds the
 project and runs GOTO instrumentation. A hit preserves the original CBMC
 stdout, stderr and exit status and reports local-store provenance. A missing
 entry, a corrupt entry or an entry incompatible with current limits falls
-through to supervised execution. A live run with more than 64 MiB of stderr
+through to supervised execution. A stored run that took more than half of
+Kani's harness timeout is not reused. The timeout counts whether it comes from
+`--harness-timeout` or from the `harness-timeout` flag in the manifest's
+`[kani.flags]`, `[package.metadata.kani.flags]` or
+`[workspace.metadata.kani.flags]`, and the shortest applies. When Sail cannot
+read the manifest or one of those values, the run does not use the store. A live run with more than 64 MiB of stderr
 is left out of the store. The default budget for retained, packed entries is 4 GiB. Use
 `--store-max SIZE` to change it or `--no-store` to disable reuse
 ([ADR 0188](decisions/0188-exact-cbmc-result-store.md)). Check the `result_store`

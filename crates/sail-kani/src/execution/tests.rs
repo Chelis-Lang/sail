@@ -381,3 +381,76 @@ fn a_working_delegation_probe_is_remembered_only_under_its_key()
     assert_eq!(delegation_key(&project.join("missing")), None);
     Ok(())
 }
+
+#[test]
+fn the_store_applies_a_manifest_harness_timeout_or_turns_off()
+-> Result<(), Box<dyn std::error::Error>> {
+    let project = directory()?;
+    let manifest = project.join("Cargo.toml");
+    let arguments = [Argument::HarnessTimeout("40m".into())];
+    let settings = |arguments: &[Argument]| {
+        store_settings(&Request {
+            project: &project,
+            cargo_home: &project,
+            harnesses: &[],
+            unwind: None,
+            jobs: None,
+            arguments,
+            process_limit: Duration::from_secs(1),
+            supervisor: Supervisor {
+                binary: Path::new("/nonexistent/sail-kani-supervise"),
+                budget: None,
+                harness_memory_max: None,
+                store: Some(super::StoreRequest {
+                    root: &project,
+                    max_bytes: 1 << 20,
+                }),
+            },
+            receipts: None,
+        })
+        .map(|settings| settings.harness_timeout_ms)
+    };
+    std::fs::write(&manifest, "[package]\nname = \"p\"\n")?;
+    assert_eq!(settings(&[]), Some(None));
+    assert_eq!(settings(&arguments), Some(Some(2_400_000)));
+    // Each table the driver reads, with its precedence: `[kani.flags]` over
+    // the package table over the workspace table.
+    for (text, expected) in [
+        (
+            "[workspace.metadata.kani.flags]\nharness-timeout = \"10s\"\n",
+            10_000,
+        ),
+        (
+            "[package.metadata.kani.flags]\nharness-timeout = \"2m\"\n",
+            120_000,
+        ),
+        ("[kani.flags]\nharness-timeout = \"30\"\n", 30_000),
+        (
+            "[kani.flags]\nharness-timeout = \"1h\"\n[package.metadata.kani.flags]\nharness-timeout = \"10s\"\n",
+            3_600_000,
+        ),
+        ("[kani.flags]\nharness-timeout = [\"5m\", \"7s\"]\n", 7_000),
+    ] {
+        std::fs::write(&manifest, text)?;
+        assert_eq!(settings(&[]), Some(Some(expected)), "{text}");
+        // The argument and the manifest both reach the driver: the shorter applies.
+        assert_eq!(
+            settings(&arguments),
+            Some(Some(expected.min(2_400_000))),
+            "{text}"
+        );
+    }
+    // A timeout or manifest Sail cannot read turns the store off.
+    for text in [
+        "[kani.flags]\nharness-timeout = 10\n",
+        "[kani.flags]\nharness-timeout = \"ten\"\n",
+        "[kani.flags]\nharness-timeout = [1]\n",
+        "[kani.flags\n",
+    ] {
+        std::fs::write(&manifest, text)?;
+        assert_eq!(settings(&[]), None, "{text}");
+    }
+    std::fs::remove_file(&manifest)?;
+    assert_eq!(settings(&[]), None);
+    Ok(())
+}

@@ -57,7 +57,10 @@ that the original request and its entire admitted input closure are current.
 - Manifest-supplied raw `cbmc-args` can change CBMC's solver grammar outside
   the typed Kani request. Inspect all three Kani flag tables in the original
   manifest and run those requests live. This adds the existing workspace
-  TOML parser to `sail-kani`.
+  TOML parser to `sail-kani`. Other manifest flags, including
+  `harness-timeout`, need no refusal here: the manifest is in the closure,
+  so a receipt replays only a run made under the same effective flags, and
+  the CBMC store inside that run applied the manifest timeout (ADR 0188).
 - Publish a complete receipt only when every harness has an admitted,
   integrity-clean outcome and the input observations are current. A receipt
   binds the original streams, export, supervision records, cleanup

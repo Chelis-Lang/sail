@@ -23,7 +23,10 @@ Store exact stdout, stderr and exit for completed CBMC invocations with
 consistent JSON, stable GOTO input and clean delegated memory, exit, process
 and deadline observations. Refuse a hit when its original peak exceeds the
 current memory cap or its elapsed time leaves insufficient headroom under the
-current deadline or Kani harness timeout. Recheck its shape, header digest and
+current deadline or Kani harness timeout. The harness timeout is the
+shortest of the `--harness-timeout` arguments and the `harness-timeout`
+values the driver merges from the manifest's three Kani flag tables; a
+manifest or value Sail cannot read disables the store for that run. Recheck its shape, header digest and
 output digests before forwarding. A missing, unreadable or ineligible entry falls
 through to supervised execution. Reserve packed bytes before publishing each
 entry. Skip publication when the accounting lock is busy or recording the

@@ -563,16 +563,26 @@ struct Supervised {
     store: bool,
 }
 
-/// The store's settings for a run, or `None` when it is off. A
-/// `--harness-timeout` Sail cannot read turns it off for the run.
+/// The store's settings for a run, or `None` when it is off. The driver
+/// takes `--harness-timeout` from the arguments and from the manifest's Kani
+/// flag tables, so both count, and the shortest applies. A harness timeout
+/// Sail cannot read, or a manifest it cannot read, turns the store off for
+/// the run.
 fn store_settings(request: &Request<'_>) -> Option<crate::supervise::store::Settings> {
     let store = request.supervisor.store?;
+    let manifest =
+        crate::receipts::manifest_harness_timeouts(&request.project.join("Cargo.toml")).ok()?;
+    let arguments = request
+        .arguments
+        .iter()
+        .filter_map(|argument| match argument {
+            Argument::HarnessTimeout(value) => Some(value.as_str()),
+            _ => None,
+        });
     let mut harness_timeout_ms: Option<u64> = None;
-    for argument in request.arguments {
-        if let Argument::HarnessTimeout(value) = argument {
-            let ms = crate::supervise::store::harness_timeout_ms(value)?;
-            harness_timeout_ms = Some(harness_timeout_ms.map_or(ms, |old| old.min(ms)));
-        }
+    for value in manifest.iter().map(String::as_str).chain(arguments) {
+        let ms = crate::supervise::store::harness_timeout_ms(value)?;
+        harness_timeout_ms = Some(harness_timeout_ms.map_or(ms, |old| old.min(ms)));
     }
     Some(crate::supervise::store::Settings {
         root: store.root.to_str()?.to_owned(),

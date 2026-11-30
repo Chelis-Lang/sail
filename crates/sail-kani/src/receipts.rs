@@ -229,7 +229,57 @@ pub(crate) fn kani_manifest_option(document: &toml::Table, option: &str) -> bool
     })
 }
 
-fn manifest_allows_receipt(path: &Path) -> Result<(), String> {
+/// The Kani flags the driver merges from the manifest's three tables, with
+/// its precedence: `[kani.flags]` over `[package.metadata.kani.flags]` over
+/// `[workspace.metadata.kani.flags]`. A `flags` entry that is not a table is
+/// ignored, as the driver ignores it.
+fn kani_manifest_flags(document: &toml::Table) -> toml::Table {
+    let mut merged = toml::Table::new();
+    for kani in [
+        document
+            .get("workspace")
+            .and_then(|table| table.get("metadata")?.get("kani")),
+        document
+            .get("package")
+            .and_then(|table| table.get("metadata")?.get("kani")),
+        document.get("kani"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(flags) = kani.get("flags").and_then(toml::Value::as_table) {
+            merged.extend(
+                flags
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone())),
+            );
+        }
+    }
+    merged
+}
+
+/// Every `--harness-timeout` value the driver takes from the manifest at
+/// `path`. `Err` when the manifest cannot be read or a value is not one the
+/// driver would pass as a duration.
+pub(crate) fn manifest_harness_timeouts(path: &Path) -> Result<Vec<String>, String> {
+    let document = read_manifest(path)?;
+    match kani_manifest_flags(&document).get("harness-timeout") {
+        None => Ok(Vec::new()),
+        Some(toml::Value::String(value)) => Ok(vec![value.clone()]),
+        Some(toml::Value::Array(values)) => values
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "a manifest harness timeout is not a string".to_owned())
+            })
+            .collect(),
+        Some(_) => Err("the manifest harness timeout is not a duration".into()),
+    }
+}
+
+fn read_manifest(path: &Path) -> Result<toml::Table, String> {
     let mut text = String::new();
     std::fs::File::open(path)
         .map_err(|e| format!("{}: {e}", path.display()))?
@@ -239,7 +289,11 @@ fn manifest_allows_receipt(path: &Path) -> Result<(), String> {
     if text.len() as u64 > MAX_METADATA_BYTES {
         return Err("Cargo manifest exceeds the Kani receipt bound".into());
     }
-    let document = text.parse::<toml::Table>().map_err(|e| e.to_string())?;
+    text.parse::<toml::Table>().map_err(|e| e.to_string())
+}
+
+fn manifest_allows_receipt(path: &Path) -> Result<(), String> {
+    let document = read_manifest(path)?;
     if kani_manifest_option(&document, "cbmc-args") {
         return Err("Cargo manifest supplies opaque CBMC arguments".into());
     }

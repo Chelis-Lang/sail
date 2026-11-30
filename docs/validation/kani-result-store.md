@@ -3,6 +3,9 @@
 Status: Firecracker and s2n-quic-core passed all 60 measured commits.
 The combined store and receipt candidate passed the
 [fast conformance and fault controls](kani-receipts.md#combined-receipt-and-cbmc-store-candidate).
+The later change that applies a manifest-supplied harness timeout to store
+hits (or turns the store off when the manifest cannot be read) has unit tests
+only; the native controls must be rerun on it.
 
 ## Product solver and model binding
 
