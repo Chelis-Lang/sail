@@ -82,6 +82,56 @@ struct Exec {
     args: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
     cwd: PathBuf,
+    /// The stand-in's resource limits, in [`RESOURCES`] order, and umask:
+    /// the attributes a child of the stand-in would have inherited.
+    limits: Vec<(Option<u64>, Option<u64>)>,
+    umask: u32,
+}
+
+const RESOURCES: [rustix::process::Resource; 16] = {
+    use rustix::process::Resource as R;
+    [
+        R::Cpu,
+        R::Fsize,
+        R::Data,
+        R::Stack,
+        R::Core,
+        R::Rss,
+        R::Nproc,
+        R::Nofile,
+        R::Memlock,
+        R::As,
+        R::Locks,
+        R::Sigpending,
+        R::Msgqueue,
+        R::Nice,
+        R::Rtprio,
+        R::Rttime,
+    ]
+};
+
+fn own_umask() -> std::io::Result<u32> {
+    let text = std::fs::read_to_string("/proc/self/status")?;
+    text.lines()
+        .find_map(|line| line.strip_prefix("Umask:"))
+        .and_then(|value| u32::from_str_radix(value.trim(), 8).ok())
+        .ok_or_else(|| std::io::Error::other("no umask in /proc/self/status"))
+}
+
+/// Take on the stand-in's limits and umask before becoming the tool.
+fn inherit(exec: &Exec) -> Result<(), String> {
+    if exec.limits.len() != RESOURCES.len() {
+        return Err("unexpected resource limits".into());
+    }
+    for (resource, &(current, maximum)) in RESOURCES.into_iter().zip(&exec.limits) {
+        let limit = rustix::process::Rlimit { current, maximum };
+        if rustix::process::getrlimit(resource) != limit {
+            rustix::process::setrlimit(resource, limit)
+                .map_err(|error| format!("{resource:?} limit: {error}"))?;
+        }
+    }
+    rustix::process::umask(rustix::fs::Mode::from_bits_truncate(exec.umask));
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -522,6 +572,10 @@ pub(super) fn seed(args: &[OsString]) -> ExitCode {
     let (Some(stdin), Some(stdout), Some(stderr)) = (fds.next(), fds.next(), fds.next()) else {
         return ExitCode::from(1);
     };
+    if let Err(error) = inherit(&exec) {
+        let _ = send(&channel, &Failed { error });
+        return ExitCode::from(127);
+    }
     let error = Command::new(&exec.program)
         .arg0(&exec.arg0)
         .args(&exec.args)
@@ -619,6 +673,14 @@ impl Claim {
             args: args.to_vec(),
             env,
             cwd: std::env::current_dir()?,
+            limits: RESOURCES
+                .into_iter()
+                .map(|resource| {
+                    let limit = rustix::process::getrlimit(resource);
+                    (limit.current, limit.maximum)
+                })
+                .collect(),
+            umask: own_umask()?,
         };
         send(&self.channel, &exec)?;
         send_fds(&self.channel, &stdio)?;
