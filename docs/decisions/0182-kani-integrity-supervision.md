@@ -257,3 +257,35 @@ its +25% cold gap.
   the tool is reaped; a concurrent streaming parse was not adopted because
   its equivalence on cut or erroneous streams is not established.
 
+
+## Amendment 2026-11-30: Kani's harness timeout is a timeout
+
+With `--harness-timeout`, kani-driver 0.68.0 kills its direct child with
+`SIGKILL` when the timeout elapses (tokio's `Child::kill` in
+`run_cbmc_piped`) and reports the harness as `timeout`. Under this ADR that
+child is the stand-in, which cannot catch the signal, so its record never
+became final and the rule labelled the harness Crash where direct Kani
+reports Timeout. The native conformance lane found it as a `different`
+(a CPU-bound harness under `--harness-timeout 3s`); the raw driver output was
+identical on both sides.
+
+Sail now passes Kani's effective harness timeout (the shortest of the
+arguments and the manifest's `harness-timeout` flags, as the store already
+computes it) to the stand-in. A `cbmc` stand-in starts a timer when it
+starts and, if it is still running when the timeout is due, writes a mark
+`cbmc-<pid>.harness-timeout` beside its record. The driver starts its timer
+just after spawning the stand-in, so the mark is due a quarter of the timeout
+early, at most one second. A record that is not final is labelled Timeout
+only when both hold: the stand-in's mark exists, and the driver's export
+reports `timeout` for that harness. Otherwise it stays Crash.
+
+This cannot turn a real crash into a timeout in a way that matters. The
+driver reports `timeout` only when its timer fired before the stand-in's
+stdout closed, so the stand-in was alive at that moment; a stand-in that
+died earlier closes the pipe and the driver reports something else. The mark
+adds the stand-in's own evidence that it was running when the timeout was
+due. The only case left is a stand-in that died of another cause in the
+window between its mark and the driver's kill, when the driver's timer had
+already fired or was about to, so direct Kani reports the same harness as
+timed out. Both labels are no claim: nothing is reported as a result,
+stored or replayed, and the `SAIL6340` reason says which evidence decided.

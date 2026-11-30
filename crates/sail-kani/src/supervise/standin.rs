@@ -29,6 +29,7 @@ use super::{
 };
 
 pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
+    let began = Instant::now();
     let Some(bin) = std::env::var_os(ENV_REAL_BIN) else {
         let _ = writeln!(
             std::io::stderr(),
@@ -72,7 +73,15 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
         record.argv_sha256 = argv_sha256(args);
     }
     let path = records(&directory).join(format!("{tool}-{}.json", record.pid));
-    match Session::prepare(tool, real.clone(), args, &directory, &path, record.clone()) {
+    match Session::prepare(
+        tool,
+        real.clone(),
+        args,
+        &directory,
+        &path,
+        record.clone(),
+        began,
+    ) {
         Ok(session) => session.run(),
         Err(reason) => {
             record.supervised = false;
@@ -102,6 +111,31 @@ fn config_for(tool: &str, directory: &Path) -> Result<Config, String> {
     } else {
         super::read_tool_config(directory)
     }
+}
+
+/// For `cbmc` under a harness timeout, leave the harness-timeout mark beside
+/// the record at `path` once the timeout is due, if this stand-in still runs
+/// then. On timeout the driver kills its direct child, this stand-in, with
+/// `SIGKILL`, which leaves no final record; the mark is the stand-in's own
+/// evidence that it was still running when the timeout came. The driver
+/// starts its timer just after spawning this process, a little before
+/// `began`, so the mark is due a quarter of the timeout early, at most a
+/// second.
+fn mark_harness_timeout(tool: &str, config: &Config, path: &Path, began: Instant) {
+    let (Some(timeout_ms), "cbmc") = (config.harness_timeout_ms, tool) else {
+        return;
+    };
+    let allowance = (timeout_ms / 4).min(1_000);
+    let Some(due) = began.checked_add(Duration::from_millis(timeout_ms - allowance)) else {
+        return;
+    };
+    let mark = path.with_extension(super::HARNESS_TIMEOUT_MARK);
+    let _ = std::thread::Builder::new()
+        .name("harness-timeout".into())
+        .spawn(move || {
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            let _ = std::fs::write(&mark, b"");
+        });
 }
 
 fn copy_argv(args: &[OsString]) -> Vec<String> {
@@ -459,8 +493,10 @@ impl<'a> Session<'a> {
         directory: &Path,
         path: &Path,
         mut record: Record,
+        began: Instant,
     ) -> Result<Self, String> {
         let config = config_for(tool, directory)?;
+        mark_harness_timeout(tool, &config, path, began);
         let cgroup = super::read_cgroup(directory).unwrap_or(Cgroup::Unavailable {
             reason: "no cgroup state recorded for the run".into(),
         });
@@ -1578,6 +1614,7 @@ mod tests {
             fault_substitute: None,
             solver_policy: None,
             capture_checks: false,
+            harness_timeout_ms: None,
             store: None,
         };
         let args = [OsString::from("--json-ui")];
