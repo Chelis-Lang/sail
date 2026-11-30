@@ -337,10 +337,39 @@ fn stage(root: &std::path::Path) -> Result<(sail_kani::tools::Stage, PathBuf), S
     Ok((stage, manifest))
 }
 
+/// The run's cancellation flag: set on SIGINT, and at the end of stdin when
+/// the `sail mcp` server that started the run asks for that (see
+/// [`cancel_at_end_of`]).
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn cancellation() -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>, String> {
+    use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
+    let cancel = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&cancel);
+    ctrlc::set_handler(move || signal.store(true, Ordering::SeqCst))
+        .map_err(|error| format!("cannot install cancellation handler: {error}"))?;
+    if std::env::var_os(sail_mcp::KANI_STOP_ON_STDIN_EOF).is_some_and(|value| value == "1") {
+        cancel_at_end_of(std::io::stdin(), Arc::clone(&cancel));
+    }
+    Ok(cancel)
+}
+
+/// Cancels, as SIGINT does, once `input` ends or fails. `sail mcp` sets
+/// [`sail_mcp::KANI_STOP_ON_STDIN_EOF`] and holds the only write end of this
+/// run's stdin, so a server that exits or is killed stops its Kani runs.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn cancel_at_end_of(
+    mut input: impl std::io::Read + Send + 'static,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut input, &mut std::io::sink());
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    })
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
     use sail_kani::execution::{Check, Jobs, Request, Target};
-    use std::sync::{Arc, atomic::AtomicBool};
     use std::time::Duration;
     let project = options
         .project
@@ -351,10 +380,7 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
         .canonicalize()
         .map_err(|error| format!("Cargo home: {error}"))?;
     let root = crate::kani_setup::root()?;
-    let cancel = Arc::new(AtomicBool::new(false));
-    let signal = Arc::clone(&cancel);
-    ctrlc::set_handler(move || signal.store(true, std::sync::atomic::Ordering::SeqCst))
-        .map_err(|error| format!("cannot install cancellation handler: {error}"))?;
+    let cancel = cancellation()?;
     let (stage, manifest) = stage(&root)?;
     let targets = root.join("targets");
     {
@@ -782,6 +808,30 @@ mod tests {
     use super::{parse, requested};
     fn args(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// The MCP lifeline: the run is cancelled only once its stdin ends.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn end_of_stdin_cancels_the_run() -> std::io::Result<()> {
+        use std::io::Write as _;
+        use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
+        let (reader, mut writer) = std::io::pipe()?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let watcher = super::cancel_at_end_of(reader, Arc::clone(&cancel));
+        writer.write_all(b"ignored")?;
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(
+            !cancel.load(Ordering::SeqCst),
+            "cancelled while stdin was open"
+        );
+        drop(writer);
+        assert!(watcher.join().is_ok());
+        assert!(
+            cancel.load(Ordering::SeqCst),
+            "not cancelled at end of stdin"
+        );
+        Ok(())
     }
     #[test]
     fn bounds_identity_and_mode_boundaries_are_explicit() {

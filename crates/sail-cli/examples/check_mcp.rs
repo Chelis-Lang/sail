@@ -8,7 +8,8 @@
 //! `tools/list` and `tools/call verify {"project_dir": <project-dir>}`, then
 //! closes stdin. It checks that:
 //! - the handshake succeeds and `tools/list` is exactly this build's
-//!   compatibility, job, proof and bounded Kani tools with their key input contracts;
+//!   compatibility, job, proof and (on Linux x86-64) bounded Kani tools with
+//!   their key input contracts;
 //! - the call succeeds and returns a schema-v2 report;
 //! - every function's verdict and establishment equal those of the requested targets
 //!   in `<sail.json>` (the `sail-project-result` that
@@ -92,7 +93,9 @@ const TOOL_NAMES: &[&str] = &[
     "runtime_capabilities",
     #[cfg(unix)]
     "runtime_execute",
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     "kani_verify",
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     "kani_health",
 ];
 
@@ -121,6 +124,7 @@ fn check_tools(value: &Value) -> Result<(), String> {
     };
     let required = [
         ("proof_health", json!(["job_id"])),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         ("kani_health", json!(["capture"])),
         (
             "explain_failure",
@@ -144,13 +148,16 @@ fn check_tools(value: &Value) -> Result<(), String> {
             "proof_health must declare bounded output and mutually exclusive references".into(),
         );
     }
-    let kani = schema("kani_verify")?;
-    if kani["additionalProperties"] != json!(false)
-        || kani["properties"]["jobs"]["minimum"] != json!(1)
-        || kani["properties"]["solver_policy"]["enum"] != json!(["remembered-best"])
-        || schema("kani_health")?["additionalProperties"] != json!(false)
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
-        return Err("Kani tools must declare exact inputs and the named solver opt-in".into());
+        let kani = schema("kani_verify")?;
+        if kani["additionalProperties"] != json!(false)
+            || kani["properties"]["jobs"]["minimum"] != json!(1)
+            || kani["properties"]["solver_policy"]["enum"] != json!(["remembered-best"])
+            || schema("kani_health")?["additionalProperties"] != json!(false)
+        {
+            return Err("Kani tools must declare exact inputs and the named solver opt-in".into());
+        }
     }
     let repair = schema("start_repair_validation")?;
     if repair["oneOf"] != json!([{"required":["source_file"]},{"required":["package","kind"]}])

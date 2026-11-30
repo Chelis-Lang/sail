@@ -610,12 +610,14 @@ gets `isError: true` with `{"available": false, "error": "not_available"}`.
 
 ### Experimental Kani
 
-Source candidates with the experimental Kani tools list `kani_verify` and
-`kani_health` in `tools/list`. `kani_verify` runs the explicit Kani backend
+On Linux x86-64, the one platform with a Kani backend, `tools/list` includes
+the experimental, unadvertised `kani_verify` and `kani_health`; other
+platforms do not list them. `kani_verify` runs the explicit Kani backend
 and returns the bounded CLI report with its original per-harness provenance.
 `kani_health` reads recorded observations and costs for a capture from the
 same server session. Kani captures carry no Verus verdict or currentness
-authority. See the [Kani guide](kani.md#experimental-mcp-tools) for runtime
+authority. End of input cancels Kani runs in flight, and a run stops if its
+server exits. See the [Kani guide](kani.md#experimental-mcp-tools) for runtime
 preparation, arguments and the bounded evidence contract.
 
 ## The result store

@@ -342,7 +342,7 @@ result and its assumptions.
 | `peak_memory_bytes` and `peak_memory_source` | Observed CBMC peak, from the delegated cgroup or sampled process RSS. Sampling can miss peaks. The same `cbmc_source` identifies when it was measured. |
 | `harness_timeout_ms` and `near_harness_timeout` | Explicit per-harness Kani timeout and whether fresh measured CBMC time reached 90% of a positive limit. An explicit zero stays in the recorded limit and has no proximity indicator. Sail's process deadline and time in the MCP call are separate measurements. Reuse gives no fresh estimate. |
 | `timeout_observed` and `timeout_observed_sources` | True when the Kani export or Sail supervision reports a timeout. Sources list `kani_export`, `supervision`, or both. False indicates an admitted completion. Null indicates a refusal with no recorded timeout. |
-| `unwind`, `failed_unwind_checks` and `unwind_headroom` | Declared unwind bound and source when present, and the count of failed native unwind checks when admitted. A mixed assertion and unwind failure still reports a counterexample. The available records give no quantitative headroom. |
+| `unwind`, `failed_unwind_checks` and `unwind_headroom` | Declared unwind bound and source when present, and the count of failed native unwind checks when admitted. A mixed assertion and unwind failure still reports a counterexample. `unwind_headroom` is always null: there is no near-bound indicator yet. |
 
 `null` indicates missing or inapplicable information. A successful harness
 with zero failed unwind checks does not quantify its distance from the bound.
@@ -353,8 +353,11 @@ its evidence tier remains null.
 
 ## Experimental MCP tools
 
-Use the native Linux x86-64 source candidate with its pinned Kani installation.
-Start `sail mcp` and check `tools/list` for `kani_verify` and `kani_health`.
+These tools are experimental and unadvertised until the Kani release gates
+pass. `sail mcp` lists `kani_verify` and `kani_health` only on Linux x86-64,
+the one platform with a Kani backend; elsewhere they are absent from
+`tools/list` and unknown to `tools/call`. Use the native Linux x86-64 source
+candidate with its pinned Kani installation.
 These are separate from the Verus tools and share the same Kani execution path
 as the CLI. For example, pass these arguments to `kani_verify`.
 
@@ -380,6 +383,14 @@ including a receipt lookup or rerun. Use the outer `exit_code` and each
 harness result when a batch mixes an admitted result and a refusal. A setup
 error or invalid report returns `SAIL6390` with no claim. Cancellation
 signals the Kani runner to stop and clean up its own scope.
+
+A Kani run does not outlive its server. At end of input, `sail mcp` cancels
+its Kani runs in flight (they get no reply) before waiting for other calls.
+Each run's stdin is a pipe whose only write end the server holds, and the
+server sets `SAIL_KANI_STOP_ON_STDIN_EOF=1` for it, which makes
+`sail verify --backend kani` cancel itself, as on SIGINT, when its stdin ends.
+If the server exits or is killed, the run stops and releases its project's
+Kani target. Set the variable only when holding the run's stdin open.
 
 Pass the returned `capture` to `kani_health`. It reads the recorded
 per-harness measurements and provenance without running a verifier or

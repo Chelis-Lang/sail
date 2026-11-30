@@ -6,6 +6,13 @@
 //! always safe: a killed shim stores only complete replies. Kani receives
 //! SIGINT at its CLI leader to stop its supervised processes and release its
 //! execution scope.
+//!
+//! A Kani run is also tied to the server's lifetime. Its stdin is a pipe whose
+//! only write end the server holds and never writes, and
+//! [`KANI_STOP_ON_STDIN_EOF`] asks the CLI to cancel, as SIGINT does, when that
+//! pipe ends. If the server exits or is killed, the kernel closes the write
+//! end and the run stops instead of holding its target lock for up to
+//! `timeout_ms`.
 
 use std::io::Read as _;
 use std::path::Path;
@@ -13,6 +20,11 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+/// The environment setting that makes `sail verify --backend kani` cancel
+/// itself when its stdin ends (the server's lifeline; see the module docs).
+pub const KANI_STOP_ON_STDIN_EOF: &str = "SAIL_KANI_STOP_ON_STDIN_EOF";
 
 /// How much of the child's stderr a result keeps.
 const STDERR_TAIL: usize = 8 * 1024;
@@ -76,6 +88,7 @@ impl Cancel {
 #[derive(Clone, Copy, Debug)]
 enum Running {
     Group(u32),
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     Supervised(u32),
 }
 
@@ -83,6 +96,7 @@ impl Running {
     fn stop(self) {
         let (signal, target) = match self {
             Self::Group(pid) => ("KILL", format!("-{pid}")),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             Self::Supervised(pid) => ("INT", pid.to_string()),
         };
         let _ = Command::new("kill")
@@ -130,16 +144,33 @@ pub fn run_with_environment(
     cancel: &Cancel,
     environment: &[(&str, &str)],
 ) -> std::io::Result<Outcome> {
-    run_child(program, args, dir, cancel, environment, Running::Group)
+    run_child(
+        program,
+        args,
+        dir,
+        cancel,
+        environment,
+        Running::Group,
+        false,
+    )
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(super) fn run_kani(
     program: &Path,
     args: &[String],
     dir: &Path,
     cancel: &Cancel,
 ) -> std::io::Result<Outcome> {
-    run_child(program, args, dir, cancel, &[], Running::Supervised)
+    run_child(
+        program,
+        args,
+        dir,
+        cancel,
+        &[(KANI_STOP_ON_STDIN_EOF, "1")],
+        Running::Supervised,
+        true,
+    )
 }
 
 fn run_child(
@@ -149,6 +180,7 @@ fn run_child(
     cancel: &Cancel,
     environment: &[(&str, &str)],
     cancellation_target: impl FnOnce(u32) -> Running,
+    lifeline: bool,
 ) -> std::io::Result<Outcome> {
     if cancel.is_cancelled() {
         return Err(std::io::Error::new(
@@ -164,12 +196,17 @@ fn run_child(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if lifeline {
+        cmd.stdin(Stdio::piped());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
         cmd.process_group(0);
     }
     let mut child = cmd.spawn()?;
+    // Held, never written, until the child is reaped or this process ends.
+    let _lifeline = child.stdin.take();
     if let Ok(mut slot) = cancel.running.lock() {
         let running = cancellation_target(child.id());
         if cancel.is_cancelled() {
@@ -241,6 +278,7 @@ mod tests {
         assert_eq!(out.stderr_tail, "err\n");
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn kani_cancel_allows_the_cli_to_finish_cleanup() -> std::io::Result<()> {
         let marker = std::env::temp_dir().join(format!("sail-kani-cancel-{}", std::process::id()));
@@ -269,6 +307,82 @@ mod tests {
         let _ = std::fs::remove_file(&marker);
         assert_eq!(out.exit_code, Some(17));
         assert_eq!(out.stdout, b"cleaned\n");
+        Ok(())
+    }
+
+    /// Where the lifeline helper's stand-in CLI records what it saw.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    const LIFELINE_DIR: &str = "SAIL_TEST_KANI_LIFELINE_DIR";
+
+    /// Plays the MCP server for [`a_killed_server_ends_its_kani_run`]: starts
+    /// a Kani run that waits for its stdin to end, and blocks until killed.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "helper process for a_killed_server_ends_its_kani_run"]
+    fn kani_lifeline_helper() -> std::io::Result<()> {
+        let Some(dir) = std::env::var_os(LIFELINE_DIR) else {
+            return Ok(());
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let script = format!(
+            "[ \"${KANI_STOP_ON_STDIN_EOF}\" = 1 ] || exit 9; touch \"{started}\"; \
+             cat >/dev/null; touch \"{ended}\"",
+            started = dir.join("started").display(),
+            ended = dir.join("stdin-ended").display()
+        );
+        run_kani(
+            Path::new("/bin/sh"),
+            &["-c".to_owned(), script],
+            Path::new("/"),
+            &Cancel::default(),
+        )
+        .map(drop)
+    }
+
+    /// A Kani run started by a server that is then killed sees its stdin end,
+    /// which the CLI treats as cancellation, so the run cannot outlive the
+    /// server for up to `timeout_ms`.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn a_killed_server_ends_its_kani_run() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("sail-kani-lifeline-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let (started, ended) = (dir.join("started"), dir.join("stdin-ended"));
+        let mut server = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "run::tests::kani_lifeline_helper",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(LIFELINE_DIR, &dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !started.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let was_started = started.exists();
+        // While the server lives, the run's stdin stays open.
+        std::thread::sleep(Duration::from_millis(300));
+        let held = !ended.exists();
+        server.kill()?;
+        server.wait()?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ended.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let released = ended.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            was_started,
+            "the Kani run never started with its lifeline setting"
+        );
+        assert!(held, "the Kani run's stdin ended while the server lived");
+        assert!(released, "the Kani run's stdin outlived the killed server");
         Ok(())
     }
 
