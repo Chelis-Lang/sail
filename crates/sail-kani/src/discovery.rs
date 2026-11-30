@@ -13,7 +13,7 @@ use std::time::Instant;
 use serde::Serialize;
 use serde_json::Value;
 
-pub use crate::{Attributes, Stub};
+pub use crate::{Attributes, HarnessId, Stub};
 use crate::{Error, refuse};
 
 const MAX_METADATA_BYTES: u64 = 64 * 1024 * 1024;
@@ -50,11 +50,14 @@ fn stubs(value: &Value) -> Option<Vec<Stub>> {
         .collect()
 }
 
-/// Every proof harness the codegen of this run recorded, by exact name.
+/// Every proof harness the codegen of this run recorded, by exact name and
+/// crate.
 #[derive(Debug, Default, Serialize)]
 pub struct Discovered {
-    /// Harnesses with their codegen attributes.
-    pub harnesses: BTreeMap<String, Attributes>,
+    /// Harnesses with their codegen attributes. Reports carry each harness's
+    /// attributes with the harness, so this map is not serialized.
+    #[serde(skip)]
+    pub harnesses: BTreeMap<HarnessId, Attributes>,
     /// The metadata files they came from.
     pub files: Vec<PathBuf>,
 }
@@ -137,7 +140,7 @@ pub(crate) fn is_unpinned(goto: &Path, deadline: Instant) -> bool {
 /// metadata or two records, or the inventories disagree.
 pub fn discover(
     target: &Path,
-    goto_files: &BTreeMap<String, String>,
+    goto_files: &BTreeMap<HarnessId, String>,
     complete: bool,
 ) -> Result<Discovered, Error> {
     let target = target
@@ -160,7 +163,7 @@ pub fn discover(
                 .ok_or_else(|| discovery("GOTO path has no name"))?,
         );
         directories.insert(directory);
-        wanted.insert(goto, harness.as_str());
+        wanted.insert(goto, harness);
     }
     let mut found = Discovered::default();
     for directory in directories {
@@ -194,7 +197,7 @@ pub fn discover(
 /// records, or the inventories disagree.
 pub fn discover_recorded(
     recorded: &[(PathBuf, Vec<u8>)],
-    goto_files: &BTreeMap<String, String>,
+    goto_files: &BTreeMap<HarnessId, String>,
     complete: bool,
 ) -> Result<Discovered, Error> {
     let mut wanted = BTreeMap::new();
@@ -210,7 +213,7 @@ pub fn discover_recorded(
             path.file_name()
                 .ok_or_else(|| discovery("GOTO path has no name"))?,
         );
-        wanted.insert(goto, harness.as_str());
+        wanted.insert(goto, harness);
     }
     let mut found = Discovered::default();
     for (path, bytes) in recorded {
@@ -227,7 +230,7 @@ pub fn discover_recorded(
 /// Add one metadata document's harnesses when it belongs to this run.
 fn admit(
     found: &mut Discovered,
-    wanted: &BTreeMap<PathBuf, &str>,
+    wanted: &BTreeMap<PathBuf, &HarnessId>,
     directory: &Path,
     path: PathBuf,
     document: &Value,
@@ -246,7 +249,14 @@ fn admit(
     for harness in harnesses {
         let name = harness["pretty_name"]
             .as_str()
+            .filter(|name| !name.is_empty())
             .ok_or_else(|| discovery("codegen harness lacks its name"))?;
+        // Kani records the crate on each harness and on the document.
+        let crate_name = harness["crate_name"]
+            .as_str()
+            .or_else(|| document["crate_name"].as_str())
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| discovery("codegen harness lacks its crate"))?;
         let attributes = &harness["attributes"];
         let unwind = &attributes["unwind_value"];
         let record = Attributes {
@@ -265,7 +275,11 @@ fn admit(
             verified_stubs: text_list(&attributes["verified_stubs"])
                 .ok_or_else(|| discovery("codegen verified stubs are malformed"))?,
         };
-        if found.harnesses.insert(name.to_owned(), record).is_some() {
+        let id = HarnessId {
+            name: name.to_owned(),
+            crate_name: crate_name.to_owned(),
+        };
+        if found.harnesses.insert(id, record).is_some() {
             return Err(discovery("a harness has two codegen records"));
         }
     }
@@ -275,11 +289,11 @@ fn admit(
 
 fn finish(
     found: Discovered,
-    goto_files: &BTreeMap<String, String>,
+    goto_files: &BTreeMap<HarnessId, String>,
     complete: bool,
 ) -> Result<Discovered, Error> {
-    let reported: BTreeSet<&str> = goto_files.keys().map(String::as_str).collect();
-    let discovered: BTreeSet<&str> = found.harnesses.keys().map(String::as_str).collect();
+    let reported: BTreeSet<&HarnessId> = goto_files.keys().collect();
+    let discovered: BTreeSet<&HarnessId> = found.harnesses.keys().collect();
     if !reported.is_subset(&discovered) {
         return Err(discovery("a reported harness has no codegen metadata"));
     }
@@ -305,19 +319,34 @@ mod tests {
     use serde_json::json;
     use std::os::unix::fs::DirBuilderExt as _;
 
-    #[test]
-    fn metadata_of_this_run_lists_every_harness_and_stale_files_are_ignored()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!("sail-kani-discovery-{}", std::process::id()));
+    fn id(crate_name: &str, name: &str) -> HarnessId {
+        HarnessId {
+            name: name.into(),
+            crate_name: crate_name.into(),
+        }
+    }
+
+    fn deps(label: &str) -> Result<(PathBuf, PathBuf), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "sail-kani-discovery-{label}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         let deps = root.join("kani/x86_64-unknown-linux-gnu/debug/deps");
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&deps)?;
+        Ok((root, deps))
+    }
+
+    #[test]
+    fn metadata_of_this_run_lists_every_harness_and_stale_files_are_ignored()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (root, deps) = deps("stale")?;
         let goto = |hash: &str, name: &str| format!("{}/pilot-{hash}__{name}.out", deps.display());
         let record = |hash: &str, name: &str, unwind: Option<u64>| {
-            json!({"pretty_name": name, "goto_file": goto(hash, name),
+            json!({"pretty_name": name, "crate_name": "pilot", "goto_file": goto(hash, name),
                 "attributes": {"unwind_value": unwind, "solver": null, "stubs": [], "verified_stubs": []}})
         };
         std::fs::write(
@@ -330,18 +359,64 @@ mod tests {
             serde_json::to_vec(&json!({"proof_harnesses": [record("old", "h::gone", None)]}))?,
         )?;
         let both = BTreeMap::from([
-            ("h::one".to_owned(), goto("a", "h::one")),
-            ("h::two".to_owned(), goto("a", "h::two")),
+            (id("pilot", "h::one"), goto("a", "h::one")),
+            (id("pilot", "h::two"), goto("a", "h::two")),
         ]);
         let found = discover(&root, &both, true)?;
         assert_eq!(found.harnesses.len(), 2);
-        assert_eq!(found.harnesses["h::one"].unwind, Some(6));
+        assert_eq!(found.harnesses[&id("pilot", "h::one")].unwind, Some(6));
         assert_eq!(found.files.len(), 1);
-        let one = BTreeMap::from([("h::one".to_owned(), goto("a", "h::one"))]);
+        let one = BTreeMap::from([(id("pilot", "h::one"), goto("a", "h::one"))]);
         assert!(discover(&root, &one, true).is_err());
         assert!(discover(&root, &one, false).is_ok());
-        let outside = BTreeMap::from([("h::one".to_owned(), "/tmp/elsewhere/x.out".to_owned())]);
+        let outside = BTreeMap::from([(id("pilot", "h::one"), "/tmp/elsewhere/x.out".to_owned())]);
         assert!(discover(&root, &outside, false).is_err());
+        // The same name in another crate is another harness.
+        let elsewhere = BTreeMap::from([(id("other", "h::one"), goto("a", "h::one"))]);
+        assert!(discover(&root, &elsewhere, false).is_err());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// Two workspace crates that each define `proofs::check` write their
+    /// metadata beside each other; each harness keeps its own attributes.
+    #[test]
+    fn same_named_harnesses_of_two_crates_are_two_harnesses()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (root, deps) = deps("crates")?;
+        let goto = |krate: &str| format!("{}/{krate}-0000__proofs__check.out", deps.display());
+        for (krate, unwind, per_harness) in [("alpha", 3, true), ("beta", 7, false)] {
+            // Kani records the crate on each harness and on the document;
+            // either one names it.
+            let mut harness = json!({"pretty_name": "proofs::check", "goto_file": goto(krate),
+                "attributes": {"unwind_value": unwind, "solver": null, "stubs": [], "verified_stubs": []}});
+            if per_harness {
+                harness["crate_name"] = json!(krate);
+            }
+            std::fs::write(
+                deps.join(format!("{krate}-0000.kani-metadata.json")),
+                serde_json::to_vec(&json!({"crate_name": krate, "proof_harnesses": [harness]}))?,
+            )?;
+        }
+        let both = BTreeMap::from([
+            (id("alpha", "proofs::check"), goto("alpha")),
+            (id("beta", "proofs::check"), goto("beta")),
+        ]);
+        let found = discover(&root, &both, true)?;
+        assert_eq!(found.harnesses.len(), 2);
+        assert_eq!(
+            found.harnesses[&id("alpha", "proofs::check")].unwind,
+            Some(3)
+        );
+        assert_eq!(
+            found.harnesses[&id("beta", "proofs::check")].unwind,
+            Some(7)
+        );
+        // A run over one crate's harness reads only that crate's metadata.
+        let alpha = BTreeMap::from([(id("alpha", "proofs::check"), goto("alpha"))]);
+        let found = discover(&root, &alpha, true)?;
+        assert_eq!(found.harnesses.len(), 1);
+        assert_eq!(found.files.len(), 1);
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

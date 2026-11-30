@@ -37,7 +37,63 @@ pub enum SolverPolicy {
 }
 
 use sail_api::assurance::EvidenceTier;
-use serde::Serialize;
+use sail_api::bounded::BoundSource;
+use serde::{Deserialize, Serialize};
+
+/// A harness's identity within one run: Kani's crate-relative `pretty_name`
+/// and the crate that defines it. Two workspace crates may each define a
+/// harness of the same name, and `cargo kani` checks both.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct HarnessId {
+    /// Kani's `pretty_name`: the module path within its crate.
+    pub name: String,
+    /// The crate that defines the harness, as Kani records it.
+    #[serde(rename = "crate")]
+    pub crate_name: String,
+}
+
+impl std::fmt::Display for HarnessId {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(output, "{} (crate {})", self.name, self.crate_name)
+    }
+}
+
+/// The unwind settings the pinned driver applied, by Kani's precedence:
+/// `--unwind` (the command line over the manifest's Kani flags), then
+/// `#[kani::unwind]`, then the manifest's `default-unwind`. Kani's export does
+/// not record the bound CBMC ran with, so it is derived from these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnwindSettings {
+    /// `--unwind` and where it came from: Sail's argument or the manifest.
+    pub unwind: Option<(u64, BoundSource)>,
+    /// `default-unwind` from the manifest's Kani flags.
+    pub default_unwind: Option<u64>,
+    /// `false` when Sail could not establish what the driver applied; the
+    /// evidence then states no unwind bound.
+    pub established: bool,
+}
+
+impl UnwindSettings {
+    /// Only a command-line `--unwind`, when there is one, and no manifest flag.
+    #[must_use]
+    pub fn argument(unwind: Option<u32>) -> Self {
+        Self {
+            unwind: unwind.map(|value| (u64::from(value), BoundSource::Argument)),
+            default_unwind: None,
+            established: true,
+        }
+    }
+
+    /// Settings Sail could not establish: no unwind bound is stated.
+    #[must_use]
+    pub fn unknown() -> Self {
+        Self {
+            unwind: None,
+            default_unwind: None,
+            established: false,
+        }
+    }
+}
 
 /// Exact supported Kani export producer version.
 pub const KANI_VERSION: &str = "0.68.0";
@@ -119,6 +175,8 @@ pub struct Attributes {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Observation {
     harness: String,
+    #[serde(rename = "crate")]
+    crate_name: String,
     outcome: Outcome,
     evidence_tier: Option<EvidenceTier>,
     check_counts: BTreeMap<String, usize>,
@@ -135,6 +193,21 @@ impl Observation {
     #[must_use]
     pub fn harness(&self) -> &str {
         &self.harness
+    }
+
+    /// The crate that defines the harness, as Kani records it.
+    #[must_use]
+    pub fn crate_name(&self) -> &str {
+        &self.crate_name
+    }
+
+    /// The harness's identity: its name and crate.
+    #[must_use]
+    pub fn id(&self) -> HarnessId {
+        HarnessId {
+            name: self.harness.clone(),
+            crate_name: self.crate_name.clone(),
+        }
     }
 
     /// The bounded native outcome; never `verified`.

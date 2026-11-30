@@ -299,6 +299,8 @@ fn checked_report(report: &Value, exit: Option<i32>, request: &Request) -> Optio
         _ => return None,
     };
 
+    // A harness is its name and crate: two crates may define the same name.
+    let mut ids = BTreeSet::new();
     let mut names = BTreeSet::new();
     let mut counts = BTreeMap::from([
         ("bounded_success", 0),
@@ -310,10 +312,11 @@ fn checked_report(report: &Value, exit: Option<i32>, request: &Request) -> Optio
     ]);
     let mut harnesses = Vec::with_capacity(rows.len());
     for row in rows {
-        let (name, outcome, item) = checked_harness(row, single)?;
-        if !names.insert(name) {
+        let (name, krate, outcome, item) = checked_harness(row, single)?;
+        if !ids.insert((name, krate)) {
             return None;
         }
+        names.insert(name);
         *counts.get_mut(outcome)? += 1;
         harnesses.push(item);
     }
@@ -341,8 +344,9 @@ fn checked_report(report: &Value, exit: Option<i32>, request: &Request) -> Optio
     }))
 }
 
-fn checked_harness(row: &Value, single: bool) -> Option<(&str, &str, Value)> {
+fn checked_harness(row: &Value, single: bool) -> Option<(&str, &str, &str, Value)> {
     let name = row["harness"].as_str()?;
+    let krate = row["crate"].as_str().filter(|krate| !krate.is_empty())?;
     let evidence = Evidence::deserialize(&row["evidence"]).ok()?;
     let tier = evidence.tier.map_or(Value::Null, |_| json!("bounded"));
     if row["backend"] != "kani"
@@ -350,6 +354,7 @@ fn checked_harness(row: &Value, single: bool) -> Option<(&str, &str, Value)> {
         || evidence.subject.backend != Backend::Kani
         || evidence.subject.kind != SubjectKind::Harness
         || evidence.subject.id != name
+        || evidence.subject.namespace.as_deref() != Some(krate)
         || !row["health"].is_object()
     {
         return None;
@@ -386,15 +391,17 @@ fn checked_harness(row: &Value, single: bool) -> Option<(&str, &str, Value)> {
     if outcome != "refused"
         && (row["supervision"]["verdict"] != "clean"
             || evidence.integrity != Integrity::Supervised
-            || row["observation"]["harness"] != name)
+            || row["observation"]["harness"] != name
+            || row["observation"]["crate"] != krate)
     {
         return None;
     }
     Some((
         name,
+        krate,
         outcome,
         json!({
-            "harness": name, "outcome": native, "evidence_outcome": evidence.outcome,
+            "harness": name, "crate": krate, "outcome": native, "evidence_outcome": evidence.outcome,
             "evidence_tier": tier, "integrity": evidence.integrity, "provenance": row["evidence"]["provenance"],
             "solver": row["solver"], "health": row["health"], "refusal": row["refusal"]
         }),
@@ -408,14 +415,14 @@ mod tests {
     fn success() -> Value {
         json!({
             "kind": "sail-kani-bounded-result", "version": 1, "backend": "kani",
-            "experimental": true, "capture": "/captures/1", "harness": "proof::one",
+            "experimental": true, "capture": "/captures/1", "harness": "proof::one", "crate": "pkg",
             "proof_authority": false, "currentness_authority": false,
             "input_closure_authenticated": true,
             "receipt": {"status": "hit", "signer": "1234567890abcdef"},
             "evidence_tier": "bounded",
-            "observation": {"outcome": "bounded_success", "harness": "proof::one"},
+            "observation": {"outcome": "bounded_success", "harness": "proof::one", "crate": "pkg"},
             "evidence": {
-                "subject": {"backend":"kani","kind":"harness","id":"proof::one"},
+                "subject": {"backend":"kani","kind":"harness","id":"proof::one","namespace":"pkg"},
                 "tier":"bounded","outcome":"success","strength":"bounded",
                 "sufficiency":"not_established","bounds":[],"assumptions":[],"modes":[],
                 "checks":{},"witness":null,"tools":[{"name":"kani","version":null,"sha256":null}],
@@ -450,6 +457,8 @@ mod tests {
             ("currentness_authority", json!(true)),
             ("evidence_tier", json!("verified")),
             ("harness", json!("wrong")),
+            ("crate", json!("other")),
+            ("crate", Value::Null),
             ("version", json!(2)),
             ("observation", json!({"outcome":"counterexample"})),
         ] {
@@ -497,13 +506,63 @@ mod tests {
         assert!(checked_report(&report, Some(2), &request).is_none());
     }
 
+    /// Two crates that each define `proof::one` give two harnesses, each
+    /// with its crate; one crate's harness twice is a contradiction (#853).
+    #[test]
+    fn same_named_harnesses_of_two_crates_are_two_rows() {
+        let refused = |krate: &str| {
+            let mut row = success();
+            row["crate"] = json!(krate);
+            row["evidence_tier"] = Value::Null;
+            row["observation"] = Value::Null;
+            row["outcome"] = Value::Null;
+            row["refusal"] =
+                json!("SAIL6314: harness `proof::one` is defined in more than one selected crate");
+            row["supervision"] = json!({"verdict":"clean"});
+            row["evidence"]["subject"]["namespace"] = json!(krate);
+            row["evidence"]["outcome"] = json!("unsupported");
+            row["evidence"]["tier"] = Value::Null;
+            row["evidence"]["strength"] = Value::Null;
+            row["evidence"]["integrity"] = json!("not_established");
+            row["evidence"]["provenance"] = json!("fresh");
+            row
+        };
+        let mut report = success();
+        report["kind"] = json!("sail-kani-bounded-batch");
+        report["selection"] = json!("all");
+        report["counts"] = json!({"bounded_success":0,"refused":2,"counterexample":0,
+            "bound_insufficient":0,"expected_panic_missing":0,"unsupported":0});
+        report["harnesses"] = json!([refused("alpha"), refused("beta")]);
+        let request = Request::default();
+        let health = checked_report(&report, Some(2), &request);
+        assert!(health.is_some(), "{report}");
+        let health = health.unwrap_or(Value::Null);
+        assert_eq!(health["harnesses"][0]["crate"], "alpha");
+        assert_eq!(health["harnesses"][1]["crate"], "beta");
+        // Selected by name, as Kani's `--harness` selects both.
+        let named = Request {
+            harnesses: vec!["proof::one".to_owned()],
+            jobs: Some(2),
+            ..Request::default()
+        };
+        report["selection"] = json!(["proof::one"]);
+        assert!(checked_report(&report, Some(2), &named).is_some());
+        report["harnesses"] = json!([refused("alpha"), refused("alpha")]);
+        assert!(checked_report(&report, Some(2), &named).is_none());
+        // The evidence must name the row's crate.
+        let mut mismatched = refused("beta");
+        mismatched["evidence"]["subject"]["namespace"] = json!("alpha");
+        report["harnesses"] = json!([refused("alpha"), mismatched]);
+        assert!(checked_report(&report, Some(2), &named).is_none());
+    }
+
     /// A batch row for a harness that reached a construct Kani cannot model.
     fn unsupported(name: &str) -> Value {
         let mut row = success();
         row["harness"] = json!(name);
         row["outcome"] = json!("unsupported");
         row["evidence_tier"] = Value::Null;
-        row["observation"] = json!({"outcome": "unsupported", "harness": name});
+        row["observation"] = json!({"outcome": "unsupported", "harness": name, "crate": "pkg"});
         row["evidence"]["subject"]["id"] = json!(name);
         row["evidence"]["outcome"] = json!("unsupported");
         row["evidence"]["tier"] = Value::Null;

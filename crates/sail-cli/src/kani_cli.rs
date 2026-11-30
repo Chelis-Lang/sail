@@ -563,7 +563,7 @@ fn harness_document(
 ) -> Result<(&'static str, serde_json::Value), String> {
     let harness = &checked.decoded;
     let evidence = checked
-        .bounded_evidence(options.unwind)
+        .bounded_evidence()
         .map_err(|error| error.to_string())?;
     let outcome = checked
         .admitted()
@@ -579,6 +579,7 @@ fn harness_document(
     );
     let document = serde_json::json!({
         "harness": harness.name,
+        "crate": harness.crate_name,
         "backend": "kani",
         "evidence_tier": evidence_tier(&evidence),
         "outcome": outcome,
@@ -635,19 +636,29 @@ fn report(
         serde_json::to_writer(&mut *out, &result).map_err(|error| error.to_string())?;
         writeln!(out).map_err(|error| error.to_string())?;
     } else {
+        // A name two selected crates share is shown with its crate.
+        let mut named = std::collections::BTreeMap::new();
+        for checked in &batch.harnesses {
+            *named
+                .entry(checked.decoded.name.as_str())
+                .or_insert(0_usize) += 1;
+        }
         for checked in &batch.harnesses {
             let harness = &checked.decoded;
+            let label = if named[harness.name.as_str()] > 1 {
+                harness.id().to_string()
+            } else {
+                harness.name.clone()
+            };
             match (checked.admitted(), checked.refusal()) {
                 (Some(observation), _) => writeln!(
                     out,
-                    "experimental kani: {} for {}",
+                    "experimental kani: {} for {label}",
                     outcome_name(observation.outcome()),
-                    harness.name
                 ),
                 (None, refusal) => writeln!(
                     out,
-                    "experimental kani: no admitted result for {} (native {}): {}",
-                    harness.name,
+                    "experimental kani: no admitted result for {label} (native {}): {}",
                     harness.native_status,
                     refusal.unwrap_or_default()
                 ),
@@ -691,7 +702,7 @@ fn single(
 ) -> Result<u8, String> {
     let success = capture.observation.outcome() == sail_kani::Outcome::BoundedSuccess;
     let evidence = capture
-        .bounded_evidence(options.unwind)
+        .bounded_evidence()
         .map_err(|error| error.to_string())?;
     if options.json {
         let health = health::harness(
@@ -705,7 +716,8 @@ fn single(
         );
         let mut result = serde_json::json!({
             "kind": "sail-kani-bounded-result", "version": 1, "backend": "kani",
-            "experimental": true, "harness": options.harnesses[0], "unwind": options.unwind,
+            "experimental": true, "harness": options.harnesses[0],
+            "crate": capture.observation.crate_name(), "unwind": options.unwind,
             "arguments": options.arguments,
             "observation": capture.observation, "attributes": capture.attributes,
             "solver": solver(&options.arguments, &capture.attributes, capture.observation.mode(), capture.supervision.solver_choice()),

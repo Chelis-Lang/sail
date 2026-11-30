@@ -39,6 +39,7 @@ fn harness() -> Subject {
         backend: Backend::Kani,
         kind: SubjectKind::Harness,
         id: "pilot::handwritten".into(),
+        namespace: None,
     }
 }
 
@@ -47,6 +48,7 @@ fn model() -> Subject {
         backend: Backend::Dive,
         kind: SubjectKind::Model,
         id: "MCKVS.tla".into(),
+        namespace: None,
     }
 }
 
@@ -201,6 +203,7 @@ fn full_record_serializes_every_field() -> Result<(), String> {
             backend: Backend::Dive,
             kind: SubjectKind::Property,
             id: "Mutex".into(),
+            namespace: None,
         },
         dive_symbolic_claim("invariant-violation").ok_or("unmapped")?,
     );

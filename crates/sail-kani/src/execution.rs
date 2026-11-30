@@ -41,7 +41,7 @@ use crate::receipts::{LookupError, Prepared, RunObservations, Status};
 use crate::SolverPolicy;
 use crate::supervise::verdict::{Supervision, Verdict};
 use crate::supervise::{Cgroup, Prior, SolverPolicy as PolicyAction};
-use crate::{MAX_CAPTURE_BYTES, Observation, tools::Stage};
+use crate::{HarnessId, MAX_CAPTURE_BYTES, Observation, UnwindSettings, tools::Stage};
 use sail_api::bounded::Provenance;
 
 /// Maximum admitted bytes in a multi-harness run's export or output stream.
@@ -187,6 +187,8 @@ pub struct Captured {
     pub store: StoreSummary,
     /// Whether the result was replayed from a receipt or stored as one.
     pub receipt: Status,
+    /// The unwind settings the driver applied, from the request and manifest.
+    pub unwind: UnwindSettings,
 }
 
 impl Captured {
@@ -194,13 +196,10 @@ impl Captured {
     ///
     /// # Errors
     /// `SAIL6301` if the record is inconsistent, which admission rules out.
-    pub fn bounded_evidence(
-        &self,
-        unwind_argument: Option<u32>,
-    ) -> Result<sail_api::bounded::Evidence, crate::Error> {
+    pub fn bounded_evidence(&self) -> Result<sail_api::bounded::Evidence, crate::Error> {
         let evidence = self
             .observation
-            .qualified_evidence(Some(&self.attributes), unwind_argument)
+            .qualified_evidence(Some(&self.attributes), &self.unwind)
             .and_then(|evidence| {
                 crate::supervise::verdict::supervised(evidence, &self.supervision)
             })?;
@@ -234,6 +233,7 @@ pub struct Checked {
     /// Replayed from a receipt.
     pub replayed: bool,
     receipt_provenance: Option<Provenance>,
+    unwind: UnwindSettings,
 }
 
 impl Checked {
@@ -265,22 +265,19 @@ impl Checked {
     ///
     /// # Errors
     /// `SAIL6301` if the record is inconsistent, which admission rules out.
-    pub fn bounded_evidence(
-        &self,
-        unwind_argument: Option<u32>,
-    ) -> Result<sail_api::bounded::Evidence, crate::Error> {
+    pub fn bounded_evidence(&self) -> Result<sail_api::bounded::Evidence, crate::Error> {
         let evidence = crate::supervise::verdict::evidence(
             &self.decoded,
             self.attributes.as_ref(),
             &self.supervision,
-            unwind_argument,
+            &self.unwind,
         )?;
         provenanced(evidence, self.receipt_provenance)
     }
 
     /// Whether the harness's result can be stored: completed, admitted and
     /// supervised. A no-claim never is.
-    fn receiptable(&self, unwind_argument: Option<u32>, run: &Supervision) -> bool {
+    fn receiptable(&self, run: &Supervision) -> bool {
         self.admitted().is_some_and(|observation| {
             pinned_receipt_solver(
                 run,
@@ -291,7 +288,7 @@ impl Checked {
             &self.decoded,
             self.attributes.as_ref(),
             &self.supervision,
-            unwind_argument,
+            &self.unwind,
         )
         .is_ok_and(|evidence| {
             evidence.outcome.completed()
@@ -595,6 +592,8 @@ struct Attempt<'s> {
     cargo_home: PathBuf,
     /// A replay's recorded codegen metadata, by original path.
     discovered: Option<Vec<(PathBuf, Vec<u8>)>>,
+    /// The unwind settings the driver applied.
+    unwind: UnwindSettings,
 }
 
 /// Prior CBMC peaks and times, kept beside the build in the kept target.
@@ -617,6 +616,13 @@ fn write_priors(target: &Target, priors: &BTreeMap<String, Prior>) {
     {
         let _ = std::fs::rename(&temporary, &path);
     }
+}
+
+/// Merge a finished run's CBMC peaks and times into the kept priors.
+fn update_priors(target: &Target, supervision: &Supervision, harness_memory_max: u64) {
+    let mut priors = read_priors(target);
+    crate::supervise::merge_priors(&mut priors, supervision.priors(harness_memory_max));
+    write_priors(target, &priors);
 }
 
 /// The supervision configuration of one run.
@@ -678,6 +684,58 @@ fn store_settings(
         max_bytes: store.max_bytes,
         harness_timeout_ms,
     })
+}
+
+/// The unwind settings the driver applies: Sail's `--unwind`, and the
+/// `unwind` and `default-unwind` flags it merges from the manifest it is
+/// given (`[workspace.metadata.kani.flags]`, `[package.metadata.kani.flags]`,
+/// `[kani.flags]`). The manifest's flags come before Sail's arguments, and the
+/// last occurrence of an option wins, so Sail's `--unwind` overrides the
+/// manifest's. A manifest Sail cannot read, a value the driver would not
+/// parse as a count, or manifest CBMC arguments (which can set CBMC's bound
+/// directly) leave the settings unknown.
+fn unwind_settings(project: &Path, argument: Option<u32>) -> UnwindSettings {
+    let manifest = (|| {
+        let flags = crate::receipts::manifest_kani_flags(&project.join("Cargo.toml"))?;
+        if flags.contains_key("cbmc-args") {
+            return Err("the manifest supplies CBMC arguments".to_owned());
+        }
+        let last = |flag: &str| -> Result<Option<u64>, String> {
+            crate::receipts::flag_strings(&flags, flag)?
+                .last()
+                .map(|value| {
+                    value
+                        .parse::<u32>()
+                        .map(u64::from)
+                        .map_err(|_| format!("the manifest's {flag} is not a count"))
+                })
+                .transpose()
+        };
+        Ok::<_, String>((last("unwind")?, last("default-unwind")?))
+    })();
+    match manifest {
+        Ok((unwind, default_unwind)) => UnwindSettings {
+            unwind: argument
+                .map(|value| (u64::from(value), sail_api::bounded::BoundSource::Argument))
+                .or_else(|| {
+                    unwind.map(|value| (value, sail_api::bounded::BoundSource::Configuration))
+                }),
+            default_unwind,
+            established: true,
+        },
+        Err(_) => UnwindSettings::unknown(),
+    }
+}
+
+/// The settings read before a live run, unless the manifest changed during
+/// it: then the bound the driver applied is unknown. (A receipt binds the
+/// manifest, so a replay applies the settings read before it.)
+fn settled(before: UnwindSettings, project: &Path, argument: Option<u32>) -> UnwindSettings {
+    if unwind_settings(project, argument) == before {
+        before
+    } else {
+        UnwindSettings::unknown()
+    }
 }
 
 /// The pinned driver reads these tables from the explicit manifest.
@@ -1026,6 +1084,7 @@ fn replayed<'s>(
         project,
         cargo_home,
         discovered: Some(discovered),
+        unwind: UnwindSettings::unknown(),
     })
 }
 
@@ -1193,6 +1252,7 @@ fn attempt<'s>(
     let directory = new_directory(destination)?;
     let (project, cargo_home) = canonical_inputs(request)?;
     scratch(&directory, &["home", "tmp"])?;
+    let unwind = unwind_settings(&project, request.unwind);
     let single = bound == MAX_CAPTURE_BYTES;
     let (prepared, receipt) = match receipt_store(request) {
         None => (None, receipts_refused(request)),
@@ -1220,7 +1280,7 @@ fn attempt<'s>(
             &project,
             &cargo_home,
         )? {
-            Looked::Hit(attempt) => return Ok(*attempt),
+            Looked::Hit(attempt) => return Ok(Attempt { unwind, ..*attempt }),
             Looked::Live(directory, refused) => (directory, refused.unwrap_or(receipt)),
         },
         _ => (directory, receipt),
@@ -1257,13 +1317,9 @@ fn attempt<'s>(
     if expects_delegation && !matches!(supervision.cgroup(), Some(Cgroup::Delegated { .. })) {
         remember_delegation(target, None);
     }
-    let mut priors = read_priors(target);
-    crate::supervise::merge_priors(
-        &mut priors,
-        supervision.priors(supervised.harness_memory_max),
-    );
-    write_priors(target, &priors);
+    update_priors(target, &supervision, supervised.harness_memory_max);
     let store = StoreSummary::of(&supervision, supervised.store);
+    let unwind = settled(unwind, &project, request.unwind);
     let exit = exit?;
     confirm(stage, check, false)?;
     let stdout = read_bounded(&directory.join("stdout"), bound)?;
@@ -1288,6 +1344,7 @@ fn attempt<'s>(
         project,
         cargo_home,
         discovered: None,
+        unwind,
     })
 }
 
@@ -1298,7 +1355,7 @@ fn record(
     attempt: &Attempt<'_>,
     target: &Target,
     discovered: &[PathBuf],
-    harnesses: Vec<String>,
+    harnesses: Vec<HarnessId>,
     eligible: Result<(), String>,
     cancel: &AtomicBool,
 ) -> Status {
@@ -1392,7 +1449,7 @@ pub fn run(
     replay_or_live(
         &first,
         |attempt| admit_single(target, request, attempt, cancel),
-        |captured, attempt| accept_single(captured, request.unwind, &attempt.supervision),
+        |captured, attempt| accept_single(captured, &attempt.supervision),
         || {
             attempt(
                 stage,
@@ -1439,13 +1496,9 @@ fn replay_or_live<'s, T>(
 
 /// Whether a replayed single harness may stand: its evidence is admitted and
 /// the supervised solver route agrees with the export.
-fn accept_single(
-    captured: &Captured,
-    unwind: Option<u32>,
-    run: &Supervision,
-) -> Result<(), String> {
+fn accept_single(captured: &Captured, run: &Supervision) -> Result<(), String> {
     captured
-        .bounded_evidence(unwind)
+        .bounded_evidence()
         .map_err(|error| error.to_string())?;
     if pinned_receipt_solver(
         run,
@@ -1459,11 +1512,11 @@ fn accept_single(
 }
 
 /// Whether a replayed batch may stand: every harness is receiptable.
-fn accept_batch(batch: &Batch, unwind: Option<u32>, run: &Supervision) -> Result<(), String> {
+fn accept_batch(batch: &Batch, run: &Supervision) -> Result<(), String> {
     if batch
         .harnesses
         .iter()
-        .all(|checked| checked.receiptable(unwind, run))
+        .all(|checked| checked.receiptable(run))
     {
         Ok(())
     } else {
@@ -1503,7 +1556,8 @@ fn admit_single(
         return Err(refuse(message));
     }
     let mut observation = decoded.map_err(refuse)?;
-    let goto_files = BTreeMap::from([(harness.clone(), goto)]);
+    let id = observation.id();
+    let goto_files = BTreeMap::from([(id.clone(), goto)]);
     let mut discovered = match &attempt.discovered {
         Some(recorded) => crate::discovery::discover_recorded(recorded, &goto_files, false),
         None => crate::discovery::discover(target.directory(), &goto_files, false),
@@ -1511,7 +1565,7 @@ fn admit_single(
     .map_err(refuse)?;
     let attributes = discovered
         .harnesses
-        .remove(harness)
+        .remove(&id)
         .ok_or_else(|| refuse("SAIL6313: harness discovery: no codegen metadata"))?;
     apply_solver_choice(&mut observation, Some(&attributes), &supervision).map_err(refuse)?;
     let mut captured = Captured {
@@ -1522,10 +1576,11 @@ fn admit_single(
         cgroup: attempt.supervision.cgroup().cloned(),
         store: attempt.store.clone(),
         receipt: attempt.receipt.clone(),
+        unwind: attempt.unwind,
     };
     if !captured.receipt.hit() {
         let eligible = captured
-            .bounded_evidence(request.unwind)
+            .bounded_evidence()
             .map_err(|error| error.to_string())
             .and_then(|evidence| {
                 (evidence.outcome.completed()
@@ -1546,7 +1601,7 @@ fn admit_single(
             attempt,
             target,
             &discovered.files,
-            vec![harness.clone()],
+            vec![id],
             eligible,
             cancel,
         );
@@ -1585,7 +1640,7 @@ pub fn run_batch(
     replay_or_live(
         &first,
         |attempt| admit_batch(target, request, attempt, cancel),
-        |batch, attempt| accept_batch(batch, request.unwind, &attempt.supervision),
+        |batch, attempt| accept_batch(batch, &attempt.supervision),
         || {
             attempt(
                 stage,
@@ -1624,7 +1679,7 @@ fn admit_batch(
             harness
                 .goto_file
                 .clone()
-                .map(|goto| (harness.name.clone(), goto))
+                .map(|goto| (harness.id(), goto))
                 .ok_or_else(|| refuse("SAIL6313: harness discovery: a harness has no GOTO path"))
         })
         .collect::<Result<_, _>>()?;
@@ -1645,7 +1700,7 @@ fn admit_batch(
                 Path::new(decoded.goto_file.as_deref().unwrap_or_default()),
                 decoded.observation.as_ref().ok().map(checks),
             );
-            let attributes = discovered.harnesses.get(&decoded.name).cloned();
+            let attributes = discovered.harnesses.get(&decoded.id()).cloned();
             decoded.observation = decoded.observation.and_then(|mut observation| {
                 apply_solver_choice(&mut observation, attributes.as_ref(), &supervision)?;
                 Ok(observation)
@@ -1656,6 +1711,7 @@ fn admit_batch(
                 supervision,
                 replayed,
                 receipt_provenance,
+                unwind: attempt.unwind,
             }
         })
         .collect();
@@ -1663,6 +1719,8 @@ fn admit_batch(
         // Best effort: the record only orders the next batch's start times, so a
         // failure to write it leaves this batch's results untouched. A replayed
         // harness's time says nothing about its CBMC cost, so it keeps its old one.
+        // Times are kept by name, as the driver orders harnesses by name; a
+        // harness whose name two crates share has no time of its own.
         let _ = target.record_durations(harnesses.iter().filter_map(|checked| {
             (!checked.supervision.replayed())
                 .then_some((checked.decoded.name.as_str(), checked.decoded.duration_ms?))
@@ -1673,11 +1731,11 @@ fn admit_batch(
     } else {
         let eligible = harnesses
             .iter()
-            .find(|checked| !checked.receiptable(request.unwind, &attempt.supervision))
+            .find(|checked| !checked.receiptable(&attempt.supervision))
             .map_or(Ok(()), |checked| {
                 Err(format!(
                     "{} lacks a completed result or a matching supervised solver route",
-                    checked.decoded.name
+                    checked.decoded.id()
                 ))
             });
         record(
@@ -1686,7 +1744,7 @@ fn admit_batch(
             &discovered.files,
             harnesses
                 .iter()
-                .map(|checked| checked.decoded.name.clone())
+                .map(|checked| checked.decoded.id())
                 .collect(),
             eligible,
             cancel,

@@ -222,23 +222,13 @@ Current numbers are in [performance](performance.md).
 
 ## Experimental Kani
 
-- **Same-named harnesses in two workspace crates refuse the whole run.**
-  Sail identifies a harness by Kani's `pretty_name`, which is relative to its
-  crate. When `--workspace` or several `-p` packages select two crates that
-  each define, say, `proofs::check`, the run refuses with `SAIL6310`
-  (duplicate harness identity) or `SAIL6313`, and no harness in it gets a
-  result, where `cargo kani` reports every harness. It never reports a wrong
-  result. Select one of the crates per run with `-p` until harness identity
-  includes the crate.
-- **The evidence's unwind bound ignores manifest-supplied `unwind` and
-  `default-unwind`.** The bounded-evidence record takes its unwind bound from
-  `--unwind` or `#[kani::unwind]` only. The pinned driver also reads `unwind`
-  and `default-unwind` from `[package.metadata.kani.flags]`,
-  `[workspace.metadata.kani.flags]` and `[kani.flags]` in the manifest it is
-  given, and Kani's export does not record the bound CBMC ran with. With such
-  a manifest the record's `bounds` can name the wrong unwind bound, or none,
-  although the harness's outcome still matches `cargo kani`. Pass the bound
-  with `--unwind` or `#[kani::unwind]` when the record must state it.
+- **Same-named harnesses in two workspace crates have no result.** Kani
+  0.68.0's export keys each harness's results by its crate-relative name
+  alone, so when `--workspace` or several `-p` packages select two crates that
+  each define, say, `proofs::check`, Sail reports both harnesses with their
+  crates but no result for either (`SAIL6314`). The rest of the run keeps its
+  results, and `cargo kani`'s own output is unchanged. Select one of the
+  crates with `-p` for a result.
 - **A `should_panic` harness that only reaches a function without a
   definition is a `bounded_success`.** Kani 0.68.0 classes the
   ``Function `f` with missing definition is unreachable`` check as a panic,

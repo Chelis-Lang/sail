@@ -709,7 +709,10 @@ pub(super) fn receipt(
         closure,
         capture: "/old/capture".into(),
         created_unix_ms: created,
-        harnesses: vec!["h".into()],
+        harnesses: vec![crate::HarnessId {
+            name: "h".into(),
+            crate_name: "pkg".into(),
+        }],
         discovered: Vec::new(),
         files: blobs
             .iter()

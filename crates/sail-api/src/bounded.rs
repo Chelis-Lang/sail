@@ -74,6 +74,10 @@ pub struct Subject {
     pub kind: SubjectKind,
     /// Exact native identity, such as a harness path or a property name.
     pub id: String,
+    /// The namespace `id` is relative to, when the backend has one: the crate
+    /// that defines a Kani harness. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
 }
 
 /// Shared outcome vocabulary. Only the first two carry a tier.

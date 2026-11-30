@@ -49,25 +49,33 @@ document.
 **Decoding.** A batch is admitted at run level only when the producer
 versions, the summary (`completed`, executed equals selected, success and
 failure counts), the process exit (0 when every harness succeeds, else 1), the
-textual verdict counts and the harness inventory all agree. Every per-harness
-array must name exactly the selected harnesses. Otherwise the whole run is
-refused (`SAIL6310`). Each harness is then decoded on its own by the ADR 0128
-rules. A harness the decoder does not admit is reported without an admitted
+textual verdict counts and the harness inventory all agree. A harness is
+identified by its `pretty_name` and `crate_name` from `harness_metadata`; the
+other per-harness arrays name it by `pretty_name` alone, so each must name
+every harness name exactly as often as the inventory does, and the names must
+be the selected ones. Otherwise the whole run is refused (`SAIL6310`). Each
+harness is then decoded on its own by the ADR 0128 rules. A name that two
+crates' harnesses share cannot be attributed in those arrays (Kani 0.68.0
+itself fills a shared name's error and property records from the first
+matching result), so each such harness is reported with its crate and no
+admitted result (`SAIL6314`), and the others are decoded as usual. A harness the decoder does not admit is reported without an admitted
 result and has a no-claim bounded-evidence record: Kani's `timeout`,
 `out_of_memory` and `exit_code_N` statuses map to timeout, out of memory and
 crash, and anything else to unsupported. None of them is ever a success. The
 batch exits 0 when every harness is a bounded success, 2 when any harness lacks
-an admitted result, and 1 otherwise. Admitted records gain the unwind bound
-when Sail passed `--unwind`, and Kani's per-harness duration as cost. Sail does
-not record a declared `#[kani::unwind]` as a bound, because a project's
-`package.metadata.kani` flags can override it and Sail does not read them.
-The codegen attribute is reported as data.
+an admitted result, and 1 otherwise. Admitted records gain Kani's per-harness
+duration as cost and the unwind bound the driver applied: Sail's `--unwind`,
+then the manifest's Kani `unwind` flag, then `#[kani::unwind]`, then the
+manifest's `default-unwind` (ADR 0184 records the attribute; #854 added the
+manifest flags). When Sail cannot establish those settings, no unwind bound is
+recorded.
 
 **Discovery.** Harnesses are discovered from the `kani-metadata.json` files
 beside the GOTO files the export names, inside the kept target. A metadata
 file belongs to the run when one of its harnesses has a GOTO path the export
-names, so stale files from earlier builds are ignored. Every reported harness
-must have exactly one codegen record. With no `--harness`, every codegen
+names, so stale files from earlier builds are ignored. Codegen records are
+keyed by harness name and crate, so two crates' metadata in one directory
+coexist. Every reported harness must have exactly one codegen record. With no `--harness`, every codegen
 harness must also be reported, so a run over all harnesses cannot drop one
 silently (`SAIL6313`).
 

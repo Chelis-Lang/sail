@@ -81,7 +81,9 @@ The bounded-evidence record (ADR 0185) gains `modes`, and the qualifiers go in
 `assumptions` and `bounds`: each stub, each `stub_verified` contract and a
 recursive contract's target as assumed; `loop_invariant` and
 `termination_unchecked` for every loop-contract harness; the unwind bound with
-source `annotation` or `argument`; the solver and its version among the tools.
+source `annotation`, `argument` or `configuration` (the manifest's Kani
+`unwind` or `default-unwind` flag, by the driver's precedence; none when Sail
+cannot establish it, #854); the solver and its version among the tools.
 The CLI reports the solver with what chose it and, for Kissat, the pinned
 sha256 of `bin/kissat`.
 

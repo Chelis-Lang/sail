@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use sail_api::assurance::EvidenceTier;
 use serde_json::Value;
 
-use crate::{CBMC_VERSION, Error, KANI_VERSION, MAX_CAPTURE_BYTES, Observation, Outcome, refuse};
+use crate::{
+    CBMC_VERSION, Error, HarnessId, KANI_VERSION, MAX_CAPTURE_BYTES, Observation, Outcome, refuse,
+};
 
 fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], Error> {
     value[key]
@@ -62,11 +64,16 @@ pub(super) fn decode(
     }
     let document = crate::strict_json::parse(export)?;
     producer(&document)?;
-    one(
-        array(&document, "harness_metadata")?,
-        "pretty_name",
-        harness,
-    )?;
+    let inventory = array(&document, "harness_metadata")?;
+    if inventory.len() > 1
+        && inventory
+            .iter()
+            .all(|record| record["pretty_name"].as_str() == Some(harness))
+    {
+        return Err(ambiguous(harness));
+    }
+    let metadata = one(inventory, "pretty_name", harness)?;
+    let id = identity(metadata)?;
     one(array(&document, "cbmc")?, "harness_id", harness)?;
     let result = one(
         array(&document["verification_results"], "results")?,
@@ -88,7 +95,7 @@ pub(super) fn decode(
             ));
         }
     }
-    let observation = admit(&document, harness)?;
+    let observation = admit(&document, metadata, &id)?;
     if verdicts != [verdict_text(&observation).as_str()] {
         return Err(refuse(
             "textual verdict and selected native result disagree",
@@ -181,6 +188,8 @@ fn known_verdict(verdict: &str) -> Option<bool> {
 pub struct Harness {
     /// Exact harness name from the run's own records.
     pub name: String,
+    /// The crate that defines the harness, from the run's own records.
+    pub crate_name: String,
     /// Kani's native status for this harness: `Success` or `Failure`.
     pub native_status: String,
     /// Kani's reported exit status for a failed harness, such as `timeout`.
@@ -191,6 +200,42 @@ pub struct Harness {
     pub goto_file: Option<String>,
     /// The strict per-harness observation, or why it is not admitted.
     pub observation: Result<Observation, Error>,
+}
+
+impl Harness {
+    /// The harness's identity: its name and crate.
+    #[must_use]
+    pub fn id(&self) -> HarnessId {
+        HarnessId {
+            name: self.name.clone(),
+            crate_name: self.crate_name.clone(),
+        }
+    }
+}
+
+/// A harness metadata record's identity: its `pretty_name` and `crate_name`.
+fn identity(record: &Value) -> Result<HarnessId, Error> {
+    let text = |key: &str| {
+        record[key]
+            .as_str()
+            .filter(|text| !text.is_empty() && text.len() <= 4096)
+            .map(str::to_owned)
+            .ok_or_else(|| refuse("missing harness identity"))
+    };
+    Ok(HarnessId {
+        name: text("pretty_name")?,
+        crate_name: text("crate_name")?,
+    })
+}
+
+/// The refusal of a harness whose name another crate's harness in the same
+/// run shares. Kani 0.68.0 keys its per-harness results, CBMC, error and
+/// property records by name alone, so they cannot be attributed to either.
+fn ambiguous(name: &str) -> Error {
+    refuse(format!(
+        "SAIL6314: harness `{name}` is defined in more than one selected crate, and Kani's export \
+         keys its per-harness records by name alone; select one crate with -p for a result"
+    ))
 }
 
 /// Decode a multi-harness run. Run-level records (producer, summary, exit,
@@ -209,21 +254,25 @@ pub(super) fn decode_batch(
     let document = crate::strict_json::parse(export)?;
     producer(&document)?;
     let metadata = array(&document, "harness_metadata")?;
-    let mut names = BTreeSet::new();
+    // Each harness is identified by its name and crate; the other records
+    // name it only, so each name must occur in them as often as in the
+    // inventory.
+    let mut ids = BTreeMap::new();
+    let mut names: BTreeMap<&str, usize> = BTreeMap::new();
     for record in metadata {
-        let name = record["pretty_name"]
-            .as_str()
-            .filter(|name| !name.is_empty() && name.len() <= 4096)
-            .ok_or_else(|| refuse("missing harness identity"))?;
-        if !names.insert(name) {
+        let id = identity(record)?;
+        let name = record["pretty_name"].as_str().unwrap_or_default();
+        *names.entry(name).or_insert(0) += 1;
+        if ids.insert(id, record).is_some() {
             return Err(refuse("duplicate harness identity"));
         }
     }
-    if names.is_empty() {
+    if ids.is_empty() {
         return Err(refuse("the run selected no harness"));
     }
     if let Some(selected) = selected
-        && names != selected.iter().map(String::as_str).collect()
+        && names.keys().copied().collect::<BTreeSet<_>>()
+            != selected.iter().map(String::as_str).collect()
     {
         return Err(refuse("selected harnesses differ from the run's harnesses"));
     }
@@ -234,12 +283,14 @@ pub(super) fn decode_batch(
         ("property_details", array(&document, "property_details")?),
         ("results", results),
     ] {
-        let ids: Vec<_> = values
-            .iter()
-            .map(|value| value["harness_id"].as_str())
-            .collect();
-        let unique: BTreeSet<_> = ids.iter().copied().collect();
-        if ids.len() != names.len() || unique != names.iter().copied().map(Some).collect() {
+        let mut counted: BTreeMap<&str, usize> = BTreeMap::new();
+        for value in values {
+            let id = value["harness_id"].as_str().ok_or_else(|| {
+                refuse(format!("{key} records differ from the harness inventory"))
+            })?;
+            *counted.entry(id).or_insert(0) += 1;
+        }
+        if counted != names {
             return Err(refuse(format!(
                 "{key} records differ from the harness inventory"
             )));
@@ -253,45 +304,85 @@ pub(super) fn decode_batch(
         .iter()
         .filter(|result| result["status"] == "Failure")
         .count();
-    if successful + failed != names.len() {
+    if successful + failed != ids.len() {
         return Err(refuse("unsupported native harness status"));
     }
-    summary(&document, names.len(), successful)?;
+    summary(&document, ids.len(), successful)?;
     match (exit, failed) {
         (0, 0) => {}
         (1, failed) if failed > 0 => {}
         _ => return Err(refuse("process exit and native results disagree")),
     }
+    let (textual_success, textual_failure) = textual_verdicts(stdout)?;
+    if (textual_success, textual_failure) != (successful, failed) {
+        return Err(refuse("textual verdicts and native results disagree"));
+    }
+    ids.into_iter()
+        .map(|(id, record)| batch_harness(&document, results, &names, id, record))
+        .collect()
+}
+
+/// Successful and failed `VERIFICATION:-` lines of a run's output.
+fn textual_verdicts(stdout: &[u8]) -> Result<(usize, usize), Error> {
     let text = std::str::from_utf8(stdout).map_err(|error| refuse(error.to_string()))?;
-    let (mut textual_success, mut textual_failure) = (0_usize, 0_usize);
+    let (mut success, mut failure) = (0_usize, 0_usize);
     for line in text.lines() {
         let line = thread_prefix(line);
         if let Some(verdict) = line.strip_prefix("VERIFICATION:- ") {
             match known_verdict(verdict) {
-                Some(true) => textual_success += 1,
-                Some(false) => textual_failure += 1,
+                Some(true) => success += 1,
+                Some(false) => failure += 1,
                 None => return Err(refuse("unsupported textual verdict")),
             }
         }
     }
-    if (textual_success, textual_failure) != (successful, failed) {
-        return Err(refuse("textual verdicts and native results disagree"));
-    }
-    let mut harnesses = Vec::with_capacity(names.len());
-    for name in names {
-        let result = find(results, "harness_id", name)?;
-        let errors = find(array(&document, "error_details")?, "harness_id", name)?;
-        let record = find(metadata, "pretty_name", name)?;
-        harnesses.push(Harness {
-            name: name.to_owned(),
-            native_status: result["status"].as_str().unwrap_or_default().to_owned(),
-            native_exit_status: errors["exit_status"].as_str().map(str::to_owned),
-            duration_ms: result["duration_ms"].as_u64(),
-            goto_file: record["goto_file"].as_str().map(str::to_owned),
-            observation: admit(&document, name),
+    Ok((success, failure))
+}
+
+/// One harness of a batch whose run-level records agree. A harness whose
+/// name another crate's harness shares is reported with no result.
+fn batch_harness(
+    document: &Value,
+    results: &[Value],
+    names: &BTreeMap<&str, usize>,
+    id: HarnessId,
+    record: &Value,
+) -> Result<Harness, Error> {
+    let goto_file = record["goto_file"].as_str().map(str::to_owned);
+    if names.get(id.name.as_str()).copied().unwrap_or(0) != 1 {
+        // Every record under this name belongs to one of the crates'
+        // harnesses, and none says which.
+        let statuses: BTreeSet<_> = results
+            .iter()
+            .filter(|result| result["harness_id"] == id.name.as_str())
+            .filter_map(|result| result["status"].as_str())
+            .collect();
+        let native_status = match statuses.into_iter().collect::<Vec<_>>().as_slice() {
+            [status] => (*status).to_owned(),
+            _ => "Ambiguous".to_owned(),
+        };
+        return Ok(Harness {
+            observation: Err(ambiguous(&id.name)),
+            name: id.name,
+            crate_name: id.crate_name,
+            native_status,
+            native_exit_status: None,
+            duration_ms: None,
+            goto_file,
         });
     }
-    Ok(harnesses)
+    let name = id.name.as_str();
+    let result = find(results, "harness_id", name)?;
+    let errors = find(array(document, "error_details")?, "harness_id", name)?;
+    Ok(Harness {
+        native_status: result["status"].as_str().unwrap_or_default().to_owned(),
+        native_exit_status: errors["exit_status"].as_str().map(str::to_owned),
+        duration_ms: result["duration_ms"].as_u64(),
+        goto_file,
+        observation: admit(document, record, &id),
+        name: id.name,
+        crate_name: id.crate_name,
+    })
 }
 
 /// Strip Kani's `Thread N: ` prefix from a parallel run's output line.
@@ -350,9 +441,10 @@ fn solver(document: &Value, configuration: &Value) -> Result<(String, Option<Str
     Ok((name.to_owned(), version))
 }
 
-/// Admit one harness from a document whose run-level records already agree.
-fn admit(document: &Value, harness: &str) -> Result<Observation, Error> {
-    let metadata = find(array(document, "harness_metadata")?, "pretty_name", harness)?;
+/// Admit one harness, whose name no other harness of the run shares, from a
+/// document whose run-level records already agree.
+fn admit(document: &Value, metadata: &Value, id: &HarnessId) -> Result<Observation, Error> {
+    let harness = id.name.as_str();
     let contract_target = harness_kind(&metadata["attributes"]["kind"])?;
     let should_panic = metadata["attributes"]["should_panic"]
         .as_bool()
@@ -410,6 +502,7 @@ fn admit(document: &Value, harness: &str) -> Result<Observation, Error> {
     let properties = property_counts(document, harness, &counts, checks_len(&counts)?)?;
     Ok(Observation {
         harness: harness.into(),
+        crate_name: id.crate_name.clone(),
         outcome,
         evidence_tier: matches!(
             outcome,
