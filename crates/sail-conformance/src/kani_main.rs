@@ -149,11 +149,13 @@ mod imp {
         )
         .map_err(|e| e.to_string())?;
         let mut environment = BTreeMap::new();
-        // The user manager's session lets Sail make its delegated scope (ADR 0182).
+        // The user manager's session lets Sail make its delegated scope (ADR
+        // 0182); `SAIL_KANI_SPAWNER=0` runs both arms without CBMC seeds.
         for key in [
             "HOME",
             "PATH",
             "SAIL_CACHE_DIR",
+            "SAIL_KANI_SPAWNER",
             "XDG_CACHE_HOME",
             "XDG_RUNTIME_DIR",
             "DBUS_SESSION_BUS_ADDRESS",
