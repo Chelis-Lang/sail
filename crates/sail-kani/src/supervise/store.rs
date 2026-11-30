@@ -613,7 +613,7 @@ impl Store {
         if header.kind != ENTRY_KIND
             || header.version != VERSION
             || header.key != key
-            || header.memory != Memory::Cgroup
+            || header.memory != super::CONTAINED
             || !matches!(header.exit_code, 0 | 10)
         {
             return Err("entry header does not match".into());

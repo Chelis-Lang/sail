@@ -131,8 +131,18 @@ fn current(entry: &Entry) -> u64 {
 }
 
 /// Resident size of a process from `/proc` (Linux), in bytes.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn resident(pid: u32) -> Option<u64> {
     status_field(pid, "VmRSS:")
+}
+
+/// Resident size of a process from its task information (macOS), in bytes.
+#[cfg(target_os = "macos")]
+pub(super) fn resident(pid: u32) -> Option<u64> {
+    use libproc::libproc::{proc_pid::pidinfo, task_info::TaskInfo};
+    pidinfo::<TaskInfo>(i32::try_from(pid).ok()?, 0)
+        .ok()
+        .map(|info| info.pti_resident_size)
 }
 
 /// Peak resident size of a process from `/proc` (Linux), in bytes.
@@ -141,6 +151,7 @@ pub(super) fn peak_resident(pid: u32) -> Option<u64> {
     status_field(pid, "VmHWM:")
 }
 
+#[cfg(not(target_os = "macos"))]
 fn status_field(pid: u32, field: &str) -> Option<u64> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let kib: u64 = text

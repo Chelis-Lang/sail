@@ -507,7 +507,10 @@ fn receipts(
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn memory_note(cgroup: Option<&sail_kani::supervise::Cgroup>) -> String {
     match cgroup {
-        Some(sail_kani::supervise::Cgroup::Delegated { .. }) => String::new(),
+        Some(
+            sail_kani::supervise::Cgroup::Delegated { .. }
+            | sail_kani::supervise::Cgroup::Sampled { .. },
+        ) => String::new(),
         Some(sail_kani::supervise::Cgroup::Unavailable { reason }) => format!(
             "warning[SAIL6342]: memory supervision unavailable ({reason}); exit, signal, output and deadline were supervised\n"
         ),

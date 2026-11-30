@@ -157,7 +157,6 @@ pub(super) fn checks_agree(record: &Record) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::supervise::Memory;
     use sha2::{Digest as _, Sha256};
 
     fn private_directory_named(name: &str) -> std::io::Result<std::path::PathBuf> {
@@ -188,7 +187,7 @@ mod tests {
             cbmc_ms: ms,
             checks_sha256: Some(fingerprint.into()),
             peak_bytes: 1 << 26,
-            memory: Memory::Cgroup,
+            memory: super::super::CONTAINED,
         }
     }
 

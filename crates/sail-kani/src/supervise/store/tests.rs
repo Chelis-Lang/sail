@@ -143,7 +143,7 @@ fn stored(key: &str, stdout: &[u8]) -> Sample {
             cbmc_ms: 1500,
             checks_sha256: None,
             peak_bytes: 64 << 20,
-            memory: Memory::Cgroup,
+            memory: super::super::CONTAINED,
         },
         stdout.to_vec(),
         stderr.to_vec(),

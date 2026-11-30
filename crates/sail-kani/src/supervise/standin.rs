@@ -354,7 +354,7 @@ fn storable(record: &Record, goto_now: Option<&str>) -> Result<(), String> {
         return Err(format!("terminated by signal {signal}"));
     }
     let code = record.exit_code.ok_or("exit status not observed")?;
-    if record.memory == Some(Memory::Cgroup)
+    if record.memory == Some(super::CONTAINED)
         && (record.oom_events != Some(0) || record.oom_kill_events != Some(0))
     {
         return Err("memory events not clean".into());
@@ -372,7 +372,7 @@ fn storable(record: &Record, goto_now: Option<&str>) -> Result<(), String> {
     ) {
         return Err("CBMC status and exit do not agree".into());
     }
-    if record.memory != Some(Memory::Cgroup) || record.memory_peak_bytes.is_none() {
+    if record.memory != Some(super::CONTAINED) || record.memory_peak_bytes.is_none() {
         return Err("peak memory not observed".into());
     }
     if goto_now.is_none() || goto_now != record.goto_sha256.as_deref() {
@@ -384,6 +384,26 @@ fn storable(record: &Record, goto_now: Option<&str>) -> Result<(), String> {
 fn store(path: &Path, record: &Record) -> Result<(), String> {
     let bytes = serde_json::to_vec(record).map_err(|error| error.to_string())?;
     replace(path, &bytes).map_err(|error| format!("evidence record: {error}"))
+}
+
+/// Whether the run's memory state is this host's contained mode, the only
+/// one that admits the store and remembered-best.
+fn contained(cgroup: &Cgroup) -> bool {
+    if cfg!(target_os = "macos") {
+        matches!(cgroup, Cgroup::Sampled { .. })
+    } else {
+        matches!(cgroup, Cgroup::Delegated { .. })
+    }
+}
+
+/// The memory mode of a process outside any cgroup leaf: sampled under a
+/// sampled run on macOS, otherwise unavailable.
+fn leafless_memory(cgroup: &Cgroup) -> Memory {
+    if cfg!(target_os = "macos") && matches!(cgroup, Cgroup::Sampled { .. }) {
+        Memory::Sampled
+    } else {
+        Memory::Unavailable
+    }
 }
 
 /// Write the first record. On macOS the stand-in names its process group in
@@ -567,7 +587,7 @@ impl<'a> Session<'a> {
             program = PathBuf::from(substitute);
             record.fault_substituted = true;
         }
-        let memory_delegated = matches!(cgroup, Cgroup::Delegated { .. });
+        let memory_delegated = contained(&cgroup);
         let (selected_args, plan) = if tool == "cbmc" {
             plan_cbmc(
                 &config,
@@ -615,15 +635,15 @@ impl<'a> Session<'a> {
                 record.memory = Some(Memory::Cgroup);
                 cbmc_leaf(tool, Path::new(root), directory, &config, &record)?
             }
-            Cgroup::Unavailable { .. } => {
-                record.memory = Some(Memory::Unavailable);
+            // Never written on Linux: a foreign state is no containment.
+            Cgroup::Unavailable { .. } | Cgroup::Sampled { .. } => {
+                record.memory = Some(leafless_memory(&cgroup));
                 (None, None, None)
             }
         };
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = &cgroup;
-            record.memory = Some(Memory::Unavailable);
+            record.memory = Some(leafless_memory(&cgroup));
         }
         let mut session = Self {
             tool,
@@ -853,6 +873,8 @@ impl<'a> Session<'a> {
                 pgid: self.record.pid,
                 own: self.record.pid,
                 not_before_us,
+                limit: (self.record.memory == Some(Memory::Sampled))
+                    .then_some(self.config.harness_memory_max),
             },
         };
         let monitor = std::thread::Builder::new()
@@ -879,9 +901,15 @@ impl<'a> Session<'a> {
         self.record.leftover_processes = watched.leftovers;
         self.record.memory_peak_bytes = watched.peak;
         #[cfg(target_os = "macos")]
-        if let Some(reason) = watched.unsupervised {
-            self.record.supervised = false;
-            self.record.unsupervised.push(reason);
+        {
+            if let Some(reason) = watched.unsupervised {
+                self.record.supervised = false;
+                self.record.unsupervised.push(reason);
+            }
+            if let Some((oom, oom_kill)) = watched.events {
+                self.record.oom_events = Some(oom);
+                self.record.oom_kill_events = Some(oom_kill);
+            }
         }
         let (output, captured) = forwarded.map_or((None, None), |forwarded| {
             let detailed = self.config.capture_checks || self.config.solver_policy.is_some();
@@ -939,7 +967,7 @@ impl<'a> Session<'a> {
         let record = &mut self.record;
         record.output = Some(output);
         record.memory = Some(header.memory);
-        if header.memory == Memory::Cgroup {
+        if header.memory == super::CONTAINED {
             record.oom_events = Some(0);
             record.oom_kill_events = Some(0);
         }
@@ -1250,7 +1278,10 @@ fn relay(mut stderr: std::io::PipeReader) -> Option<Vec<u8>> {
 }
 
 /// How often the observer samples a process's resident size.
-const SAMPLE: Duration = Duration::from_millis(200);
+const SAMPLE: Duration = Duration::from_millis(super::SAMPLE_INTERVAL_MS);
+/// macOS: how often it samples once the tree is near its limit.
+#[cfg(target_os = "macos")]
+const SAMPLE_NEAR_LIMIT: Duration = Duration::from_millis(50);
 
 /// Waits for a child's exit. On Linux a pidfd wakes the observer as soon as
 /// the child exits; elsewhere, or when no pidfd can be opened, it polls.
@@ -1374,6 +1405,8 @@ struct Group {
     own: u32,
     /// Taken just before the tool was spawned, microseconds.
     not_before_us: u64,
+    /// The sampled-memory limit, when memory is sampled.
+    limit: Option<u64>,
 }
 
 struct Watched {
@@ -1384,6 +1417,9 @@ struct Watched {
     /// macOS: why tracking or observing the tree failed, if it did.
     #[cfg(target_os = "macos")]
     unsupervised: Option<String>,
+    /// macOS sampled memory: the `oom` and `oom_kill` counts, when observed.
+    #[cfg(target_os = "macos")]
+    events: Option<(u64, u64)>,
 }
 
 impl Observer {
@@ -1488,6 +1524,10 @@ struct Tree {
     sum_peak: u64,
     /// Every footprint sample was read.
     sum_observed: bool,
+    /// The sampled sum exceeded the limit and the tree was killed.
+    limit_killed: bool,
+    /// The current sampling interval.
+    interval: Duration,
 }
 
 #[cfg(target_os = "macos")]
@@ -1503,11 +1543,28 @@ impl Tree {
         super::darwin::sweep(&self.table, scope, &self.tracked())
     }
 
-    fn sample(&mut self, group: &Group) {
-        match super::darwin::footprint(&self.table, group.pgid, group.own, &self.tracked()) {
-            Ok(sum) => self.sum_peak = self.sum_peak.max(sum),
-            Err(_) => self.sum_observed = false,
+    /// Sample the tree's footprint. Above the limit the tree is ended, as
+    /// a cgroup's OOM group kill would end it; near it, samples come faster.
+    fn sample(&mut self, group: &Group, scope: &super::darwin::Scope, child: &mut Child) {
+        let Ok(sum) = super::darwin::footprint(&self.table, group.pgid, group.own, &self.tracked())
+        else {
+            self.sum_observed = false;
+            return;
+        };
+        self.sum_peak = self.sum_peak.max(sum);
+        let Some(limit) = group.limit else {
+            return;
+        };
+        if sum > limit && !self.limit_killed {
+            self.limit_killed = true;
+            let _ = self.sweep(scope);
+            let _ = child.kill();
         }
+        self.interval = if sum >= limit / 4 * 3 {
+            SAMPLE_NEAR_LIMIT
+        } else {
+            SAMPLE
+        };
     }
 
     /// Wait up to `wait` for the tool's exit or a fork.
@@ -1567,6 +1624,7 @@ impl Observer {
             leftovers: None,
             peak: None,
             unsupervised: None,
+            events: None,
         };
         let pid = child.id();
         let (tracker, problem) = match Tracker::new(&Libproc, pid, self.group.not_before_us) {
@@ -1579,6 +1637,8 @@ impl Observer {
             problem,
             sum_peak: 0,
             sum_observed: true,
+            limit_killed: false,
+            interval: SAMPLE,
         };
         let mut sampled: Option<Instant> = None;
         let exit_observed = loop {
@@ -1596,12 +1656,13 @@ impl Observer {
                 let _ = tree.sweep(&self.scope());
                 let _ = child.kill();
             }
-            if sampled.is_none_or(|at| at.elapsed() >= SAMPLE) {
+            if sampled.is_none_or(|at| at.elapsed() >= tree.interval) {
                 sampled = Some(Instant::now());
-                tree.sample(&self.group);
+                tree.sample(&self.group, &self.scope(), &mut child);
             }
             // Wake at the child's exit, a fork, the next sample or the deadline.
-            let mut wait = SAMPLE.saturating_sub(sampled.map_or(SAMPLE, |at| at.elapsed()));
+            let interval = tree.interval;
+            let mut wait = interval.saturating_sub(sampled.map_or(interval, |at| at.elapsed()));
             if !watched.deadline_fired {
                 wait = wait.min(self.deadline.saturating_duration_since(now));
             }
@@ -1634,12 +1695,27 @@ impl Observer {
             let _ = child.wait();
             None
         };
+        // Without the zombie's peak, the stand-in's reaped children's peak
+        // (bytes on macOS) bounds the tool's from above.
+        let lifetime = lifetime.or_else(|| {
+            nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_CHILDREN)
+                .ok()
+                .and_then(|usage| u64::try_from(usage.max_rss()).ok())
+                .filter(|bytes| *bytes > 0)
+        });
         watched.peak = match (lifetime, tree.sum_observed) {
             (Some(lifetime), true) => Some(lifetime.max(tree.sum_peak)),
             (Some(lifetime), false) => Some(lifetime),
             (None, true) if tree.sum_peak > 0 => Some(tree.sum_peak),
             (None, _) => None,
         };
+        // Sampled memory: observed only when every sample and the peak were.
+        if let Some(limit) = self.group.limit
+            && tree.sum_observed
+            && let Some(peak) = watched.peak
+        {
+            watched.events = Some((u64::from(peak > limit), u64::from(tree.limit_killed)));
+        }
         watched.unsupervised = tree.problem;
         watched
     }
@@ -1731,6 +1807,7 @@ mod tests {
             pgid: child.id(),
             own: 0,
             not_before_us: 0,
+            limit: None,
         }
     }
 
@@ -1826,13 +1903,43 @@ mod tests {
         Ok(())
     }
 
+    /// macOS sampled memory: a tree above the limit is killed and both
+    /// events are recorded; a spike over the limit that ends before a
+    /// sample is still caught by the tool's lifetime peak.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sampled_memory_kills_above_the_limit_and_sees_a_spike()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let watch = |script: &str| -> std::io::Result<Watched> {
+            let child = test_child(Command::new("perl").args(["-e", script]))?;
+            let observer = Observer {
+                deadline: Instant::now() + Duration::from_secs(60),
+                group: Group {
+                    limit: Some(64 << 20),
+                    ..test_group(&child)
+                },
+            };
+            Ok(observer.watch(Running::Child(child)))
+        };
+        let hog = watch("my $x = 'a' x (256 << 20); sleep 30;")?;
+        assert_eq!(hog.events, Some((1, 1)), "{:?}", hog.peak);
+        assert!(hog.status.is_some_and(|status| status.code().is_none()));
+        let spike = watch("{ my $x = 'a' x (256 << 20); } exit 0;")?;
+        assert!(spike.status.is_some_and(|status| status.success()));
+        assert_eq!(spike.events, Some((1, 0)), "{:?}", spike.peak);
+        assert!(spike.peak.is_some_and(|peak| peak > 64 << 20));
+        let small = watch("my $x = 'a' x (1 << 20); exit 0;")?;
+        assert_eq!(small.events, Some((0, 0)), "{:?}", small.peak);
+        Ok(())
+    }
+
     type Change = Box<dyn Fn(&mut Record)>;
 
     fn clean_run() -> Record {
         Record {
             tool: "cbmc".into(),
             supervised: true,
-            memory: Some(Memory::Cgroup),
+            memory: Some(super::super::CONTAINED),
             exit_code: Some(10),
             oom_events: Some(0),
             oom_kill_events: Some(0),

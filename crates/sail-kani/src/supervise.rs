@@ -176,6 +176,14 @@ pub enum Cgroup {
         /// Why delegation was not available.
         reason: String,
     },
+    /// macOS: each stand-in samples its tool tree's footprint and enforces
+    /// the limit itself (ADR 0196). Never written on Linux.
+    Sampled {
+        /// The sampling interval, milliseconds.
+        interval_ms: u64,
+        /// The per-harness limit, bytes.
+        limit: u64,
+    },
 }
 
 /// How a process's memory was supervised.
@@ -191,7 +199,32 @@ pub enum Memory {
     /// events of its own. Exit, signal, deadline and descendants are still
     /// supervised; a kernel kill shows as a signal. Never valid for `cbmc`.
     DriverLeaf,
+    /// macOS: the stand-in sampled the footprint of the tool's whole tree,
+    /// killed it above the limit and read the tool's lifetime peak, so the
+    /// limit, events and peak are observed to the sampling interval
+    /// (ADR 0196). Never written on Linux.
+    Sampled,
 }
+
+impl Memory {
+    /// Whether the process ran under a limit whose events and peak are
+    /// observed: the result store and remembered-best need it.
+    #[must_use]
+    pub fn contained(self) -> bool {
+        matches!(self, Self::Cgroup | Self::Sampled)
+    }
+}
+
+/// The contained memory mode of this host, the only one the result store
+/// keeps or replays: `cgroup` on Linux, `sampled` on macOS.
+pub const CONTAINED: Memory = if cfg!(target_os = "macos") {
+    Memory::Sampled
+} else {
+    Memory::Cgroup
+};
+
+/// The default sampling interval of [`Cgroup::Sampled`], milliseconds.
+pub const SAMPLE_INTERVAL_MS: u64 = 200;
 
 /// Evidence for one supervised CBMC or `goto-instrument` process.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -506,7 +539,29 @@ pub fn default_budget(total: u64) -> u64 {
     total.saturating_sub(reserve).max(1 << 30)
 }
 
+/// Host memory in bytes, when known (macOS `sysctl hw.memsize`).
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn host_memory() -> Option<u64> {
+    let output = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "hw.memsize"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    std::str::from_utf8(&output.stdout)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|bytes| *bytes > 0)
+}
+
 /// Host memory in bytes, when known (Linux `/proc/meminfo`).
+#[cfg(not(target_os = "macos"))]
 #[must_use]
 pub fn host_memory() -> Option<u64> {
     let text = std::fs::read_to_string("/proc/meminfo").ok()?;
