@@ -1060,3 +1060,80 @@ pub(crate) fn current_receipt<'s>(
         tool_path: String::new(),
     })
 }
+
+#[test]
+fn a_member_unit_stale_only_through_an_immutable_source_refuses() -> Result {
+    let fixture = Fixture::new()?;
+    let tool = fixture.project.join("src/bin/tool.rs");
+    write(&tool, "fn main() {}\n")?;
+    // A registry crate only the harness-less binary uses.
+    let only = fixture.cargo_home.join("registry/src/index/only-1.0.0");
+    write(&only.join("Cargo.toml"), "[package]\nname = \"only\"\n")?;
+    let source = only.join("src/lib.rs");
+    write(&source, "pub fn o() {}\n")?;
+    let build = fixture
+        .target
+        .join("kani/x86_64-unknown-linux-gnu/debug/build");
+    let dependency = build.join("only/3333333333333333");
+    write(&dependency.join("fingerprint/invoked.timestamp"), "")?;
+    write(
+        &dependency.join("out/only-3333.d"),
+        &format!("x.d: {}\n", source.display()),
+    )?;
+    fingerprint(&fixture.target, &dependency, "lib-only", 9, &[])?;
+    let binary = build.join("pkg/4444444444444444");
+    write(&binary.join("fingerprint/invoked.timestamp"), "")?;
+    write(
+        &binary.join("out/pkg-4444.d"),
+        &format!("x.d: {}\n", tool.display()),
+    )?;
+    fingerprint(&fixture.target, &binary, "bin-tool", 10, &[9])?;
+    let entries = fixture
+        .collect(Fixture::later())
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(paths(&entries).contains(&tool.display().to_string()));
+    std::thread::sleep(Duration::from_millis(20));
+    // Re-extracted or re-vendored with the same bytes: Cargo does not check
+    // a registry source by time, so it still builds the binary with the old
+    // unit, and the binary's sources must not drop out of the closure.
+    write(&source, "pub fn o() {}\n")?;
+    assert!(matches!(
+        fixture.collect(Fixture::later()),
+        Err(Refusal::Ineligible(reason)) if reason.contains("may not check it by modification time")
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_checksummed_member_unit_with_a_newer_input_refuses() -> Result {
+    let fixture = Fixture::new()?;
+    let tool = fixture.project.join("src/bin/tool.rs");
+    write(&tool, "fn main() {}\n")?;
+    let unit = member_unit(
+        &fixture,
+        "pkg",
+        "5555555555555555",
+        "bin-tool",
+        11,
+        &[&tool],
+    )?;
+    let json = unit.join("fingerprint/bin-tool.json");
+    let text = std::fs::read_to_string(&json)?.replace("\"checksum\":false", "\"checksum\":true");
+    write(&json, &text)?;
+    assert!(
+        paths(
+            &fixture
+                .collect(Fixture::later())
+                .map_err(|e| format!("{e:?}"))?
+        )
+        .contains(&tool.display().to_string())
+    );
+    std::thread::sleep(Duration::from_millis(20));
+    // Touched with the same bytes: Cargo's checksum keeps the unit fresh.
+    write(&tool, "fn main() {}\n")?;
+    assert!(matches!(
+        fixture.collect(Fixture::later()),
+        Err(Refusal::Ineligible(reason)) if reason.contains("may not check it by modification time")
+    ));
+    Ok(())
+}

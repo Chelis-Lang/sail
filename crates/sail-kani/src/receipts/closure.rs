@@ -556,8 +556,9 @@ impl Paths {
             )));
         }
         let mut project_read = false;
-        let mut classify =
-            |dep_info: &Path, observed: SystemTime| classify(dep_info, observed, sources);
+        let mut classify = |dep_info: &Path, observed: SystemTime, checksummed: bool| {
+            classify(dep_info, observed, checksummed, sources)
+        };
         for (dep_info, observed) in
             cargo_graph::reachable(sources.target, records, selected, &members, &mut classify)?
         {
@@ -793,9 +794,17 @@ fn selected_dep_info(sources: &Sources<'_>) -> Result<BTreeSet<PathBuf>, Refusal
 /// input whose status changed without a newer modification time is one
 /// Cargo would miss, and a change during the run cannot be placed before or
 /// after Cargo's check: both refuse.
+///
+/// Cargo compares modification times only for the inputs of path packages
+/// it checks by time. A unit it checks by checksum (`checksummed`), or an
+/// input outside every workspace member (a registry, git or vendored
+/// source Cargo treats as immutable), may stay fresh after its time moves
+/// on, so such an input that looks stale cannot show the run did not use
+/// the unit: it refuses.
 fn classify(
     dep_info: &Path,
     observed: SystemTime,
+    checksummed: bool,
     sources: &Sources<'_>,
 ) -> Result<cargo_graph::Freshness, Refusal> {
     let info = parse_dep_info(&read_text(dep_info)?);
@@ -805,6 +814,22 @@ fn classify(
             dep_info.display()
         )));
     }
+    let members: BTreeSet<&Path> = sources
+        .manifests
+        .iter()
+        .filter_map(|manifest| manifest.parent())
+        .collect();
+    let mut roots = BTreeMap::new();
+    let mut time_checked = |path: &Path| {
+        !checksummed
+            && package_root(path, &mut roots).is_some_and(|root| members.contains(root.as_path()))
+    };
+    let unplaced = |path: &Path| {
+        Refusal::Ineligible(format!(
+            "the compiler input {} looks stale, but Cargo may not check it by modification time",
+            path.display()
+        ))
+    };
     let mut stale = false;
     let mut contradicted = None;
     for input in &info.inputs {
@@ -817,7 +842,13 @@ fn classify(
                         path.display()
                     )));
                 }
-                if metadata.modified().map_or(true, |mtime| mtime > observed) {
+                let modified = metadata
+                    .modified()
+                    .map_err(|error| Refusal::Ineligible(format!("{}: {error}", path.display())))?;
+                if modified > observed {
+                    if !time_checked(&path) {
+                        return Err(unplaced(&path));
+                    }
                     stale = true;
                 } else if modified_or_changed_after(&metadata, observed) {
                     contradicted = Some(path);
@@ -826,6 +857,9 @@ fn classify(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(parent) = path.ancestors().skip(1).find(|dir| dir.exists()) {
                     unchanged_since(parent, "present", sources.started)?;
+                }
+                if !time_checked(&path) {
+                    return Err(unplaced(&path));
                 }
                 stale = true;
             }

@@ -98,6 +98,23 @@ fn dependencies(target: &Path, unit: &Unit) -> Result<Vec<u64>, Refusal> {
         .collect())
 }
 
+/// Whether Cargo checks the unit's inputs by checksum. Such a unit stays
+/// fresh when an input's modification time moves on with its content.
+fn checksummed(unit: &Unit) -> Result<bool, Refusal> {
+    let fingerprint = &unit.fingerprint;
+    let parsed: Fingerprint =
+        serde_json::from_str(&read_text(fingerprint)?).map_err(|_| unrecognized(fingerprint))?;
+    let mut checksum = false;
+    for item in &parsed.local {
+        match &item["CheckDepInfo"]["checksum"] {
+            Value::Bool(value) => checksum |= *value,
+            Value::Null => {}
+            _ => return Err(unrecognized(fingerprint)),
+        }
+    }
+    Ok(checksum)
+}
+
 /// How a workspace member's unit relates to the run that just finished.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Freshness {
@@ -166,7 +183,7 @@ impl Graph<'_> {
     fn fresh(
         &self,
         path: &Path,
-        classify: &mut dyn FnMut(&Path, SystemTime) -> Result<Freshness, Refusal>,
+        classify: &mut dyn FnMut(&Path, SystemTime, bool) -> Result<Freshness, Refusal>,
         memo: &mut BTreeMap<PathBuf, Option<Freshness>>,
     ) -> Result<Freshness, Refusal> {
         match memo.get(path) {
@@ -176,7 +193,7 @@ impl Graph<'_> {
         }
         memo.insert(path.to_path_buf(), None);
         let unit = self.unit(path)?;
-        let mut freshness = classify(path, unit.observed)?;
+        let mut freshness = classify(path, unit.observed, checksummed(unit)?)?;
         if freshness == Freshness::Fresh {
             for digest in dependencies(self.target, unit)? {
                 let dependency = match self.dependency(digest, unit)? {
@@ -218,7 +235,7 @@ pub(super) fn reachable(
     dep_infos: Vec<PathBuf>,
     roots: BTreeSet<PathBuf>,
     members: &BTreeSet<String>,
-    classify: &mut dyn FnMut(&Path, SystemTime) -> Result<Freshness, Refusal>,
+    classify: &mut dyn FnMut(&Path, SystemTime, bool) -> Result<Freshness, Refusal>,
 ) -> Result<BTreeMap<PathBuf, SystemTime>, Refusal> {
     let mut graph = Graph {
         target,

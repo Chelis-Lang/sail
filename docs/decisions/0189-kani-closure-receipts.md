@@ -30,8 +30,12 @@ that the original request and its entire admitted input closure are current.
   member's build directory that Cargo would find fresh, whether or not the
   run used it. Leave out only a member unit the run cannot have used: one
   with an input that was absent, or modified after the unit's invocation,
-  before the run started. A member input whose status changed without a
-  newer modification time, an input changed during the run, a harness unit
+  before the run started. Only a time Cargo checks proves that: an input of
+  a workspace member in a unit Cargo checks by time. A unit Cargo checks by
+  checksum, or an input from a registry, git or vendored source Cargo treats
+  as immutable, may stay fresh when its time moves on, so such an input that
+  looks stale declines the receipt. A member input whose status changed
+  without a newer modification time, an input changed during the run, a harness unit
   outside the member build directories, and missing or ambiguous reachable
   dependencies decline the receipt. Unknown or incomplete unit metadata
   can decline it too.

@@ -203,8 +203,10 @@ plug-in such as a proc macro lacks authenticated input observations.
 Sail follows the Cargo unit graph from the observed harnesses and from every
 current unit of a workspace member, so editing a target without harnesses
 (another binary, or a member crate the harnesses do not use) also misses.
-A Cargo configuration that uses `include`, or unknown or incomplete unit
-metadata, makes the run ineligible for a receipt. If Sail cannot repair
+A Cargo configuration that uses `include`, a member unit whose freshness
+Cargo does not decide by modification time (a checksummed unit, or one
+whose registry or vendored dependency looks newer), or unknown or
+incomplete unit metadata, makes the run ineligible for a receipt. If Sail cannot repair
 contradicted Cargo freshness while checking a receipt-enabled request, it
 returns `SAIL6304` before replay or live verification.
 `--no-receipts` or `SAIL_KANI_RECEIPTS=off` runs the Kani driver every time.
