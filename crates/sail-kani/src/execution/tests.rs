@@ -473,6 +473,7 @@ fn replay_attempt(directory: PathBuf, hit: bool) -> Attempt<'static> {
                 receipt: "r".into(),
                 original_capture: "/old".into(),
                 closure_paths: 1,
+                signer: None,
             }
         } else {
             crate::receipts::Prepared::ineligible("live")
@@ -580,6 +581,7 @@ fn a_replayed_batch_with_a_non_receiptable_harness_is_refused()
             replayed: false,
         },
         replayed: true,
+        receipt_provenance: Some(Provenance::ReceiptLocal),
     };
     let batch = |harnesses| Batch {
         directory: root.clone(),

@@ -357,6 +357,7 @@ mod tests {
             target,
             workspace_root: root.clone(),
             manifests: Vec::new(),
+            members: Vec::new(),
         };
         let hit = match prepared.lookup() {
             Ok(Some(hit)) => hit,
@@ -496,6 +497,7 @@ mod tests {
             target: root.join("target"),
             workspace_root: root.clone(),
             manifests: Vec::new(),
+            members: Vec::new(),
             tool_path: stage.join("bin").to_string_lossy().into_owned(),
             stage,
         };
