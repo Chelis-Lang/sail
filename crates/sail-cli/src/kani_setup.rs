@@ -66,8 +66,9 @@ fn command(args: &[String]) -> Result<serde_json::Value, String> {
     }
     let root = root()?;
     let destination = root.join(format!(
-        "{}-linux-x86_64",
-        sail_kani::tools::RUNTIME_RELEASE
+        "{}-{}",
+        sail_kani::tools::RUNTIME_RELEASE,
+        sail_kani::host::SUFFIX
     ));
     if action == "install" && std::fs::symlink_metadata(&destination).is_err() {
         install(&root, &destination)?;

@@ -25,7 +25,8 @@ pub use stage::Stage;
 /// bundle pin and the complete Rust payload inventory digest.
 #[must_use]
 pub fn identity() -> String {
-    format!("bundle:{} rust:{RUST_TREE}", bundle_pin_sha256())
+    let tree = crate::host::pins().map_or("", |pins| pins.rust_tree);
+    format!("bundle:{} rust:{tree}", bundle_pin_sha256())
 }
 
 /// The pinned sha256 of one file of the fork bundle, such as `bin/kissat`.
@@ -40,13 +41,25 @@ pub fn bundle_file_sha256(name: &str) -> Option<String> {
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 20_000;
-const RUST_FILES: usize = 7_017;
-const RUST_BYTES: u64 = 1_586_050_167;
-const RUST_TREE: &str = "f2fdf9b82a0521dd8c88fc10cef8e217cf42d855252786492564d82fa7cc4dbe";
 
-/// Release of Sail's Kani fork whose bundle is the runtime (ADR 0187). Stock
-/// Kani 0.68.0 is the conformance oracle and is never staged by this crate.
-pub const RUNTIME_RELEASE: &str = "sail-kani-0.68.0-2";
+/// Release of Sail's Kani fork whose bundle is this host's runtime (ADR 0187,
+/// ADR 0196). Stock Kani 0.68.0 is the conformance oracle and is never staged
+/// by this crate.
+pub const RUNTIME_RELEASE: &str = match crate::host::CURRENT {
+    Some(host) => host.runtime_release,
+    None => crate::host::LINUX_X86_64.runtime_release,
+};
+
+/// The embedded fork bundle pin of this host.
+pub(crate) fn host_pins() -> Result<crate::host::Pins, Error> {
+    crate::host::pins().ok_or_else(|| {
+        refuse(format!(
+            "no pinned Kani runtime for this host ({}); Sail supports native Linux x86-64 \
+             and macOS arm64 once their bundles are pinned",
+            crate::host::CURRENT.map_or("unsupported", |host| host.triple)
+        ))
+    })
+}
 
 /// A tool-payload refusal; no backend outcome follows.
 #[derive(Debug)]
@@ -88,23 +101,16 @@ pub struct Tools {
 }
 
 impl Tools {
-    /// Inspect every original bundle and Rust payload file on native Linux x86-64.
-    /// No program is executed and no toolchain setup or symlink is created.
+    /// Inspect every original bundle and Rust payload file against this host's
+    /// pins. No program is executed and no toolchain setup or symlink is created.
     ///
     /// # Errors
     /// `SAIL6303` on unsupported hosts, mismatched, excessive or unreadable trees.
     pub fn authenticate(bundle: &Path, rust: &Path) -> Result<Self, Error> {
-        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            return Err(refuse(
-                "only the pinned native Linux x86-64 payload is supported",
-            ));
-        }
+        let pins = host_pins()?;
         let bundle = bundle.canonicalize().map_err(refuse)?;
         let rust = rust.canonicalize().map_err(refuse)?;
-        let pin: serde_json::Value = serde_json::from_str(include_str!(
-            "../resources/engine/kani/fork-bundle-linux.json"
-        ))
-        .map_err(refuse)?;
+        let pin: serde_json::Value = serde_json::from_str(pins.fork_bundle).map_err(refuse)?;
         let expected: BTreeMap<String, Payload> = serde_json::from_value(
             pin.get("files")
                 .cloned()
@@ -117,14 +123,14 @@ impl Tools {
         }
         let generated = generated_metadata();
         let (actual, _) = inventory(&rust, &generated)?;
-        if actual.len() != RUST_FILES
-            || actual.values().map(|file| file.bytes).sum::<u64>() != RUST_BYTES
+        if actual.len() != pins.rust_files
+            || actual.values().map(|file| file.bytes).sum::<u64>() != pins.rust_bytes
         {
             return Err(refuse("original Rust payload counts differ"));
         }
         let encoded = serde_json::to_vec(&actual).map_err(refuse)?;
         let rust_tree_sha256 = format!("{:x}", Sha256::digest(encoded));
-        if rust_tree_sha256 != RUST_TREE {
+        if rust_tree_sha256 != pins.rust_tree {
             return Err(refuse("original Rust payload inventory differs"));
         }
         Ok(Self {
@@ -162,6 +168,7 @@ impl Tools {
 }
 
 fn generated_metadata() -> BTreeSet<String> {
+    let triple = crate::host::CURRENT.map_or("", |host| host.triple);
     let mut names: BTreeSet<String> = [
         "components",
         "rust-installer-version",
@@ -178,9 +185,7 @@ fn generated_metadata() -> BTreeSet<String> {
         "rustc-dev",
         "llvm-tools-preview",
     ] {
-        names.insert(format!(
-            "lib/rustlib/manifest-{name}-x86_64-unknown-linux-gnu"
-        ));
+        names.insert(format!("lib/rustlib/manifest-{name}-{triple}"));
     }
     names.insert("lib/rustlib/manifest-rust-src".into());
     names
@@ -473,9 +478,12 @@ mod tests {
 
     #[test]
     fn runtime_release_names_the_embedded_fork_pin() -> Result<(), Box<dyn std::error::Error>> {
-        let pin: serde_json::Value = serde_json::from_str(include_str!(
-            "../resources/engine/kani/fork-bundle-linux.json"
-        ))?;
+        let Some(pins) = crate::host::pins() else {
+            assert!(host_pins().is_err());
+            assert_eq!(bundle_file_sha256("bin/kissat"), None);
+            return Ok(());
+        };
+        let pin: serde_json::Value = serde_json::from_str(pins.fork_bundle)?;
         assert_eq!(pin["release_tag"], RUNTIME_RELEASE);
         assert_eq!(
             bundle_file_sha256("bin/kissat").as_deref(),

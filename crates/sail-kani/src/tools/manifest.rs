@@ -14,8 +14,8 @@ use sha2::Digest as _;
 
 use super::stage::expected;
 use super::{
-    BTreeMap, BTreeSet, File, MAX_GENERATED_BYTES, Path, Payload, RUST_BYTES, RUST_FILES,
-    RUST_TREE, Sha256, Stage, generated_metadata, walk,
+    BTreeMap, BTreeSet, File, MAX_GENERATED_BYTES, Path, Payload, Sha256, Stage,
+    generated_metadata, host_pins, walk,
 };
 
 const KIND: &str = "sail-kani-tool-manifest";
@@ -87,12 +87,9 @@ struct Manifest {
 /// SHA-256 of the embedded original bundle pin; part of the target identity.
 #[must_use]
 pub fn bundle_pin_sha256() -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(include_bytes!(
-            "../../resources/engine/kani/fork-bundle-linux.json"
-        ))
-    )
+    // A host without pins authenticates nothing, so its identity is never used.
+    let pin = crate::host::pins().map_or("", |pins| pins.fork_bundle);
+    format!("{:x}", Sha256::digest(pin.as_bytes()))
 }
 
 fn text(path: &Path) -> Result<String, Error> {
@@ -219,10 +216,11 @@ fn check_tree(
 impl Manifest {
     /// The recorded hashes must be exactly the embedded pins.
     fn validate(&self, stage: &Stage) -> Result<(), Error> {
+        let pins = host_pins().map_err(refuse)?;
         if self.kind != KIND
             || self.version != 1
             || self.bundle_pin_sha256 != bundle_pin_sha256()
-            || self.rust_tree_sha256 != RUST_TREE
+            || self.rust_tree_sha256 != pins.rust_tree
             || self.stage != text(&stage.root)?
             || self.rust != text(&stage.rust)?
         {
@@ -265,9 +263,9 @@ impl Manifest {
             }
         }
         let encoded = serde_json::to_vec(&rust).map_err(refuse)?;
-        if rust.len() != RUST_FILES
-            || rust.values().map(|file| file.bytes).sum::<u64>() != RUST_BYTES
-            || format!("{:x}", Sha256::digest(encoded)) != RUST_TREE
+        if rust.len() != pins.rust_files
+            || rust.values().map(|file| file.bytes).sum::<u64>() != pins.rust_bytes
+            || format!("{:x}", Sha256::digest(encoded)) != pins.rust_tree
         {
             return Err(refuse("manifest Rust inventory differs from the pin"));
         }
@@ -356,7 +354,7 @@ impl Stage {
             kind: KIND.into(),
             version: 1,
             bundle_pin_sha256: bundle_pin_sha256(),
-            rust_tree_sha256: RUST_TREE.into(),
+            rust_tree_sha256: host_pins().map_err(refuse)?.rust_tree.into(),
             stage: text(&self.root)?,
             rust: text(&self.rust)?,
             stage_files,
@@ -514,7 +512,7 @@ mod tests {
             kind: KIND.into(),
             version: 1,
             bundle_pin_sha256: bundle_pin_sha256(),
-            rust_tree_sha256: RUST_TREE.into(),
+            rust_tree_sha256: crate::host::pins().map_or("", |pins| pins.rust_tree).into(),
             stage: text(&root)?,
             rust: text(&root)?,
             stage_files: BTreeMap::new(),
@@ -550,7 +548,7 @@ mod tests {
             kind: KIND.into(),
             version: 1,
             bundle_pin_sha256: bundle_pin_sha256(),
-            rust_tree_sha256: RUST_TREE.into(),
+            rust_tree_sha256: crate::host::pins().map_or("", |pins| pins.rust_tree).into(),
             stage: text(&root)?,
             rust: text(&rust)?,
             stage_files: seal_tree(&root, Some(&rust), &BTreeSet::new())?,

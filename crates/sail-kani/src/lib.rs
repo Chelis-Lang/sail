@@ -10,6 +10,7 @@ mod decode;
 #[cfg(unix)]
 pub mod discovery;
 mod evidence;
+pub mod host;
 mod strict_json;
 #[cfg(unix)]
 pub mod supervise;

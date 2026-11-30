@@ -139,13 +139,13 @@ mod imp {
         let stock_runtime = a
             .stock_runtime
             .clone()
-            .unwrap_or_else(|| cache.join("kani-stock-0.68.0-linux-x86_64"));
+            .unwrap_or_else(|| cache.join(sail_conformance::kani::stock_runtime_name()));
         let corpus_cache = a.cache.clone().unwrap_or_else(|| cache.join("kani-corpus"));
         let stage = sail_conformance::kani::stock::stage(
-            &repo_root(&a.corpus).join("engine/kani/bundle-linux.json"),
+            &repo_root(&a.corpus).join(sail_conformance::kani::stock_pin()),
             &stock_runtime,
             &rust,
-            &corpus_cache.join("stock-stage-0.68.0-linux-x86_64"),
+            &corpus_cache.join(sail_conformance::kani::stock_stage_name()),
         )
         .map_err(|e| e.to_string())?;
         let mut environment = BTreeMap::new();

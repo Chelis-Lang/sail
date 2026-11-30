@@ -42,7 +42,30 @@ pub use record::{Arm, Claim, KaniRunRecord, NoClaim};
 /// fork runtime (ADR 0187).
 #[must_use]
 pub fn runtime_name() -> String {
-    format!("{}-linux-x86_64", sail_kani::tools::RUNTIME_RELEASE)
+    format!(
+        "{}-{}",
+        sail_kani::tools::RUNTIME_RELEASE,
+        sail_kani::host::SUFFIX
+    )
+}
+
+/// The default directory under Sail's cache for stock Kani 0.68.0, the
+/// conformance oracle, on this host.
+#[must_use]
+pub fn stock_runtime_name() -> String {
+    format!("kani-stock-0.68.0-{}", sail_kani::host::SUFFIX)
+}
+
+/// The directory a stock run stages that oracle in, on this host.
+#[must_use]
+pub fn stock_stage_name() -> String {
+    format!("stock-stage-0.68.0-{}", sail_kani::host::SUFFIX)
+}
+
+/// The repository path of this host's stock Kani pin.
+#[must_use]
+pub fn stock_pin() -> String {
+    sail_kani::host::stock_pin()
 }
 
 /// The directory under Sail's `kani/` cache where its CLI stages that runtime;
