@@ -1506,6 +1506,31 @@ mod macos {
         Ok(())
     }
 
+    /// A spike between samples in a descendant the tool waits for is out of
+    /// memory: the reaped tree's resident peak reports it.
+    #[test]
+    fn a_waited_for_descendants_spike_is_out_of_memory() -> Result<(), Box<dyn std::error::Error>> {
+        let script = r#"perl -e '{ my $x = q(a) x (256 << 20); }'; cat "$COMPLETE"; exit 0"#;
+        for attempt in 0..3 {
+            let run = sampled(&format!("mac-child-spike-{attempt}"), script, false)?;
+            let output = run.command("cbmc", true).output()?;
+            let record = run.one()?;
+            // A sample inside the spike ends the tree; otherwise the run
+            // completes and the peak reports the spike. Either is out of memory.
+            if record.oom_kill_events == Some(1) {
+                assert_eq!(output.status.signal(), Some(9));
+            } else {
+                assert_eq!(output.status.code(), Some(0));
+                assert_eq!(output.stdout, COMPLETE.as_bytes());
+            }
+            assert_eq!(record.oom_events, Some(1), "{record:?}");
+            assert!(record.memory_peak_bytes.is_some_and(|peak| peak > LIMIT));
+            let verdict = Supervision::load(&run.directory).judge(&run.goto, Some(1));
+            assert_eq!(outcome(&verdict), Some(Outcome::OutOfMemory), "{verdict:?}");
+        }
+        Ok(())
+    }
+
     /// A deadline reaches a three-level tree: nothing survives.
     #[test]
     fn the_deadline_kills_a_three_level_tree() -> Result<(), Box<dyn std::error::Error>> {
@@ -1635,6 +1660,11 @@ mod macos {
                 (|r: &Record| !r.supervised) as fn(&Record) -> bool,
             ),
             ("footprint", |r: &Record| r.oom_events.is_none()),
+            // Without the tool's lifetime footprint, the resident peak of
+            // the reaped tree is kept for the peak but observes no event.
+            ("lifetime", |r: &Record| {
+                r.oom_events.is_none() && r.memory_peak_bytes.is_some()
+            }),
         ] {
             let run = sampled(
                 &format!("mac-inject-{fault}"),

@@ -881,6 +881,7 @@ impl<'a> Session<'a> {
                 not_before_us,
                 limit: (self.record.memory == Some(Memory::Sampled))
                     .then_some(self.config.harness_memory_max),
+                only_child: true,
             },
         };
         let monitor = std::thread::Builder::new()
@@ -1413,6 +1414,10 @@ struct Group {
     not_before_us: u64,
     /// The sampled-memory limit, when memory is sampled.
     limit: Option<u64>,
+    /// The tool is this process's only child, so the peak of its reaped
+    /// children covers the tool and every descendant the tool waited for.
+    /// False in unit tests, whose process reaps many children.
+    only_child: bool,
 }
 
 struct Watched {
@@ -1585,7 +1590,7 @@ impl Tree {
 }
 
 /// Fault injection only (contributor builds): a named macOS supervision
-/// failure to inject, `tracking` or `footprint`. Each can only take evidence
+/// failure to inject, `tracking`, `footprint` or `lifetime`. Each can only take evidence
 /// away; a released build never reads it.
 #[cfg(target_os = "macos")]
 fn supervision_fault() -> Option<String> {
@@ -1693,6 +1698,7 @@ impl Observer {
         };
         // The tool is a zombie: its lifetime peak is still readable.
         let lifetime = match tree.table.lifetime_peak(pid) {
+            Lookup::Found(_) if fault.as_deref() == Some("lifetime") => None,
             Lookup::Found(bytes) => Some(bytes),
             Lookup::Gone | Lookup::Failed(_) => None,
         };
@@ -1718,29 +1724,39 @@ impl Observer {
             let _ = child.wait();
             None
         };
-        // Without the zombie's peak, the stand-in's reaped children's peak
-        // (bytes on macOS) bounds the tool's from above.
-        let lifetime = lifetime.or_else(|| {
-            nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_CHILDREN)
-                .ok()
-                .and_then(|usage| u64::try_from(usage.max_rss()).ok())
-                .filter(|bytes| *bytes > 0)
-        });
-        watched.peak = match (lifetime, tree.sum_observed) {
-            (Some(lifetime), true) => Some(lifetime.max(tree.sum_peak)),
-            (Some(lifetime), false) => Some(lifetime),
-            (None, true) if tree.sum_peak > 0 => Some(tree.sum_peak),
-            (None, _) => None,
-        };
-        // Sampled memory: observed only when every sample and the peak were.
+        self.memory(&mut watched, &tree, lifetime);
+        watched.unsupervised = tree.problem;
+        watched
+    }
+
+    /// The peak and the sampled-memory events, once the tool is reaped.
+    fn memory(&self, watched: &mut Watched, tree: &Tree, lifetime: Option<u64>) {
+        // The largest resident size of the reaped tool and of every
+        // descendant it waited for (bytes on macOS). Resident size leaves
+        // out compressed and swapped pages, so it never stands in for the
+        // tool's footprint; it only raises the peak, which catches a spike
+        // in a waited-for descendant between samples.
+        let reaped = self
+            .group
+            .only_child
+            .then(|| {
+                nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_CHILDREN)
+                    .ok()
+                    .and_then(|usage| u64::try_from(usage.max_rss()).ok())
+            })
+            .flatten()
+            .filter(|bytes| *bytes > 0);
+        let sampled = (tree.sum_observed && tree.sum_peak > 0).then_some(tree.sum_peak);
+        watched.peak = [lifetime, sampled, reaped].into_iter().flatten().max();
+        // Sampled memory: observed only when every sample and the tool's
+        // lifetime footprint were.
         if let Some(limit) = self.group.limit
             && tree.sum_observed
+            && lifetime.is_some()
             && let Some(peak) = watched.peak
         {
             watched.events = Some((u64::from(peak > limit), u64::from(tree.limit_killed)));
         }
-        watched.unsupervised = tree.problem;
-        watched
     }
 }
 
@@ -1831,6 +1847,7 @@ mod tests {
             own: 0,
             not_before_us: 0,
             limit: None,
+            only_child: false,
         }
     }
 
