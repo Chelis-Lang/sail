@@ -518,6 +518,26 @@ fn a_probe_started_early_is_waited_for_and_remembered_only_when_it_worked()
     assert!(!delegation_known(&target, Some("k1")));
     assert_eq!(probed(Ok(())).available(&target, &supervisor), Ok(()));
     assert!(delegation_known(&target, Some("k1")));
+    // A prefetched probe is taken once by the same target and supervisor.
+    let other = project.join("other-supervisor");
+    probes()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(
+            (target.directory().to_path_buf(), supervisor.clone()),
+            probed(Err("prefetched".into())),
+        );
+    let taken = Delegation::take_or_start(&target, &supervisor);
+    assert_eq!(
+        taken.available(&target, &supervisor),
+        Err("prefetched".into())
+    );
+    assert!(
+        !probes()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&(target.directory().to_path_buf(), other))
+    );
     // A remembered probe is not waited for.
     let remembered = Delegation {
         key: Some("k1".into()),

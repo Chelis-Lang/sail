@@ -935,8 +935,8 @@ fn remember_delegation(target: &Target, key: Option<&str>) {
 
 /// Whether the driver can run in a delegated scope: remembered from an
 /// earlier probe in this boot and session, or probed now. The probe starts
-/// on a thread as soon as the attempt does, beside the request's keying and
-/// supervision setup, and is waited for only when the driver is launched.
+/// on a thread before the stage check ([`prefetch_delegation`]) or when the
+/// attempt does, and is waited for only when the driver is launched.
 struct Delegation {
     key: Option<String>,
     known: bool,
@@ -944,6 +944,16 @@ struct Delegation {
 }
 
 impl Delegation {
+    /// A probe [`prefetch_delegation`] started for `target` and `supervisor`,
+    /// or a new start.
+    fn take_or_start(target: &Target, supervisor: &Path) -> Self {
+        let prefetched = probes()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&(target.directory().to_path_buf(), supervisor.to_path_buf()));
+        prefetched.unwrap_or_else(|| Self::start(target, supervisor))
+    }
+
     fn start(target: &Target, supervisor: &Path) -> Self {
         let key = delegation_key(supervisor);
         let known = delegation_known(target, key.as_deref());
@@ -972,6 +982,30 @@ impl Delegation {
             remember_delegation(target, self.key.as_deref());
         }
         probed
+    }
+}
+
+type Probes = std::collections::HashMap<(PathBuf, PathBuf), Delegation>;
+
+fn probes() -> &'static std::sync::Mutex<Probes> {
+    static PROBES: std::sync::OnceLock<std::sync::Mutex<Probes>> = std::sync::OnceLock::new();
+    PROBES.get_or_init(std::sync::Mutex::default)
+}
+
+/// Start the delegation probe for a run in `target` now, beside the
+/// caller's own setup such as the stage check, unless a working probe is
+/// remembered there. The next attempt in this process with the same target
+/// and supervisor takes it instead of starting its own.
+pub fn prefetch_delegation(target: &Target, supervisor: &Path) {
+    let delegation = Delegation::start(target, supervisor);
+    if delegation.probe.is_some() {
+        probes()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                (target.directory().to_path_buf(), supervisor.to_path_buf()),
+                delegation,
+            );
     }
 }
 
@@ -1313,7 +1347,7 @@ fn attempt<'s>(
     let directory = new_directory(destination)?;
     let (project, cargo_home) = canonical_inputs(request)?;
     scratch(&directory, &["home", "tmp"])?;
-    let delegation = Delegation::start(target, request.supervisor.binary);
+    let delegation = Delegation::take_or_start(target, request.supervisor.binary);
     let unwind = unwind_settings(&project, request.unwind);
     let single = bound == MAX_CAPTURE_BYTES;
     let (prepared, receipt) = match receipt_store(request) {

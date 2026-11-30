@@ -390,7 +390,6 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
         // stage check instead of after it.
         sail_kani::receipts::prefetch_file_sha256(&supervisor);
     }
-    let (stage, manifest) = stage(&root)?;
     let targets = root.join("targets");
     {
         use std::os::unix::fs::DirBuilderExt as _;
@@ -409,6 +408,10 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
         &cancel,
     )
     .map_err(|error| error.to_string())?;
+    // Probe delegation beside the stage check; nothing staged runs before
+    // the check passes.
+    sail_kani::execution::prefetch_delegation(&target, &supervisor);
+    let (stage, manifest) = stage(&root)?;
     let attempt = crate::kani_setup::private_attempt(&root)?;
     let (store, unavailable) = receipts(options, &root);
     let jobs = (!options.single()).then(|| {
