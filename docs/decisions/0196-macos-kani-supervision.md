@@ -79,7 +79,13 @@ trait with a real libproc implementation and a fake for unit tests.
    repeat. Then every stopped process, re-verified,
    gets `SIGKILL`. The count is observed only if every listing succeeded and
    the rounds converged; otherwise it is unobserved, which is no claim. A
-   process whose identity does not hold is never signalled.
+   process whose identity does not hold is never signalled. Once the tool
+   is reaped and its tree swept, every byte it wrote is already in the
+   pipe, so a read of its standard output or error that waits 5 s waits on
+   a process the sweep could not end (a fork-and-exit chain, or an
+   escapee). The stand-in then stops reading and the output is incomplete,
+   which is no claim, instead of waiting on that process past Sail's
+   deadline. Forwarding blocked on a slow driver is never cut short.
 5. **Run sweep.** On macOS the stand-ins leave the driver's process group, so
    the driver-group kill no longer reaches them. Recorded groups are swept
    with the same procedure and counted as `scope_leftovers`:

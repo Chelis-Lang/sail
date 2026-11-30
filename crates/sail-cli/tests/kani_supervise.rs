@@ -1507,17 +1507,15 @@ mod macos {
         Ok(())
     }
 
-    /// A fork-and-exit chain left in the group, each member gone by the time
-    /// a sweep reaches it, is never a clean run with no leftovers. The chain
-    /// is compiled C, as perl forks too slowly to outrun a sweep, and runs
-    /// for a second under the tool, so fork tracking has many exited
-    /// members for each sweep round to check.
-    #[test]
-    fn a_fork_and_exit_chain_is_never_clean() -> Result<(), Box<dyn std::error::Error>> {
-        const CHAIN: &str = "#include <time.h>\n#include <unistd.h>\n\
-            int main(void) { time_t end = time(0) + 4; while (time(0) < end) { \
-            pid_t pid = fork(); if (pid < 0) _exit(1); if (pid > 0) _exit(0); } return 0; }\n";
-        let build = std::env::temp_dir().join(format!("sail-kani-chain-{}", std::process::id()));
+    /// A compiled fork-and-exit chain: each member forks its successor and
+    /// exits at once, for `argv[1]` seconds. Compiled C, as perl forks too
+    /// slowly to outrun a sweep.
+    fn compile_chain(name: &str) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+        const CHAIN: &str = "#include <stdlib.h>\n#include <time.h>\n#include <unistd.h>\n\
+            int main(int argc, char **argv) { time_t end = time(0) + (argc > 1 ? atoi(argv[1]) : 4); \
+            while (time(0) < end) { pid_t pid = fork(); if (pid < 0) _exit(1); \
+            if (pid > 0) _exit(0); } return 0; }\n";
+        let build = std::env::temp_dir().join(format!("sail-kani-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&build)?;
         std::fs::write(build.join("chain.c"), CHAIN)?;
         let compiled = Command::new("cc")
@@ -1526,9 +1524,34 @@ mod macos {
             .arg(build.join("chain.c"))
             .status()?;
         assert!(compiled.success());
+        Ok(build.join("chain"))
+    }
+
+    /// End `run`'s marked chain, which no sweep may have stopped.
+    fn end_chain(run: &super::Run) -> Result<(), Box<dyn std::error::Error>> {
+        let pattern = format!("sail-test-marker {}", run.root.display());
+        let started = std::time::Instant::now();
+        while super::marked_running(run)? && started.elapsed() < std::time::Duration::from_secs(300)
+        {
+            let _ = Command::new("pkill")
+                .args(["-KILL", "-f", &pattern])
+                .status();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!super::marked_running(run)?, "the chain outlived the test");
+        Ok(())
+    }
+
+    /// A fork-and-exit chain left in the group, each member gone by the time
+    /// a sweep reaches it, is never a clean run with no leftovers. The chain
+    /// runs for a second under the tool, so fork tracking has many exited
+    /// members for each sweep round to check.
+    #[test]
+    fn a_fork_and_exit_chain_is_never_clean() -> Result<(), Box<dyn std::error::Error>> {
+        let chain = compile_chain("chain")?;
         let script = format!(
-            r#"R=${{COMPLETE%/*}}; "{}" sail-test-marker "$R" </dev/null >/dev/null 2>&1 & sleep 1; cat "$COMPLETE"; exit 0"#,
-            build.join("chain").display()
+            r#"R=${{COMPLETE%/*}}; "{}" 4 sail-test-marker "$R" </dev/null >/dev/null 2>&1 & sleep 1; cat "$COMPLETE"; exit 0"#,
+            chain.display()
         );
         for attempt in 0..10 {
             let run = setup(&format!("mac-chain-{attempt}"), &script, 60_000)?;
@@ -1538,15 +1561,125 @@ mod macos {
             assert_ne!(record.leftover_processes, Some(0), "{attempt}: {record:?}");
             let verdict = Supervision::load(&run.directory).judge(&run.goto, None);
             assert!(!verdict.clean(), "{attempt}: {verdict:?}");
-            // Let a chain the sweep could not stop end before the next run.
-            let started = std::time::Instant::now();
-            while super::marked_running(&run)?
-                && started.elapsed() < std::time::Duration::from_secs(30)
-            {
-                std::thread::sleep(std::time::Duration::from_millis(100));
+            end_chain(&run)?;
+        }
+        if let Some(build) = chain.parent() {
+            let _ = std::fs::remove_dir_all(build);
+        }
+        Ok(())
+    }
+
+    /// A fork-and-exit chain that holds the tool's standard output open
+    /// keeps the stand-in only a short while after the sweep, whether the
+    /// tool exits or Sail's deadline ends it, and the run is never clean.
+    /// The sweep sometimes stops the chain, so each case runs four times;
+    /// without the bound a run the sweep misses waits out the chain's 150 s.
+    /// Time is counted from the chain's start, as macOS can stall a fresh
+    /// exec for tens of seconds under load; a run whose deadline fired
+    /// before the chain started is set up again with a longer deadline.
+    #[test]
+    fn a_chain_holding_the_output_does_not_hold_the_stand_in()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let chain = compile_chain("held")?;
+        let start = format!(
+            r#"R=${{COMPLETE%/*}}; cat "$COMPLETE"; "{}" 150 sail-test-marker "$R" </dev/null 2>/dev/null & : > "$R/ready";"#,
+            chain.display()
+        );
+        for (name, script, deadlines) in [
+            ("exits", format!("{start} sleep 1; exit 0"), &[300_000][..]),
+            (
+                "deadline",
+                format!("{start} exec sleep 1000"),
+                &[5_000, 20_000, 60_000][..],
+            ),
+        ] {
+            for attempt in 0..4 {
+                let mut ran = None;
+                for (retry, deadline_ms) in deadlines.iter().enumerate() {
+                    let run = setup(
+                        &format!("mac-held-{name}-{attempt}-{retry}"),
+                        &script,
+                        *deadline_ms,
+                    )?;
+                    let output = run.command("cbmc", true).output()?;
+                    let ready = std::fs::metadata(run.root.join("ready"))
+                        .and_then(|metadata| metadata.modified())
+                        .ok();
+                    end_chain(&run)?;
+                    if let Some(ready) = ready {
+                        ran = Some((run, output, ready));
+                        break;
+                    }
+                }
+                let Some((run, output, ready)) = ran else {
+                    return Err(format!("{name} {attempt}: the chain never started").into());
+                };
+                let record = run.one()?;
+                let ready_ms = ready.duration_since(std::time::UNIX_EPOCH)?.as_millis();
+                let ended_ms = u128::from(record.ended_unix_ms.unwrap_or(u64::MAX));
+                // Well inside the chain's 150 s.
+                assert!(
+                    ended_ms.saturating_sub(ready_ms) < 100_000,
+                    "{name} {attempt}: {record:?}"
+                );
+                assert_eq!(record.deadline_fired, name == "deadline", "{record:?}");
+                if name == "deadline" {
+                    assert_eq!(output.status.signal(), Some(9));
+                }
+                // Either the sweep stopped the chain and counted it, or the
+                // chain held the output and it is incomplete.
+                let held = record
+                    .output
+                    .as_ref()
+                    .is_some_and(|output| !output.complete);
+                let counted = record.leftover_processes.is_some_and(|count| count > 0);
+                assert!(held || counted, "{name} {attempt}: {record:?}");
+                let verdict = Supervision::load(&run.directory).judge(&run.goto, None);
+                assert!(!verdict.clean(), "{name} {attempt}: {verdict:?}");
             }
         }
-        let _ = std::fs::remove_dir_all(&build);
+        if let Some(build) = chain.parent() {
+            let _ = std::fs::remove_dir_all(build);
+        }
+        Ok(())
+    }
+
+    /// A driver slow to read never loses output: the bound on a held-open
+    /// stream applies only to a read that waits, not to forwarding blocked
+    /// on the driver. The tool's output fits the pipes, so the tool exits
+    /// and is swept while forwarding still waits for the driver.
+    #[test]
+    fn a_slow_driver_gets_every_byte() -> Result<(), Box<dyn std::error::Error>> {
+        const BYTES: usize = 100_000;
+        let script = format!(
+            r#"head -c {BYTES} /dev/zero | tr '\0' a; : > "${{COMPLETE%/*}}/exited"; exit 0"#
+        );
+        let run = setup("mac-slow-driver", &script, 60_000)?;
+        let mut child = run.command("cbmc", true).stdout(Stdio::piped()).spawn()?;
+        // Wait for the tool's exit to be recorded, then longer than the bound.
+        let started = std::time::Instant::now();
+        while !run.root.join("exited").exists()
+            && started.elapsed() < std::time::Duration::from_secs(120)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(run.root.join("exited").exists(), "the tool never exited");
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        let mut stdout = Vec::new();
+        if let Some(mut pipe) = child.stdout.take() {
+            std::io::Read::read_to_end(&mut pipe, &mut stdout)?;
+        }
+        let status = child.wait()?;
+        assert_eq!(status.code(), Some(0));
+        assert_eq!(stdout.len(), BYTES);
+        let record = run.one()?;
+        let output = record.output.as_ref();
+        assert!(
+            output.is_some_and(|output| output.ended
+                && output.forwarded
+                && output.bytes == BYTES as u64),
+            "{record:?}"
+        );
         Ok(())
     }
 

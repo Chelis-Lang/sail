@@ -372,7 +372,9 @@ evidence for each process ([ADR 0196](decisions/0196-macos-kani-supervision.md))
   and Sail follows every fork with a kqueue, including processes that leave
   the group with `setsid`. Leftover processes and the deadline's kill reach
   the whole tree; a process whose identity cannot be confirmed is never
-  signalled, and a sweep that cannot finish is no claim.
+  signalled, and a sweep that cannot finish is no claim. A process that
+  survives the sweep and holds the tool's output open keeps Sail waiting at
+  most 5 s more, and the harness is then no claim.
 - Memory is sampled: every 200 ms (50 ms near the limit) Sail sums the
   physical footprint of the tool's processes and ends the tree above
   `--harness-memory-max`. After exit the tool's own lifetime peak is also

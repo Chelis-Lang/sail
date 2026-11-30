@@ -887,13 +887,22 @@ impl<'a> Session<'a> {
         let monitor = std::thread::Builder::new()
             .name("watch".into())
             .spawn(move || (observer.watch(child), started.elapsed()));
-        let forwarded = stdout
-            .filter(|_| self.tool == "cbmc")
-            .map(|stdout| forward(stdout, &self.path.with_extension("stdout")));
+        let stdout = stdout.filter(|_| self.tool == "cbmc");
+        #[cfg(not(target_os = "macos"))]
+        let forwarded = stdout.map(|stdout| forward(stdout, &self.path.with_extension("stdout")));
+        #[cfg(target_os = "macos")]
+        let forwarding = stdout.map(|stdout| Forwarding::start(stdout, &self.path));
         let joined = match monitor {
             Ok(handle) => handle.join().ok(),
             Err(_) => None,
         };
+        // macOS: once the tool is reaped and its tree swept, a process the
+        // sweep could not end may still hold the tool's output open. A read
+        // of it waits only a short while; then the stream is incomplete,
+        // which is no claim, instead of waiting on that process past Sail's
+        // deadline.
+        #[cfg(target_os = "macos")]
+        let forwarded = forwarding.map(Forwarding::end);
         let Some((watched, elapsed)) = joined else {
             self.record.supervised = false;
             self.record
@@ -923,7 +932,10 @@ impl<'a> Session<'a> {
             let (output, captured) = forwarded.analyse(self.deadline, collect, detailed);
             (Some(output), captured)
         });
+        #[cfg(not(target_os = "macos"))]
         let errors = errors.and_then(|relay| relay.join().ok().flatten());
+        #[cfg(target_os = "macos")]
+        let errors = errors.and_then(|(relay, reads)| join_unless_held(relay, &reads).flatten());
         self.record.output = output;
         self.finish(watched.status, captured.zip(errors))
     }
@@ -1145,7 +1157,7 @@ fn driver_sink() -> (Box<dyn std::io::Write>, bool) {
 
 /// Forward each byte to the driver before it reaches the digest or the
 /// private copy for integrity evidence ([`super::tee`]).
-fn forward(stdout: Box<dyn std::io::Read + Send>, path: &Path) -> Forwarded {
+fn forward(stdout: impl std::io::Read, path: &Path) -> Forwarded {
     let copy = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -1170,6 +1182,118 @@ fn forward(stdout: Box<dyn std::io::Read + Send>, path: &Path) -> Forwarded {
         copy: teed.copy,
         lost: teed.lost,
     }
+}
+
+/// macOS: how long a read of the tool's streams may wait, once its tree has
+/// been swept. After the sweep every byte the tool wrote is already in the
+/// pipe, so a read that waits this long waits on a process the sweep could
+/// not end (a fork-and-exit chain, or an escapee). A write to the driver is
+/// never cut short: the driver is the one reading.
+#[cfg(target_os = "macos")]
+const HELD_OPEN_GRACE: Duration = Duration::from_secs(5);
+
+/// macOS: reads of one stream, counted twice each: once as a read starts and
+/// once as it returns. An odd count is a read in progress.
+#[cfg(target_os = "macos")]
+type Reads = std::sync::Arc<std::sync::atomic::AtomicU64>;
+
+/// macOS: a stream whose reads are counted in [`Reads`].
+#[cfg(target_os = "macos")]
+struct Counted<R> {
+    inner: R,
+    reads: Reads,
+}
+
+#[cfg(target_os = "macos")]
+impl<R: std::io::Read> std::io::Read for Counted<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        use std::sync::atomic::Ordering;
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let read = self.inner.read(buffer);
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        read
+    }
+}
+
+/// macOS: forwarding on its own thread, so the stand-in can stop waiting for
+/// it. If no thread can be started it runs inline, as on Linux.
+#[cfg(target_os = "macos")]
+enum Forwarding {
+    Thread(std::thread::JoinHandle<Option<Forwarded>>, Reads),
+    Done(Forwarded),
+}
+
+#[cfg(target_os = "macos")]
+impl Forwarding {
+    /// Forward `stdout`, with its private copy beside `path`.
+    fn start(stdout: Box<dyn std::io::Read + Send>, path: &Path) -> Self {
+        let copy = path.with_extension("stdout");
+        let reads = Reads::default();
+        // The stream reaches the thread through a channel, so it is still
+        // ours to forward inline if the thread cannot start or receive it.
+        let (sender, receiver) = std::sync::mpsc::channel::<Box<dyn std::io::Read + Send>>();
+        let threaded = copy.clone();
+        let counted = reads.clone();
+        let spawned = std::thread::Builder::new()
+            .name("forward".into())
+            .spawn(move || {
+                receiver.recv().ok().map(|stdout| {
+                    let stdout = Counted {
+                        inner: stdout,
+                        reads: counted,
+                    };
+                    forward(stdout, &threaded)
+                })
+            });
+        match spawned {
+            Ok(handle) => match sender.send(stdout) {
+                Ok(()) => Self::Thread(handle, reads),
+                Err(std::sync::mpsc::SendError(stdout)) => Self::Done(forward(stdout, &copy)),
+            },
+            Err(_) => Self::Done(forward(stdout, &copy)),
+        }
+    }
+
+    /// What forwarding saw once the stream ends; or, if a read waits
+    /// [`HELD_OPEN_GRACE`] first, an incomplete stream with its evidence
+    /// lost, which is no claim.
+    fn end(self) -> Forwarded {
+        match self {
+            Self::Done(forwarded) => forwarded,
+            Self::Thread(handle, reads) => join_unless_held(handle, &reads)
+                .flatten()
+                .unwrap_or_else(|| Forwarded {
+                    output: Output::default(),
+                    copy: None,
+                    lost: Some(
+                        "the tool's standard output was held open after its processes were \
+                             swept"
+                            .into(),
+                    ),
+                }),
+        }
+    }
+}
+
+/// macOS: `handle`'s result once its thread ends, or `None` once one read
+/// of its stream has waited [`HELD_OPEN_GRACE`]. A thread left waiting ends
+/// with the process.
+#[cfg(target_os = "macos")]
+fn join_unless_held<T>(handle: std::thread::JoinHandle<T>, reads: &Reads) -> Option<T> {
+    use std::sync::atomic::Ordering;
+    let mut seen = reads.load(Ordering::SeqCst);
+    let mut since = Instant::now();
+    while !handle.is_finished() {
+        let count = reads.load(Ordering::SeqCst);
+        if count != seen {
+            seen = count;
+            since = Instant::now();
+        } else if count % 2 == 1 && since.elapsed() >= HELD_OPEN_GRACE {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    handle.join().ok()
 }
 
 impl Forwarded {
@@ -1248,23 +1372,35 @@ fn retain_bytes(kept: &mut Option<Vec<u8>>, bytes: &[u8]) {
     }
 }
 
+/// The stderr relay's thread, and on macOS its counted reads.
+#[cfg(not(target_os = "macos"))]
+type Relay = std::thread::JoinHandle<Option<Vec<u8>>>;
+#[cfg(target_os = "macos")]
+type Relay = (std::thread::JoinHandle<Option<Vec<u8>>>, Reads);
+
 /// Start optional stderr capture before starting the real tool.
-fn stderr_capture() -> Option<(
-    std::io::PipeWriter,
-    std::thread::JoinHandle<Option<Vec<u8>>>,
-)> {
+fn stderr_capture() -> Option<(std::io::PipeWriter, Relay)> {
     let (reader, writer) = std::io::pipe().ok()?;
+    #[cfg(target_os = "macos")]
+    let reads = Reads::default();
+    #[cfg(target_os = "macos")]
+    let reader = Counted {
+        inner: reader,
+        reads: reads.clone(),
+    };
     let handle = std::thread::Builder::new()
         .name("stderr".into())
         .spawn(move || relay(reader))
         .ok()?;
+    #[cfg(target_os = "macos")]
+    let handle = (handle, reads);
     Some((writer, handle))
 }
 
 /// Copy the tool's standard error to the driver unchanged and keep it for
 /// the store. `None` when a write failed or it exceeded the entry bound; the
 /// stream is still drained, so the tool never blocks on it.
-fn relay(mut stderr: std::io::PipeReader) -> Option<Vec<u8>> {
+fn relay(mut stderr: impl std::io::Read) -> Option<Vec<u8>> {
     let mut kept = Some(Vec::new());
     let mut sink = std::io::stderr();
     let mut buffer = vec![0_u8; 1 << 16];
