@@ -6,6 +6,7 @@ semantic versioning once the API is published.
 ## Unreleased
 
 - Update the shared-cache signature dependencies to address [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html). Existing signed entries remain compatible.
+- Quiet bare-metal performance setup verifies the frequency policy for every online CPU and skips offline SMT siblings.
 
 - Experimental Kani checks report a harness that fails only because Kani reached something it cannot model (an unsupported construct such as `Instant::now`, a function without a definition, or a failed Kani self-check) as the no-claim outcome `unsupported` instead of `counterexample`. The exit status is unchanged ([ADR 0184](docs/decisions/0184-kani-run-modes.md)).
 
