@@ -1094,6 +1094,40 @@ fn leaves(run: &Run) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         .collect())
 }
 
+/// The spawner dies while a seeded `cbmc` runs: the tool's status is lost,
+/// which is no claim, even with complete results and exit 0, and nothing is
+/// stored.
+#[test]
+fn a_spawner_killed_mid_run_loses_the_status_and_makes_no_claim()
+-> Result<(), Box<dyn std::error::Error>> {
+    // A seeded tool's parent is the spawner.
+    let script = r#"cat "$COMPLETE"; kill -KILL $PPID; sleep 0.2; exit 0"#;
+    let Some((run, output, record)) = seeded_run("spawner-killed", script, "", true, None)? else {
+        return Ok(());
+    };
+    assert!(leaves(&run)?.iter().all(|leaf| leaf.starts_with("cbmc-z")));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{COMPLETE}cbmc 137\n")
+    );
+    assert!(record.output.as_ref().is_some_and(|output| output.complete));
+    assert_eq!(
+        (record.exit_code, record.signal),
+        (None, None),
+        "{record:?}"
+    );
+    assert_eq!(
+        store_outcome(&record),
+        Some(supervise::StoreOutcome::NotStored),
+        "{record:?}"
+    );
+    assert_eq!(entries(&run), 0);
+    let verdict = supervise::verdict::Supervision::load(&run.directory).judge(&run.goto, Some(1));
+    assert!(!verdict.clean(), "{verdict:?}");
+    let _ = supervise::launch::clean(&run.directory);
+    Ok(())
+}
+
 /// A stand-in whose inherited scheduling differs from the seed's (here the
 /// driver reniced itself after the spawner started) does not use the seed:
 /// `cbmc` runs in a leaf of its own with the stand-in's niceness.
