@@ -13,7 +13,8 @@
 //! tested against a fake table as well as the real one.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rustix::process::Signal;
 
@@ -192,6 +193,8 @@ pub(super) enum Mismatch {
     /// It is in the stand-in's pinned group, so it is ours but cannot be
     /// verified: the count is unobserved. It is still never signalled.
     Unobserved,
+    /// The run sweep: the group may be another's after reuse; skip it.
+    Skip,
 }
 
 /// Which processes a sweep may stop and kill.
@@ -380,6 +383,176 @@ pub(super) fn footprint(
         }
     }
     Ok(sum)
+}
+
+/// Whether every process in a group has exited: the group lists only
+/// zombies, which macOS refuses to signal with `EPERM`.
+#[must_use]
+pub fn only_zombies(pgid: u32) -> bool {
+    let table = Libproc;
+    table.group(pgid).is_ok_and(|pids| {
+        pids.into_iter()
+            .all(|pid| matches!(table.info(pid), Lookup::Gone))
+    })
+}
+
+/// How often the run sweep looks for stand-ins that are gone.
+const RUN_POLL: Duration = Duration::from_millis(200);
+
+/// One stand-in's group, as its record names it.
+#[derive(Clone, Copy, Debug)]
+struct Recorded {
+    pgid: u32,
+    started_unix_ms: u64,
+}
+
+/// The run-level sweep of every recorded stand-in group (ADR 0196).
+///
+/// macOS stand-ins leave the driver's process group, so the driver-group
+/// kill does not reach them or their tools. While the driver runs, the
+/// group of every stand-in that is gone (as after Kani's harness-timeout
+/// `SIGKILL` of a stand-in, which orphans its `cbmc`) is swept at once; when
+/// the driver has ended, every recorded group is swept. A group whose
+/// leader pid now belongs to a process started after its record is
+/// another's group and is skipped. The count is `scope_leftovers`.
+pub struct RunSweep {
+    directory: PathBuf,
+    not_before_us: u64,
+    uid: u32,
+    groups: BTreeMap<String, Recorded>,
+    swept: BTreeSet<u32>,
+    killed: u64,
+    unobserved: bool,
+    polled: Option<Instant>,
+}
+
+impl RunSweep {
+    /// Start, just before the driver is spawned, for the run whose
+    /// supervision directory is `directory`.
+    #[must_use]
+    pub fn new(directory: &Path) -> Self {
+        Self {
+            directory: directory.to_path_buf(),
+            not_before_us: now_us(),
+            uid: own_uid(),
+            groups: BTreeMap::new(),
+            swept: BTreeSet::new(),
+            killed: 0,
+            unobserved: false,
+            polled: None,
+        }
+    }
+
+    /// Read the groups of records not yet known. `false` when a record that
+    /// should name one could not be read.
+    fn discover(&mut self) -> bool {
+        let Ok(entries) = std::fs::read_dir(super::records(&self.directory)) else {
+            return false;
+        };
+        let mut complete = true;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let json = Path::new(&name)
+                .extension()
+                .is_some_and(|extension| extension == "json");
+            if name.starts_with('.') || !json || self.groups.contains_key(&name) {
+                continue;
+            }
+            match super::read_json::<super::Record>(&entry.path()) {
+                Ok(record) => {
+                    if let Some(pgid) = record.process_group {
+                        self.groups.insert(
+                            name,
+                            Recorded {
+                                pgid,
+                                started_unix_ms: record.started_unix_ms,
+                            },
+                        );
+                    }
+                }
+                Err(_) => complete = false,
+            }
+        }
+        complete
+    }
+
+    /// Whether the group's leader pid is a process started after its record:
+    /// then the group identifier is another's.
+    fn reused(recorded: &Recorded, table: &dyn ProcTable) -> Option<bool> {
+        match table.info(recorded.pgid) {
+            Lookup::Found(info) => Some(
+                info.start_us
+                    > recorded
+                        .started_unix_ms
+                        .saturating_add(1)
+                        .saturating_mul(1_000),
+            ),
+            Lookup::Gone => Some(false),
+            Lookup::Failed(_) => None,
+        }
+    }
+
+    fn sweep_group(&mut self, table: &dyn ProcTable, pgid: u32) {
+        let scope = Scope {
+            pgid,
+            own: 0,
+            uid: self.uid,
+            not_before_us: self.not_before_us,
+            mismatch: Mismatch::Skip,
+        };
+        let swept = sweep(table, &scope, &BTreeMap::new());
+        self.killed += swept.killed;
+        self.unobserved |= swept.unobserved.is_some();
+        self.swept.insert(pgid);
+    }
+
+    /// While the driver runs: sweep the group of every stand-in that is
+    /// gone. Cheap when called often; it acts at most every 200 ms.
+    pub fn poll(&mut self) {
+        if self.polled.is_some_and(|at| at.elapsed() < RUN_POLL) {
+            return;
+        }
+        self.polled = Some(Instant::now());
+        self.discover();
+        let table = Libproc;
+        let pending: Vec<Recorded> = self
+            .groups
+            .values()
+            .filter(|recorded| !self.swept.contains(&recorded.pgid))
+            .copied()
+            .collect();
+        for recorded in pending {
+            // The stand-in leads its group: its pid is the group's.
+            match table.info(recorded.pgid) {
+                Lookup::Found(_) if Self::reused(&recorded, &table) == Some(true) => {
+                    self.swept.insert(recorded.pgid);
+                }
+                Lookup::Gone => self.sweep_group(&table, recorded.pgid),
+                Lookup::Found(_) | Lookup::Failed(_) => {}
+            }
+        }
+    }
+
+    /// After the driver: sweep every recorded group. The number of
+    /// processes killed by the whole run sweep, or `None` when a record,
+    /// a listing or a group's leader could not be read or a sweep did not
+    /// converge.
+    #[must_use]
+    pub fn finish(mut self) -> Option<u64> {
+        if !self.discover() {
+            self.unobserved = true;
+        }
+        let table = Libproc;
+        let groups: Vec<Recorded> = self.groups.values().copied().collect();
+        for recorded in groups {
+            match Self::reused(&recorded, &table) {
+                Some(false) => self.sweep_group(&table, recorded.pgid),
+                Some(true) => {}
+                None => self.unobserved = true,
+            }
+        }
+        (!self.unobserved).then_some(self.killed)
+    }
 }
 
 /// Fork tracking: a `kqueue` that reports every fork in the tool's tree.
@@ -828,6 +1001,30 @@ mod tests {
         let swept = sweep(&table, &scope(100), &BTreeMap::new());
         assert_eq!(swept.count(), None);
         assert!(table.signals.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_run_sweep_skips_what_it_cannot_verify() {
+        let table = Fake::default();
+        // An orphaned tool whose stand-in is gone, and another user's process.
+        table.add(info(101, 1, 100, 1_100));
+        table.add(Info {
+            uid: 0,
+            ..info(106, 1, 100, 1_200)
+        });
+        // Started before the run.
+        table.add(info(107, 1, 100, 900));
+        let run = Scope {
+            own: 0,
+            mismatch: Mismatch::Skip,
+            ..scope(100)
+        };
+        let swept = sweep(&table, &run, &BTreeMap::new());
+        assert_eq!(swept.count(), Some(1));
+        assert!(!table.live(101));
+        assert!(table.live(106) && table.live(107));
+        let signals = table.signals.borrow();
+        assert!(signals.iter().all(|(pid, _)| *pid == 101), "{signals:?}");
     }
 
     #[test]

@@ -15,9 +15,9 @@ mod strict_json;
 #[cfg(unix)]
 pub mod supervise;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod execution;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod receipts;
 
 #[cfg(unix)]

@@ -467,6 +467,7 @@ fn a_cold_target_orders_by_the_newest_sibling_for_the_same_tools()
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_working_delegation_probe_is_remembered_only_under_its_key()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -497,6 +498,7 @@ fn a_working_delegation_probe_is_remembered_only_under_its_key()
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_probe_started_early_is_waited_for_and_remembered_only_when_it_worked()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -990,7 +992,7 @@ fn store_namespaces_are_disjoint(request: &Request<'_>) -> Result<(), Box<dyn st
                 cbmc_ms: 1,
                 checks_sha256: Some("d".repeat(64)),
                 peak_bytes: 1,
-                memory: crate::supervise::Memory::Cgroup,
+                memory: crate::supervise::CONTAINED,
             },
             &b""[..],
             &b""[..],

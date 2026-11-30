@@ -645,6 +645,11 @@ fn update_priors(target: &Target, supervision: &Supervision, harness_memory_max:
 struct Supervised {
     directory: PathBuf,
     bin: PathBuf,
+    /// The delegated scope's memory cap (Linux).
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "only a delegated Linux scope is capped")
+    )]
     budget: u64,
     harness_memory_max: u64,
     store: bool,
@@ -878,8 +883,10 @@ fn fault_substitute() -> Option<String> {
 }
 
 /// Where a successful delegation probe is remembered, in the kept target.
+#[cfg(target_os = "linux")]
 const DELEGATION: &str = "sail-kani-delegation";
 
+#[cfg(target_os = "linux")]
 /// What a remembered probe stands for: this boot, user, user session,
 /// `systemd-run` and supervisor binary. A change in any of them probes again.
 fn delegation_key(supervisor: &Path) -> Option<String> {
@@ -908,6 +915,7 @@ fn delegation_key(supervisor: &Path) -> Option<String> {
     Some(format!("{:x}", digest.finalize()))
 }
 
+#[cfg(target_os = "linux")]
 /// Whether delegation was already probed and worked under `key`.
 fn delegation_known(target: &Target, key: Option<&str>) -> bool {
     key.is_some_and(|key| {
@@ -916,6 +924,7 @@ fn delegation_known(target: &Target, key: Option<&str>) -> bool {
     })
 }
 
+#[cfg(target_os = "linux")]
 /// Remember (or, with `None`, forget) a working delegation probe. Best
 /// effort: losing it only means the next run probes again.
 fn remember_delegation(target: &Target, key: Option<&str>) {
@@ -933,6 +942,7 @@ fn remember_delegation(target: &Target, key: Option<&str>) {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// Whether the driver can run in a delegated scope: remembered from an
 /// earlier probe in this boot and session, or probed now. The probe starts
 /// on a thread before the stage check ([`prefetch_delegation`]) or when the
@@ -943,6 +953,7 @@ struct Delegation {
     probe: Option<std::thread::JoinHandle<Result<(), String>>>,
 }
 
+#[cfg(target_os = "linux")]
 impl Delegation {
     /// A probe [`prefetch_delegation`] started for `target` and `supervisor`,
     /// or a new start.
@@ -985,13 +996,16 @@ impl Delegation {
     }
 }
 
+#[cfg(target_os = "linux")]
 type Probes = std::collections::HashMap<(PathBuf, PathBuf), Delegation>;
 
+#[cfg(target_os = "linux")]
 fn probes() -> &'static std::sync::Mutex<Probes> {
     static PROBES: std::sync::OnceLock<std::sync::Mutex<Probes>> = std::sync::OnceLock::new();
     PROBES.get_or_init(std::sync::Mutex::default)
 }
 
+#[cfg(target_os = "linux")]
 /// Start the delegation probe for a run in `target` now, beside the
 /// caller's own setup such as the stage check, unless a working probe is
 /// remembered there. The next attempt in this process with the same target
@@ -1009,6 +1023,22 @@ pub fn prefetch_delegation(target: &Target, supervisor: &Path) {
     }
 }
 
+/// macOS has no delegated scope, so there is nothing to probe.
+#[cfg(target_os = "macos")]
+struct Delegation;
+
+#[cfg(target_os = "macos")]
+impl Delegation {
+    fn take_or_start(_target: &Target, _supervisor: &Path) -> Self {
+        Self
+    }
+}
+
+/// macOS: no delegation probe to start.
+#[cfg(target_os = "macos")]
+pub fn prefetch_delegation(_target: &Target, _supervisor: &Path) {}
+
+#[cfg(target_os = "linux")]
 /// The driver command: inside a delegated user scope when one can be made,
 /// otherwise directly, with the reason recorded. A delegation probe that
 /// worked before in the same boot and session is not repeated; if the scope
@@ -1051,6 +1081,7 @@ fn driver_command(
     }
 }
 
+#[cfg(target_os = "linux")]
 /// Seeds the CBMC spawner keeps ready: one per job, at most 16. Setting
 /// `SAIL_KANI_SPAWNER=0` turns the spawner off.
 fn spawner_seeds(request: &Request<'_>) -> usize {
@@ -1065,6 +1096,33 @@ fn spawner_seeds(request: &Request<'_>) -> usize {
         }
     };
     jobs.clamp(1, 16)
+}
+
+/// The driver command on macOS: the driver runs directly, and the run state
+/// says each stand-in samples and limits its tool tree's memory (ADR 0196).
+#[cfg(target_os = "macos")]
+fn driver_command(
+    stage: &Stage,
+    _target: &Target,
+    _request: &Request<'_>,
+    supervised: &Supervised,
+    _delegation: Delegation,
+) -> Result<(Command, bool), Error> {
+    crate::supervise::write_cgroup(
+        &supervised.directory,
+        &Cgroup::Sampled {
+            interval_ms: crate::supervise::SAMPLE_INTERVAL_MS,
+            limit: supervised.harness_memory_max,
+        },
+    )
+    .map_err(|error| {
+        refuse(format!(
+            "SAIL6341: Kani integrity supervision setup: {error}"
+        ))
+    })?;
+    let mut command = Command::new(stage.driver());
+    command.env_clear();
+    Ok((command, false))
 }
 
 /// Key the request for receipts. `Err` is the status of a run that can use
@@ -1418,19 +1476,16 @@ fn attempt<'s>(
         .args(&invocation.argv)
         .current_dir(&project)
         .envs(&invocation.environment);
-    let exit = capture_bounded(
+    let (exit, scope_leftovers) = drive(
         &mut command,
         &directory,
         request.process_limit,
         cancel,
         bound,
+        &supervised.directory,
     );
-    // Whatever the driver's fate, the scope is emptied and the evidence kept.
-    let scope_leftovers = crate::supervise::launch::clean(&supervised.directory);
     let supervision = Supervision::load(&supervised.directory);
-    if expects_delegation && !matches!(supervision.cgroup(), Some(Cgroup::Delegated { .. })) {
-        remember_delegation(target, None);
-    }
+    forget_failed_delegation(target, expects_delegation, &supervision);
     update_priors(target, &supervision, supervised.harness_memory_max);
     let store = StoreSummary::of(&supervision, supervised.store);
     let unwind = settled(unwind, &project, request.unwind);
@@ -2209,15 +2264,62 @@ fn capture(
     limit: Duration,
     cancel: &AtomicBool,
 ) -> Result<i32, Error> {
-    capture_bounded(command, directory, limit, cancel, MAX_CAPTURE_BYTES)
+    capture_bounded(
+        command,
+        directory,
+        limit,
+        cancel,
+        MAX_CAPTURE_BYTES,
+        &mut || {},
+    )
 }
 
+/// Forget a remembered delegation probe when the scope it promised was not
+/// made (Linux; macOS never delegates).
+fn forget_failed_delegation(target: &Target, expected: bool, supervision: &Supervision) {
+    #[cfg(target_os = "linux")]
+    if expected && !matches!(supervision.cgroup(), Some(Cgroup::Delegated { .. })) {
+        remember_delegation(target, None);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (target, expected, supervision);
+}
+
+/// Run the driver, then, whatever its fate (exit, cancellation, the bound or
+/// an error), empty the run's scope and count what was left in it. On macOS
+/// the recorded stand-in groups are also swept while the driver runs.
+fn drive(
+    command: &mut Command,
+    directory: &Path,
+    limit: Duration,
+    cancel: &AtomicBool,
+    bound: usize,
+    supervision: &Path,
+) -> (Result<i32, Error>, Option<u64>) {
+    #[cfg(target_os = "macos")]
+    {
+        let mut sweep = crate::supervise::RunSweep::new(supervision);
+        let exit = capture_bounded(command, directory, limit, cancel, bound, &mut || {
+            sweep.poll();
+        });
+        (exit, sweep.finish())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let exit = capture_bounded(command, directory, limit, cancel, bound, &mut || {});
+        (exit, crate::supervise::launch::clean(supervision))
+    }
+}
+
+/// Run the driver to its exit, the bound or cancellation, calling `tick`
+/// on every poll while it runs.
 fn capture_bounded(
     command: &mut Command,
     directory: &Path,
     limit: Duration,
     cancel: &AtomicBool,
     bound: usize,
+    tick: &mut dyn FnMut(),
 ) -> Result<i32, Error> {
     if cancel.load(Ordering::SeqCst) {
         return Err(refuse("execution cancelled before spawn"));
@@ -2264,10 +2366,16 @@ fn capture_bounded(
         {
             break;
         }
+        tick();
         exited.wait(Duration::from_millis(10));
     }
     match rustix::process::kill_process_group(pid, Signal::KILL) {
         Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+        // macOS refuses to signal a group that holds only zombies, such as
+        // the exited, unreaped driver alone.
+        #[cfg(target_os = "macos")]
+        Err(rustix::io::Errno::PERM)
+            if crate::supervise::only_zombies(pid.as_raw_nonzero().get().unsigned_abs()) => {}
         Err(error) => return Err(refuse(error)),
     }
     let status = child.wait().map_err(refuse)?;

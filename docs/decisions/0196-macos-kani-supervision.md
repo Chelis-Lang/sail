@@ -82,11 +82,18 @@ trait with a real libproc implementation and a fake for unit tests.
      (this catches the `cbmc` that Kani's harness-timeout `SIGKILL` of the
      stand-in orphans, at once instead of at the end of the run);
    - after the driver ends, on every path out of the driver wait (normal
-     exit, cancellation, the bound and errors), for every group not yet
-     swept.
+     exit, cancellation, the bound and errors), every recorded group again.
 
    A group whose leader pid is alive but started after its record began is
-   another process's group and is skipped.
+   another process's group and is skipped. The run sweep skips, rather than
+   refuses, a member it cannot verify, as `scope_leftovers` is reported and
+   never changes a verdict. A stand-in whose own setup failed after it formed
+   its group still names the group in its unsupervised record.
+
+   macOS refuses to signal a process group whose only members are zombies
+   (`EPERM`, where Linux returns success). The driver-group kill after the
+   driver's exit accepts `EPERM` only when the group lists nothing but
+   exited processes.
 6. **Sampled memory.** The run state on macOS is `Cgroup::Sampled
    { interval_ms, limit }`, written before the driver starts. Each tool's
    record has memory mode `sampled`:

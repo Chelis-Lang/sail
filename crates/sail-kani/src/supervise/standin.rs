@@ -84,6 +84,12 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
     ) {
         Ok(session) => session.run(),
         Err(reason) => {
+            // A stand-in that formed its group keeps naming it, so the run
+            // still sweeps what the unsupervised tool leaves.
+            #[cfg(target_os = "macos")]
+            if rustix::process::getpgrp() == rustix::process::getpid() {
+                record.process_group = Some(record.pid);
+            }
             record.supervised = false;
             record.unsupervised.push(reason);
             record.finished = true;

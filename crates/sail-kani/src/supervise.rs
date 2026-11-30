@@ -32,6 +32,8 @@ mod admission;
 mod cgroup;
 #[cfg(target_os = "macos")]
 mod darwin;
+#[cfg(target_os = "macos")]
+pub use darwin::{RunSweep, only_zombies};
 #[cfg(target_os = "linux")]
 pub mod launch;
 mod output;

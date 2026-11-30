@@ -310,7 +310,7 @@ impl Supervision {
     }
 
     /// The unique supervised CBMC record for the harness, when available.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn cbmc_record(&self, goto_file: &Path) -> Option<&Record> {
         let goto = instrumented(goto_file);
         let goto = goto.canonicalize().unwrap_or(goto);
