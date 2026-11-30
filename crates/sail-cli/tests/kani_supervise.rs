@@ -1002,7 +1002,9 @@ esac"#
                 assert_eq!(String::from_utf8_lossy(&output.stdout), "cbmc 137\n");
                 assert!(record.deadline_fired, "{record:?}");
                 assert_eq!(record.signal, Some(9));
-                assert_eq!(record.leftover_processes, Some(1), "{record:?}");
+                // The deadline kills the whole leaf, the descendant too, as
+                // for a leaf the stand-in made itself.
+                assert_eq!(record.leftover_processes, Some(0), "{record:?}");
                 assert!(
                     matches!(
                         verdict,
