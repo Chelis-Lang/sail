@@ -144,7 +144,9 @@ impl Run {
         let driver = self.root.join("driver");
         std::fs::write(
             &driver,
-            "#!/bin/bash\nif [[ -n \"$TEST_UNWIND\" ]]; then exec cbmc --json-ui \"$GOTO\" --unwind \"$TEST_UNWIND\"; fi\nexec cbmc --json-ui \"$GOTO\"\n",
+            format!(
+                "#!/bin/bash\n{WAIT_FOR_SEED}if [[ -n \"$TEST_UNWIND\" ]]; then exec cbmc --json-ui \"$GOTO\" --unwind \"$TEST_UNWIND\"; fi\nexec cbmc --json-ui \"$GOTO\"\n"
+            ),
         )?;
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))?;
         let mut command =
@@ -1023,5 +1025,138 @@ esac"#
         }
         assert_eq!(supervise::launch::clean(&run.directory), Some(0));
     }
+    Ok(())
+}
+
+/// A finished seeded run, its driver's output and the `cbmc` record.
+type Seeded = (Run, std::process::Output, Record);
+
+/// The common part of the seeded tests below: a delegated run with one seed
+/// whose driver waits for it, runs `prologue`, then `cbmc` once, and the
+/// cbmc stand-in's own record.
+fn seeded_run(
+    name: &str,
+    script: &str,
+    prologue: &str,
+    store: bool,
+    fault: Option<&str>,
+) -> Result<Option<Seeded>, Box<dyn std::error::Error>> {
+    let supervisor = Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise"));
+    if let Err(reason) = supervise::launch::available(supervisor) {
+        eprintln!("skipped: {reason}");
+        return Ok(None);
+    }
+    let run = setup_full(
+        name,
+        &format!("{RECORD_LEAF}\n{script}"),
+        60_000,
+        1 << 30,
+        store,
+    )?;
+    if let Some(fault) = fault {
+        let substitute = run.root.join("substitute");
+        std::fs::write(&substitute, format!("#!/bin/bash\n{fault}\n"))?;
+        std::fs::set_permissions(&substitute, std::fs::Permissions::from_mode(0o755))?;
+        let path = run.directory.join("config.json");
+        let mut config: Config = serde_json::from_slice(&std::fs::read(&path)?)?;
+        config.fault_substitute = Some(substitute.to_string_lossy().into_owned());
+        std::fs::write(path, serde_json::to_vec(&config)?)?;
+    }
+    let driver = run.root.join("driver");
+    std::fs::write(
+        &driver,
+        format!(
+            "#!/bin/bash\n{WAIT_FOR_SEED}{prologue}\ncbmc --json-ui \"$GOTO\"\necho \"cbmc $?\"\n"
+        ),
+    )?;
+    std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))?;
+    let mut command = supervise::launch::command(supervisor, &run.directory, &driver, 4 << 30, 1)?;
+    command.env_clear();
+    supervise::launch::session(&mut command);
+    let output = command
+        .env("PATH", format!("{}:/usr/bin:/bin", run.bin.display()))
+        .env("GOTO", &run.goto)
+        .env("COMPLETE", run.root.join("complete.json"))
+        .env("LEAF_LOG", run.root.join("leaves"))
+        .env("WORK", run.root.join("work"))
+        .env(supervise::ENV_REAL_BIN, &run.real)
+        .env(supervise::ENV_DIRECTORY, &run.directory)
+        .stdin(Stdio::null())
+        .output()?;
+    let record = run.one()?;
+    Ok(Some((run, output, record)))
+}
+
+fn leaves(run: &Run) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    Ok(std::fs::read_to_string(run.root.join("leaves"))?
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+/// A stand-in whose inherited scheduling differs from the seed's (here the
+/// driver reniced itself after the spawner started) does not use the seed:
+/// `cbmc` runs in a leaf of its own with the stand-in's niceness.
+#[test]
+fn a_seed_with_other_inherited_attributes_is_not_used() -> Result<(), Box<dyn std::error::Error>> {
+    let script = r#"cut -d' ' -f19 /proc/self/stat > "$LEAF_LOG.nice"; cat "$COMPLETE"; exit 0"#;
+    let Some((run, output, record)) = seeded_run(
+        "reniced",
+        script,
+        "renice -n 5 -p $$ >/dev/null",
+        false,
+        None,
+    )?
+    else {
+        return Ok(());
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{COMPLETE}cbmc 0\n")
+    );
+    let leaves = leaves(&run)?;
+    assert_eq!(leaves.len(), 1);
+    assert!(
+        leaves[0].starts_with("cbmc-") && !leaves[0].starts_with("cbmc-z"),
+        "{leaves:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(run.root.join("leaves.nice"))?.trim(),
+        "5"
+    );
+    assert!(record.supervised, "{record:?}");
+    assert_eq!(supervise::launch::clean(&run.directory), Some(0));
+    Ok(())
+}
+
+/// A seed claimed but not used (here the stand-in's working directory was
+/// removed, so it cannot hand one over) is emptied out of its leaf and the
+/// tool starts on the old path in that same checked leaf, supervised.
+#[test]
+fn a_seed_not_handed_the_tool_falls_back_in_its_leaf() -> Result<(), Box<dyn std::error::Error>> {
+    let script = r#"cat /proc/$PPID/comm > "$LEAF_LOG.parent"; cat "$COMPLETE"; exit 0"#;
+    let prologue = r#"mkdir -p "$WORK" && cd "$WORK" && rmdir "$WORK""#;
+    let Some((run, output, record)) = seeded_run("unused-seed", script, prologue, false, None)?
+    else {
+        return Ok(());
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{COMPLETE}cbmc 0\n")
+    );
+    let leaves = leaves(&run)?;
+    assert_eq!(leaves.len(), 1);
+    assert!(leaves[0].starts_with("cbmc-z"), "{leaves:?}");
+    // The stand-in, not the spawner, started it.
+    assert_eq!(
+        std::fs::read_to_string(run.root.join("leaves.parent"))?.trim(),
+        "cbmc"
+    );
+    assert!(record.supervised, "{record:?}");
+    assert_eq!(record.exit_code, Some(0));
+    assert_eq!(record.leftover_processes, Some(0));
+    let verdict = supervise::verdict::Supervision::load(&run.directory).judge(&run.goto, Some(1));
+    assert!(verdict.clean(), "{verdict:?}");
+    assert_eq!(supervise::launch::clean(&run.directory), Some(0));
     Ok(())
 }

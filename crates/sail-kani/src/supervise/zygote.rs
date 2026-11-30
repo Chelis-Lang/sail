@@ -18,16 +18,27 @@
 //! is the leaf's only process. The spawner is the tool's parent: it reaps it
 //! and sends the raw wait status to the stand-in.
 //!
-//! Anything that fails before the tool starts (no spawner, no ready seed, a
-//! leaf that does not check out, a lost connection) makes the stand-in use
-//! the old path. Anything that fails after (the spawner dies, its status is
-//! lost) leaves the stand-in without an exit status, which is no claim. A
+//! The stand-in trusts only the run's own spawner: the listening socket's
+//! peer credentials must be this user and the pid in `spawner.json`, the
+//! seed must be the spawner's child and the pidfd it sends must be the
+//! seed's. The seed announces the exec on its channel just before it
+//! replaces itself, and the channel is close-on-exec, so the announcement
+//! followed by the end of the stream is positive evidence that the tool
+//! started. A seed reports every failure before that, and exits nonzero.
+//!
+//! Anything that fails before the tool can have started (no spawner, no
+//! ready seed, a leaf or seed that does not check out, a failed hand-over,
+//! a seed that reports a failure or ends without announcing the exec) makes
+//! the stand-in use the old path, in the same leaf once the seed is gone.
+//! Anything after the hand-over that is not that positive evidence (a lost
+//! connection, a timeout, the spawner dying, a lost status) is no claim:
+//! the stand-in kills the tool and records no exit status of its own. A
 //! seed exits as soon as its channel closes, so an unused or abandoned seed
 //! never runs anything.
 
 use std::ffi::OsString;
 use std::io::{Read as _, Write as _};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt as _;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
@@ -45,7 +56,14 @@ use super::cgroup::{Leaf, enter, own};
 const STATE: &str = "spawner.json";
 /// Leaf names of seeds; the suffix is the spawner's counter.
 const LEAF_PREFIX: &str = "cbmc-z";
+/// The bound on a control message.
 const MAX_MESSAGE: usize = 1 << 20;
+/// The bound on the tool's [`Exec`]: its arguments and environment, encoded
+/// as JSON byte arrays (up to four bytes each), well above any `ARG_MAX`. A
+/// larger one is refused by the seed, before the start, so the old path runs.
+const MAX_EXEC: usize = 64 << 20;
+/// A seed's exit code for any failure before it ran the tool.
+const SEED_FAILED: u8 = 125;
 const MAX_SEEDS: usize = 16;
 
 #[derive(Serialize, Deserialize)]
@@ -134,9 +152,14 @@ fn inherit(exec: &Exec) -> Result<(), String> {
     Ok(())
 }
 
+/// What a seed says on its channel after the hand-over.
 #[derive(Serialize, Deserialize)]
-struct Failed {
-    error: String,
+enum Seeded {
+    /// Sent immediately before the exec: the end of the stream after it
+    /// means the tool replaced the seed.
+    Exec,
+    /// The seed did not run the tool and exits.
+    Failed { error: String },
 }
 
 fn send<T: Serialize>(mut stream: &UnixStream, value: &T) -> std::io::Result<()> {
@@ -149,18 +172,30 @@ fn send<T: Serialize>(mut stream: &UnixStream, value: &T) -> std::io::Result<()>
 }
 
 /// One message, or `Ok(None)` at a clean end of stream.
-fn receive<T: serde::de::DeserializeOwned>(mut stream: &UnixStream) -> std::io::Result<Option<T>> {
+fn receive<T: serde::de::DeserializeOwned>(stream: &UnixStream) -> std::io::Result<Option<T>> {
+    receive_bounded(stream, MAX_MESSAGE)
+}
+
+/// [`receive`] with its own bound. An interrupted read is retried: with a
+/// receive timeout set, a stop and continue (job control, a debugger)
+/// interrupts it even without a signal handler.
+fn receive_bounded<T: serde::de::DeserializeOwned>(
+    mut stream: &UnixStream,
+    bound: usize,
+) -> std::io::Result<Option<T>> {
     let mut length = [0_u8; 4];
     let mut read = 0;
     while read < length.len() {
-        match stream.read(&mut length[read..])? {
-            0 if read == 0 => return Ok(None),
-            0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
-            n => read += n,
+        match stream.read(&mut length[read..]) {
+            Ok(0) if read == 0 => return Ok(None),
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => read += n,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
         }
     }
     let length = u32::from_le_bytes(length) as usize;
-    if length > MAX_MESSAGE {
+    if length > bound {
         return Err(std::io::Error::other("message exceeds its bound"));
     }
     let mut bytes = vec![0_u8; length];
@@ -174,12 +209,17 @@ fn send_fds(stream: &UnixStream, fds: &[BorrowedFd<'_>]) -> std::io::Result<()> 
     if !control.push(rustix::net::SendAncillaryMessage::ScmRights(fds)) {
         return Err(std::io::Error::other("too many descriptors"));
     }
-    let sent = rustix::net::sendmsg(
-        stream,
-        &[std::io::IoSlice::new(b"F")],
-        &mut control,
-        rustix::net::SendFlags::NOSIGNAL,
-    )?;
+    let sent = loop {
+        match rustix::net::sendmsg(
+            stream,
+            &[std::io::IoSlice::new(b"F")],
+            &mut control,
+            rustix::net::SendFlags::NOSIGNAL,
+        ) {
+            Err(rustix::io::Errno::INTR) => {}
+            sent => break sent?,
+        }
+    };
     if sent == 1 {
         Ok(())
     } else {
@@ -191,12 +231,17 @@ fn receive_fds(stream: &UnixStream, count: usize) -> std::io::Result<Vec<OwnedFd
     let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
     let mut control = rustix::net::RecvAncillaryBuffer::new(&mut space);
     let mut byte = [0_u8; 1];
-    let received = rustix::net::recvmsg(
-        stream,
-        &mut [std::io::IoSliceMut::new(&mut byte)],
-        &mut control,
-        rustix::net::RecvFlags::CMSG_CLOEXEC,
-    )?;
+    let received = loop {
+        match rustix::net::recvmsg(
+            stream,
+            &mut [std::io::IoSliceMut::new(&mut byte)],
+            &mut control,
+            rustix::net::RecvFlags::CMSG_CLOEXEC,
+        ) {
+            Err(rustix::io::Errno::INTR) => {}
+            received => break received?,
+        }
+    };
     let mut fds = Vec::new();
     for message in control.drain() {
         if let rustix::net::RecvAncillaryMessage::ScmRights(received) = message {
@@ -560,21 +605,33 @@ pub(super) fn seed(args: &[OsString]) -> ExitCode {
     };
     let channel = UnixStream::from(channel);
     if enter(Path::new(leaf), 0).is_err() || (&channel).write_all(b"R").is_err() {
-        return ExitCode::from(1);
+        return ExitCode::from(SEED_FAILED);
     }
-    let Ok(Some(exec)) = receive::<Exec>(&channel) else {
-        return ExitCode::SUCCESS;
+    // Every exit before the exec reports why (when anyone is listening)
+    // and is nonzero, so it can never pass for the tool's.
+    let failed = |error: String| {
+        let _ = send(&channel, &Seeded::Failed { error });
+        ExitCode::from(SEED_FAILED)
     };
-    let Ok(fds) = receive_fds(&channel, 3) else {
-        return ExitCode::from(1);
+    let exec = match receive_bounded::<Exec>(&channel, MAX_EXEC) {
+        Ok(Some(exec)) => exec,
+        // Not claimed, or abandoned before the hand-over.
+        Ok(None) => return ExitCode::from(SEED_FAILED),
+        Err(error) => return failed(format!("the tool was not received: {error}")),
+    };
+    let fds = match receive_fds(&channel, 3) {
+        Ok(fds) => fds,
+        Err(error) => return failed(format!("the descriptors were not received: {error}")),
     };
     let mut fds = fds.into_iter();
     let (Some(stdin), Some(stdout), Some(stderr)) = (fds.next(), fds.next(), fds.next()) else {
-        return ExitCode::from(1);
+        return failed("the descriptors were not received".into());
     };
     if let Err(error) = inherit(&exec) {
-        let _ = send(&channel, &Failed { error });
-        return ExitCode::from(127);
+        return failed(error);
+    }
+    if send(&channel, &Seeded::Exec).is_err() {
+        return ExitCode::from(SEED_FAILED);
     }
     let error = Command::new(&exec.program)
         .arg0(&exec.arg0)
@@ -586,13 +643,7 @@ pub(super) fn seed(args: &[OsString]) -> ExitCode {
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr))
         .exec();
-    let _ = send(
-        &channel,
-        &Failed {
-            error: error.to_string(),
-        },
-    );
-    ExitCode::from(127)
+    failed(error.to_string())
 }
 
 /// A seed a stand-in claimed, checked and not yet started.
@@ -619,12 +670,66 @@ fn shown_memory_max(memory_max: u64) -> String {
     (memory_max / page * page).to_string()
 }
 
+/// A `Name:` field of `/proc/<pid>/status` (`self` for this process).
+fn status_field(pid: &str, name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    text.lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
+        .map(|value| value.trim().to_owned())
+}
+
+/// The scheduling and placement attributes a child inherits but the
+/// hand-over does not carry: nice value, real-time priority and policy,
+/// OOM score adjustment, and allowed CPUs and memory nodes. A seed whose
+/// attributes differ from the stand-in's is not used.
+fn inherited(pid: &str) -> Option<Vec<String>> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Fields after the command name, which may hold spaces: field 3 first.
+    let fields: Vec<&str> = stat
+        .get(stat.rfind(')')? + 1..)?
+        .split_whitespace()
+        .collect();
+    let mut values: Vec<String> = [16, 37, 38]
+        .into_iter()
+        .map(|index| fields.get(index).map(|value| (*value).to_owned()))
+        .collect::<Option<_>>()?;
+    values.push(read_value(Path::new(&format!(
+        "/proc/{pid}/oom_score_adj"
+    )))?);
+    values.push(status_field(pid, "Cpus_allowed_list")?);
+    values.push(status_field(pid, "Mems_allowed_list")?);
+    Some(values)
+}
+
+/// The pid a pidfd refers to, from its `fdinfo`.
+fn pidfd_pid(pidfd: &OwnedFd) -> Option<u32> {
+    let text = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", pidfd.as_raw_fd())).ok()?;
+    text.lines()
+        .find_map(|line| line.strip_prefix("Pid:"))
+        .and_then(|value| value.trim().parse().ok())
+}
+
+/// Whether the peer of `connection` is the spawner `spawner.json` names:
+/// this user, and that pid. Anyone may bind an abstract name once the
+/// spawner is gone; only the spawner may be trusted with the tool.
+fn is_spawner(connection: &UnixStream, state: &State) -> bool {
+    rustix::net::sockopt::socket_peercred(connection).is_ok_and(|credentials| {
+        credentials.uid == rustix::process::getuid()
+            && u32::try_from(credentials.pid.as_raw_nonzero().get()) == Ok(state.pid)
+    })
+}
+
 /// Claim a ready seed for a `cbmc` process, or `None` (use the old path).
-/// The seed's leaf must be a fresh `cbmc-z` leaf of this run's scope with
-/// the run's limit, swap off and group OOM kill, holding only the seed.
+/// The peer must be the run's spawner, the seed its child, and the seed's
+/// leaf a fresh `cbmc-z` leaf of this run's scope with the run's limit, swap
+/// off and group OOM kill, holding only the seed, which must have the
+/// stand-in's inherited attributes.
 pub(super) fn claim(directory: &Path, root: &Path, memory_max: u64) -> Option<Claim> {
     let state: State = super::read_json(&directory.join(STATE)).ok()?;
     let connection = UnixStream::connect_addr(&abstract_address(&state.socket).ok()?).ok()?;
+    if !is_spawner(&connection, &state) {
+        return None;
+    }
     let timeout = Some(Duration::from_secs(5));
     connection.set_read_timeout(timeout).ok()?;
     send(&connection, &Request::Claim).ok()?;
@@ -640,11 +745,15 @@ pub(super) fn claim(directory: &Path, root: &Path, memory_max: u64) -> Option<Cl
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with(LEAF_PREFIX));
     let swap = leaf.join("memory.swap.max");
+    let seed = pid.to_string();
     let checked = fresh
+        && pidfd_pid(&pidfd) == Some(pid)
+        && status_field(&seed, "PPid") == Some(state.pid.to_string())
         && read_value(&leaf.join("memory.max")) == Some(shown_memory_max(memory_max))
         && read_value(&leaf.join("memory.oom.group")).as_deref() == Some("1")
         && (!swap.exists() || read_value(&swap).as_deref() == Some("0"))
-        && read_value(&leaf.join("cgroup.procs")) == Some(pid.to_string());
+        && read_value(&leaf.join("cgroup.procs")) == Some(seed.clone())
+        && inherited(&seed).is_some_and(|seed| inherited("self") == Some(seed));
     if !checked {
         // Dropping the channel ends the seed.
         return None;
@@ -666,8 +775,23 @@ pub(super) struct Started {
     connection: UnixStream,
 }
 
+/// Why a seeded start did not give a running tool.
+pub(super) enum Failure {
+    /// The tool did not start and never will: the seed failed, said so or
+    /// ended without announcing the exec. The caller empties the seed's
+    /// leaf and may use the old path.
+    NotStarted(std::io::Error),
+    /// The tool may have started: after the hand-over, there was no
+    /// positive evidence either way. The caller kills it and makes no claim.
+    Lost(Started, std::io::Error),
+}
+
 impl Claim {
     /// Hand the seed the tool and wait until it has replaced itself.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure`] says whether the tool can have started.
     pub(super) fn start(
         self,
         program: &Path,
@@ -675,35 +799,64 @@ impl Claim {
         args: &[OsString],
         env: Vec<(OsString, OsString)>,
         stdio: [BorrowedFd<'_>; 3],
-    ) -> std::io::Result<Started> {
-        let exec = Exec {
-            program: program.as_os_str().to_owned(),
-            arg0: name.into(),
-            args: args.to_vec(),
-            env,
-            cwd: std::env::current_dir()?,
-            limits: RESOURCES
-                .into_iter()
-                .map(|resource| {
-                    let limit = rustix::process::getrlimit(resource);
-                    (limit.current, limit.maximum)
-                })
-                .collect(),
-            umask: own_umask()?,
+    ) -> Result<Started, Failure> {
+        let handed = (|| {
+            let exec = Exec {
+                program: program.as_os_str().to_owned(),
+                arg0: name.into(),
+                args: args.to_vec(),
+                env,
+                cwd: std::env::current_dir()?,
+                limits: RESOURCES
+                    .into_iter()
+                    .map(|resource| {
+                        let limit = rustix::process::getrlimit(resource);
+                        (limit.current, limit.maximum)
+                    })
+                    .collect(),
+                umask: own_umask()?,
+            };
+            send(&self.channel, &exec)?;
+            // The seed cannot run anything before it has the descriptors.
+            send_fds(&self.channel, &stdio)?;
+            self.channel.set_read_timeout(Some(Duration::from_secs(30)))
+        })();
+        if let Err(error) = handed {
+            return Err(Failure::NotStarted(error));
+        }
+        let Self {
+            pid,
+            channel,
+            pidfd,
+            connection,
+            ..
+        } = self;
+        let started = Started {
+            pid,
+            pidfd,
+            connection,
         };
-        send(&self.channel, &exec)?;
-        send_fds(&self.channel, &stdio)?;
-        self.channel
-            .set_read_timeout(Some(Duration::from_secs(30)))?;
-        // The seed's copy of the channel is close-on-exec: the end of the
-        // stream means the tool replaced it.
-        match receive::<Failed>(&self.channel)? {
-            None => Ok(Started {
-                pid: self.pid,
-                pidfd: self.pidfd,
-                connection: self.connection,
-            }),
-            Some(failed) => Err(std::io::Error::other(failed.error)),
+        let failed = |error: String| std::io::Error::other(format!("seed: {error}"));
+        match receive::<Seeded>(&channel) {
+            Ok(Some(Seeded::Exec)) => {}
+            Ok(Some(Seeded::Failed { error })) => return Err(Failure::NotStarted(failed(error))),
+            Ok(None) => {
+                return Err(Failure::NotStarted(failed(
+                    "ended before running the tool".into(),
+                )));
+            }
+            Err(error) => return Err(Failure::Lost(started, error)),
+        }
+        // The seed's copy of the channel is close-on-exec: after the
+        // announcement, the end of the stream means the tool replaced it.
+        match receive::<Seeded>(&channel) {
+            Ok(None) => Ok(started),
+            Ok(Some(Seeded::Failed { error })) => Err(Failure::NotStarted(failed(error))),
+            Ok(Some(Seeded::Exec)) => Err(Failure::Lost(
+                started,
+                std::io::Error::other("unexpected seed message"),
+            )),
+            Err(error) => Err(Failure::Lost(started, error)),
         }
     }
 }
@@ -782,11 +935,180 @@ pub fn stop(directory: &Path) -> bool {
 mod tests {
     use super::*;
 
+    type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+    fn scratch(name: &str) -> Result<PathBuf> {
+        let directory = std::env::temp_dir().join(format!(
+            "sail-kani-zygote-{name}-{}-{}",
+            std::process::id(),
+            super::super::unix_ms()
+        ));
+        std::fs::create_dir_all(&directory)?;
+        Ok(directory)
+    }
+
+    /// A listener on a fresh abstract name that answers one connection
+    /// with `Reply::None`, returning whether it was asked for a seed.
+    fn impostor(name: &str) -> Result<std::thread::JoinHandle<bool>> {
+        let listener = UnixListener::bind_addr(&abstract_address(name)?)?;
+        Ok(std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return false;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let asked = matches!(receive::<Request>(&stream), Ok(Some(Request::Claim)));
+            let _ = send(&stream, &Reply::None);
+            asked
+        }))
+    }
+
+    fn claims_from(state_pid: u32, label: &str) -> Result<bool> {
+        let directory = scratch(label)?;
+        let name = format!(
+            "sail-kani-test-{label}-{}-{}",
+            std::process::id(),
+            super::super::unix_ms()
+        );
+        let listener = impostor(&name)?;
+        let state = State {
+            pid: state_pid,
+            socket: name,
+        };
+        std::fs::write(directory.join(STATE), serde_json::to_vec(&state)?)?;
+        assert!(claim(&directory, &directory, 1 << 30).is_none());
+        let asked = listener.join().map_err(|_| "impostor panicked")?;
+        std::fs::remove_dir_all(&directory)?;
+        Ok(asked)
+    }
+
+    /// Whoever holds the abstract name but is not the spawner `spawner.json`
+    /// names is never asked for a seed, so it never gets the tool, its
+    /// descriptors or the right to report its status.
+    #[test]
+    fn only_the_named_spawner_is_asked_for_a_seed() -> Result {
+        assert!(!claims_from(std::os::unix::process::parent_id(), "other")?);
+        // The same listener as the named spawner is asked.
+        assert!(claims_from(std::process::id(), "self")?);
+        Ok(())
+    }
+
     #[test]
     fn the_checked_memory_limit_is_the_kernels_page_rounded_one() {
         let page = u64::try_from(rustix::param::page_size()).unwrap_or(4096);
         assert_eq!(shown_memory_max(64 << 20), (64_u64 << 20).to_string());
         assert_eq!(shown_memory_max((64 << 20) + 1), (64_u64 << 20).to_string());
         assert_eq!(shown_memory_max(3 * page - 1), (2 * page).to_string());
+    }
+
+    /// What a fake seed does after receiving the tool and its descriptors.
+    #[derive(Clone, Copy)]
+    enum Behaviour {
+        /// Closes the channel without a word (it died before the exec).
+        Vanish,
+        Fail,
+        /// Announces the exec, then the channel ends (the exec happened).
+        Exec,
+        /// Announces the exec, then fails it.
+        ExecFails,
+        /// Announces the exec, then says something that is not evidence.
+        Garbage,
+    }
+
+    fn start_with(behaviour: Behaviour) -> Result<std::result::Result<Started, Failure>> {
+        let (ours, theirs) = UnixStream::pair()?;
+        let (connection, _spawner) = UnixStream::pair()?;
+        let mut child = Command::new("sleep").arg("30").spawn()?;
+        let pid = i32::try_from(child.id())?;
+        let pidfd = rustix::process::pidfd_open(
+            rustix::process::Pid::from_raw(pid).ok_or("pid")?,
+            rustix::process::PidfdFlags::empty(),
+        )?;
+        let seed = std::thread::spawn(move || -> std::io::Result<bool> {
+            let exec = receive_bounded::<Exec>(&theirs, MAX_EXEC)?;
+            let fds = receive_fds(&theirs, 3)?;
+            match behaviour {
+                Behaviour::Vanish => {}
+                Behaviour::Fail => send(&theirs, &Seeded::Failed { error: "no".into() })?,
+                Behaviour::Exec => send(&theirs, &Seeded::Exec)?,
+                Behaviour::ExecFails => {
+                    send(&theirs, &Seeded::Exec)?;
+                    send(
+                        &theirs,
+                        &Seeded::Failed {
+                            error: "exec".into(),
+                        },
+                    )?;
+                }
+                Behaviour::Garbage => {
+                    send(&theirs, &Seeded::Exec)?;
+                    send(&theirs, &Seeded::Exec)?;
+                }
+            }
+            Ok(exec.is_some_and(|exec| exec.args == [OsString::from("a")]) && fds.len() == 3)
+        });
+        let claim = Claim {
+            pid: child.id(),
+            leaf: PathBuf::new(),
+            channel: ours,
+            pidfd,
+            connection,
+        };
+        let null = std::fs::File::open("/dev/null")?;
+        let started = claim.start(
+            Path::new("/bin/true"),
+            "cbmc",
+            &[OsString::from("a")],
+            Vec::new(),
+            [null.as_fd(), null.as_fd(), null.as_fd()],
+        );
+        let handed = seed.join().map_err(|_| "seed panicked")??;
+        assert!(handed);
+        if let Err(Failure::Lost(started, _)) = &started {
+            started.kill();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        Ok(started)
+    }
+
+    /// Only the announcement followed by the end of the channel is a start;
+    /// a seed that ends silently or reports a failure did not run the tool,
+    /// and anything else after the hand-over is lost, never a fallback.
+    #[test]
+    fn only_an_announced_exec_is_a_start() -> Result {
+        assert!(start_with(Behaviour::Exec)?.is_ok());
+        for behaviour in [Behaviour::Vanish, Behaviour::Fail, Behaviour::ExecFails] {
+            assert!(matches!(
+                start_with(behaviour)?,
+                Err(Failure::NotStarted(_))
+            ));
+        }
+        assert!(matches!(
+            start_with(Behaviour::Garbage)?,
+            Err(Failure::Lost(..))
+        ));
+        Ok(())
+    }
+
+    /// With a receive timeout set, a stop and continue interrupts a blocked
+    /// read even without a signal handler; the read is retried.
+    #[test]
+    fn a_stop_and_continue_does_not_break_a_receive() -> Result {
+        let (ours, theirs) = UnixStream::pair()?;
+        ours.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let pid = std::process::id();
+        let mut signals = Command::new("sh")
+            .arg("-c")
+            .arg(format!("sleep 0.2; kill -STOP {pid}; kill -CONT {pid}"))
+            .spawn()?;
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(800));
+            send(&theirs, &Reply::Stopped)
+        });
+        let received = receive::<Reply>(&ours);
+        signals.wait()?;
+        sender.join().map_err(|_| "sender panicked")??;
+        assert!(matches!(received?, Some(Reply::Stopped)));
+        Ok(())
     }
 }

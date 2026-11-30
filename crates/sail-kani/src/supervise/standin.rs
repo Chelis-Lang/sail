@@ -689,25 +689,10 @@ impl<'a> Session<'a> {
     ) -> std::io::Result<(Running, Option<Box<dyn std::io::Read + Send>>)> {
         #[cfg(target_os = "linux")]
         if let Some(seed) = self.seed.take() {
-            use std::os::fd::AsFd as _;
-            let (reader, writer) = std::io::pipe()?;
-            let mut env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-            if self.record.fault_substituted {
-                env.push(("SAIL_KANI_FAULT_REAL".into(), self.real.clone().into()));
+            match self.start_seeded(seed, stderr.as_ref()) {
+                Ok(spawned) => return Ok(spawned),
+                Err(error) => self.after_unused_seed(&error)?,
             }
-            let stdin = std::io::stdin();
-            let stderr_fd = stderr.as_ref().map_or_else(
-                || std::io::stderr().as_fd().try_clone_to_owned(),
-                |writer| writer.as_fd().try_clone_to_owned(),
-            )?;
-            let started = seed.start(
-                &self.program,
-                self.tool,
-                self.actual_args(),
-                env,
-                [stdin.as_fd(), writer.as_fd(), stderr_fd.as_fd()],
-            )?;
-            return Ok((Running::Seeded(started), Some(Box::new(reader))));
         }
         let stderr = stderr.map_or_else(Stdio::inherit, Stdio::from);
         let local = |result: std::io::Result<Child>| {
@@ -752,6 +737,70 @@ impl<'a> Session<'a> {
         local(self.command(stderr).spawn())
     }
 
+    /// Start the tool from the claimed seed. `Err` means it did not start
+    /// and never will. After the hand-over, anything but positive evidence
+    /// of the start kills the tool and leaves it unsupervised (no claim).
+    #[cfg(target_os = "linux")]
+    fn start_seeded(
+        &mut self,
+        seed: super::zygote::Claim,
+        stderr: Option<&std::io::PipeWriter>,
+    ) -> std::io::Result<(Running, Option<Box<dyn std::io::Read + Send>>)> {
+        use std::os::fd::AsFd as _;
+        let (reader, writer) = std::io::pipe()?;
+        let mut env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        if self.record.fault_substituted {
+            env.push(("SAIL_KANI_FAULT_REAL".into(), self.real.clone().into()));
+        }
+        let stdin = std::io::stdin();
+        let stderr_fd = stderr.map_or_else(
+            || std::io::stderr().as_fd().try_clone_to_owned(),
+            |writer| writer.as_fd().try_clone_to_owned(),
+        )?;
+        let started = seed.start(
+            &self.program,
+            self.tool,
+            self.actual_args(),
+            env,
+            [stdin.as_fd(), writer.as_fd(), stderr_fd.as_fd()],
+        );
+        let started = match started {
+            Ok(started) => started,
+            Err(super::zygote::Failure::NotStarted(error)) => return Err(error),
+            Err(super::zygote::Failure::Lost(started, error)) => {
+                started.kill();
+                if let Some(leaf) = &self.leaf {
+                    leaf.kill();
+                }
+                self.record.supervised = false;
+                self.record.unsupervised.push(format!(
+                    "the start of {} from a seed was not confirmed: {error}",
+                    self.program.display()
+                ));
+                started
+            }
+        };
+        Ok((Running::Seeded(started), Some(Box::new(reader))))
+    }
+
+    /// A claimed seed did not run the tool: empty its leaf (now the
+    /// stand-in's, with the same checked limits and still this process's
+    /// admission) and use the old path in it. `Err` if it cannot be emptied.
+    #[cfg(target_os = "linux")]
+    fn after_unused_seed(&mut self, error: &std::io::Error) -> std::io::Result<()> {
+        let drained = self
+            .leaf
+            .as_ref()
+            .is_some_and(|leaf| leaf.drain(Duration::from_secs(5)));
+        if !drained {
+            return Err(std::io::Error::other(format!(
+                "the seed's leaf could not be emptied after: {error}"
+            )));
+        }
+        self.home = Some(super::cgroup::own().map_err(std::io::Error::other)?);
+        Ok(())
+    }
+
     fn run(mut self) -> ExitCode {
         if matches!(self.plan, Plan::Hit { .. }) {
             return self.replay();
@@ -776,8 +825,15 @@ impl<'a> Session<'a> {
                 self.record
                     .unsupervised
                     .push(format!("cannot start {}: {error}", self.program.display()));
+                // Nothing of this stand-in's can be running, but whatever
+                // holds a leaf that cannot be emptied is not run beside.
                 #[cfg(target_os = "linux")]
-                self.release_leaf();
+                if !self.release_leaf() {
+                    self.record
+                        .unsupervised
+                        .push("its leaf could not be emptied".into());
+                    return self.finish(None, None);
+                }
                 let _ = store(&self.path, &finished(self.record.clone()));
                 return exec(&self.real, self.tool, self.args);
             }
@@ -961,11 +1017,14 @@ impl<'a> Session<'a> {
     }
 
     #[cfg(target_os = "linux")]
-    fn release_leaf(&mut self) {
-        if let Some(leaf) = self.leaf.take() {
-            leaf.drain(Duration::from_secs(5));
-            leaf.remove();
-        }
+    /// Empty and remove the leaf. Whether it was emptied (or there was none).
+    fn release_leaf(&mut self) -> bool {
+        let Some(leaf) = self.leaf.take() else {
+            return true;
+        };
+        let drained = leaf.drain(Duration::from_secs(5));
+        leaf.remove();
+        drained
     }
 
     fn finish(
@@ -983,7 +1042,7 @@ impl<'a> Session<'a> {
             self.record.memory_peak_bytes = leaf.peak();
         }
         #[cfg(target_os = "linux")]
-        self.release_leaf();
+        let _ = self.release_leaf();
         self.ticket = None;
         self.record.exit_code = status.and_then(|status| status.code());
         self.record.signal = status.and_then(|status| status.signal());
