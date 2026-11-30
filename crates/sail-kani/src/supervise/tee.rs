@@ -2,8 +2,9 @@
 //! private copy beside it.
 //!
 //! The forwarding thread reads a chunk, writes all of it to the driver, and
-//! only then hands it to the evidence thread through a bounded queue; the
-//! evidence thread hashes and spools it and returns the buffer for reuse. So
+//! only then hands a copy of the bytes read to the evidence thread through a
+//! bounded queue; the evidence thread hashes and spools it and returns the
+//! buffer for reuse. So
 //! the driver gets every byte first and in order, and CBMC no longer waits for
 //! the digest or the spool write. The queue applies back-pressure, never
 //! drops a chunk. Any failure of the evidence side (no thread, a closed
@@ -66,7 +67,7 @@ pub(super) fn evidence<S: Write>(
                 {
                     spool = None;
                 }
-                chunk.resize(CHUNK, 0);
+                chunk.clear();
                 let _ = spare.send(chunk);
             }
         }
@@ -136,16 +137,16 @@ where
     teed
 }
 
-/// A buffer for the next read: one the evidence thread is done with, or a
-/// new one. `None` when none can be allocated.
-fn next_buffer(spare: &Receiver<Vec<u8>>) -> Option<Vec<u8>> {
-    if let Ok(buffer) = spare.try_recv() {
-        return Some(buffer);
-    }
-    let mut buffer = Vec::new();
-    buffer.try_reserve_exact(CHUNK).ok()?;
-    buffer.resize(CHUNK, 0);
-    Some(buffer)
+/// A chunk holding a copy of `bytes`: a buffer the evidence thread is done
+/// with, or a new one. Only the bytes read are copied; a returned buffer is
+/// never refilled to its full size, so a short pipe read costs its own length,
+/// not [`CHUNK`]. `None` when no buffer can be allocated.
+fn next_chunk(spare: &Receiver<Vec<u8>>, bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut chunk = spare.try_recv().unwrap_or_default();
+    chunk.clear();
+    chunk.try_reserve_exact(CHUNK.max(bytes.len())).ok()?;
+    chunk.extend_from_slice(bytes);
+    Some(chunk)
 }
 
 fn write<W: Write>(sink: &mut W, bytes: &[u8], flush_each: bool) -> bool {
@@ -189,13 +190,11 @@ fn threaded<R: Read, W: Write, S>(
         let Some(queue) = sender.as_ref() else {
             continue;
         };
-        let Some(mut chunk) = next_buffer(spare) else {
+        let Some(chunk) = next_chunk(spare, &buffer[..count]) else {
             *lost = Some("cannot allocate an output evidence buffer".into());
             sender = None;
             continue;
         };
-        std::mem::swap(&mut buffer, &mut chunk);
-        chunk.truncate(count);
         if queue.send(Message::Chunk(chunk)).is_err() {
             *lost = Some("the output evidence thread stopped".into());
             sender = None;
