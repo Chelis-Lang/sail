@@ -1034,6 +1034,7 @@ fn driver_command(
                 &supervised.directory,
                 &stage.driver(),
                 supervised.budget,
+                spawner_seeds(request),
             )
             .map_err(refuse)?;
             command.env_clear();
@@ -1048,6 +1049,22 @@ fn driver_command(
             Ok((command, false))
         }
     }
+}
+
+/// Seeds the CBMC spawner keeps ready: one per job, at most 16. Setting
+/// `SAIL_KANI_SPAWNER=0` turns the spawner off.
+fn spawner_seeds(request: &Request<'_>) -> usize {
+    if std::env::var_os("SAIL_KANI_SPAWNER").is_some_and(|value| value == "0") {
+        return 0;
+    }
+    let jobs = match request.jobs {
+        None => 1,
+        Some(Jobs::Count(count)) => usize::try_from(count.get()).unwrap_or(16),
+        Some(Jobs::Default) => {
+            std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+        }
+    };
+    jobs.clamp(1, 16)
 }
 
 /// Key the request for receipts. `Err` is the status of a run that can use
