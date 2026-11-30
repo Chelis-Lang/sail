@@ -164,6 +164,10 @@ determinism claim is re-validated on the Mac.
   and publishing uses `renamex_np(RENAME_EXCL)` with no check-then-rename
   fallback.
 - Signed CI receipts on macOS runners are out of scope for v0.4.0.
+- The mechanisms' tests, the platform facts they rely on (a zombie's
+  lifetime footprint is readable; `killpg` on a zombie-only group is
+  `EPERM`) and Kani's harness-timeout `SIGKILL` are recorded in
+  [Kani on macOS arm64](../validation/kani-macos.md).
 - Qualification on an EC2 Mac must show: fault injection (OOM, leftovers with
   and without `setpgid`, hang, `SIGSEGV`, abort, exit 3, an external `kill -9`
   and an unreadable record) never clean; Kani conformance against the stock

@@ -109,3 +109,4 @@ records what Sail kept and why); other experimental surfaces remain maintained.
 - [Kani conformance](validation/kani-conformance.md): Sail's Kani backend against direct Kani on the fast corpus, and the fault arm.
 - [Signed Kani CI receipts](validation/kani-signed-ci.md) records the fixed-layout fresh-runner gate and its qualification status.
 - [Kani integrity supervision](validation/kani-supervision.md): the fault arm with the supervisor active, and S6's mixed set under a 32 GiB cap.
+- [Kani on macOS arm64](validation/kani-macos.md): process-group supervision, sampled memory and the run sweep on an EC2 Mac.

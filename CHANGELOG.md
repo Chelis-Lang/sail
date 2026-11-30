@@ -9,6 +9,8 @@ semantic versioning once the API is published.
 
 - Experimental Kani checks start about 100 ms sooner on cold runs: Sail lists the tool stage on several threads, hashes the supervisor and probes cgroup delegation beside the stage check, skips revalidating unchanged manifest bytes after a run, wakes on the driver's exit instead of polling, and no longer syncs the harness-duration record. Verdicts, CBMC arguments, forwarded bytes and store and receipt keys are unchanged.
 
+- Experimental Kani checks build and are supervised on native macOS arm64: each tool runs in its own process group with kqueue fork tracking, leftovers and the deadline reach the whole tree, and memory is the sampled physical footprint with the tool's lifetime peak. A record whose leftover count was not observed is no claim on every platform. The macOS runtime pins (`sail-kani-0.68.0-3`) are pending, so setup and checks there refuse until they land; setup needs Python 3.11 or newer (`SAIL6308`) ([ADR 0196](docs/decisions/0196-macos-kani-supervision.md), [guide](docs/kani.md#macos-arm64)). Linux records, store keys, receipts and verdicts are unchanged.
+
 - Experimental Kani checks label a harness that Kani's `--harness-timeout` stopped as the no-claim outcome `timeout`, as Kani reports it, instead of `crash` ([ADR 0182](docs/decisions/0182-kani-integrity-supervision.md)).
 
 - Update the shared-cache signature dependencies to address [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html). Existing signed entries remain compatible.

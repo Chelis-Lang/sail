@@ -2,7 +2,10 @@
 
 This candidate is under qualification for v0.4.0. It is absent from every
 published release and is not yet selected. Check the installed help before use.
-The pinned original Kani backend currently supports native Linux x86-64.
+The pinned original Kani backend supports native Linux x86-64. Native macOS
+arm64 builds and supervises Kani the same way, but its fork bundle
+(`sail-kani-0.68.0-3`) is not yet pinned, so setup and checks there refuse
+until it is ([macOS](#macos-arm64)).
 
 Prepare the original tools with Python 3.11 or newer available:
 
@@ -128,7 +131,8 @@ CBMC processes start only when their previous peak fits the budget, longest
 first. Sizes take `K`, `M`, `G` or `T`. Where delegation is unavailable, for
 example in a container, Sail prints `warning[SAIL6342]` and supervises
 everything except memory. On a host without a login session, run
-`loginctl enable-linger` once so the user manager runs.
+`loginctl enable-linger` once so the user manager runs. On macOS memory is
+sampled instead ([macOS](#macos-arm64)).
 
 The first check after setup hashes the staged tools and Rust payload once and
 records them in a private manifest. Later checks compare file metadata and
@@ -158,7 +162,8 @@ measurements to choose a pinned SAT solver for an unannotated harness
 ([ADR 0192](decisions/0192-kani-remembered-best.md)). A run with this flag and
 an explicit `--solver` measures the explicit solver. Train each solver you
 want to consider, including the ordinary solver, with the same selection,
-arguments and resource limits. Run on a host with delegated memory cgroups.
+arguments and resource limits. Run on a host with delegated memory cgroups,
+or on macOS.
 
 ```sh
 sail verify --backend kani --harness proof --solver-policy remembered-best --solver cadical
@@ -348,13 +353,40 @@ Kani mode requires its own explicit options and refuses Verus engine, portfolio,
 background and forwarded options. `sail verify` without `--backend kani` keeps the
 Verus workflow. Generated
 harnesses (`autoharness`) and concrete playback are unsupported. Native Linux CLI/direct-pilot,
-package and extension gates pass; Mac build validation and
-release adoption remain pending.
+package and extension gates pass. macOS supervision passes its tests on an EC2
+Mac ([record](validation/kani-macos.md)); its runtime pins, Mac conformance
+and release adoption remain pending.
 See [the run-modes record](validation/kani-run-modes.md), [the batch record](validation/kani-batch.md), [the fork record](validation/kani-fork.md),
 [the original-driver record](validation/kani-original-driver.md) and
 [payload preparation](validation/kani-payload-installation.md) for component
 results and their limits.
 
+
+## macOS arm64
+
+macOS has no cgroups and no child subreaper, so supervision there uses other
+mechanisms with the same rule: a harness gets a result only with positive
+evidence for each process ([ADR 0196](decisions/0196-macos-kani-supervision.md)).
+
+- Each `cbmc` and `goto-instrument` process runs in its own process group,
+  and Sail follows every fork with a kqueue, including processes that leave
+  the group with `setsid`. Leftover processes and the deadline's kill reach
+  the whole tree; a process whose identity cannot be confirmed is never
+  signalled, and a sweep that cannot finish is no claim.
+- Memory is sampled: every 200 ms (50 ms near the limit) Sail sums the
+  physical footprint of the tool's processes and ends the tree above
+  `--harness-memory-max`. After exit the tool's own lifetime peak is also
+  checked, so a spike between samples still marks the harness out of memory.
+  A spike in another descendant between samples can be missed, and swap
+  cannot be turned off per process. A failed read is no claim. A kernel kill
+  (jetsam) is a crash.
+- The result store and `remembered-best` work as with delegated cgroups.
+- Signed CI receipts are Linux-only.
+
+`sail engine install --backend kani` needs Python 3.11 or newer as `python3`
+(`SAIL6308`); the Command Line Tools ship 3.9, so install one from python.org
+or Homebrew. Building `sail-solve` from source on macOS needs libclang from the
+Command Line Tools.
 
 ## Recorded harness health
 
@@ -367,7 +399,7 @@ result and its assumptions.
 |---|---|
 | `native_harness_ms` and `native_harness_source` | Kani's reported batch-harness duration and its origin. Single-harness runs may only have the supervisor's CBMC time. |
 | `cbmc_ms` and `cbmc_source` | Supervised CBMC timing, excluding time spent waiting for memory admission. For a reused result, `receipt_original` or `result_store_original` identifies the original measurement. `this_run` identifies a fresh measurement. |
-| `peak_memory_bytes` and `peak_memory_source` | Observed CBMC peak, from the delegated cgroup or sampled process RSS. Sampling can miss peaks. The same `cbmc_source` identifies when it was measured. |
+| `peak_memory_bytes` and `peak_memory_source` | Observed CBMC peak, from the delegated cgroup, sampled process RSS, or on macOS the sampled physical footprint (`sampled_footprint`). Sampling can miss peaks. The same `cbmc_source` identifies when it was measured. |
 | `harness_timeout_ms` and `near_harness_timeout` | Explicit per-harness Kani timeout and whether fresh measured CBMC time reached 90% of a positive limit. An explicit zero stays in the recorded limit and has no proximity indicator. Sail's process deadline and time in the MCP call are separate measurements. Reuse gives no fresh estimate. |
 | `timeout_observed` and `timeout_observed_sources` | True when the Kani export or Sail supervision reports a timeout. Sources list `kani_export`, `supervision`, or both. False indicates an admitted completion. Null indicates a refusal with no recorded timeout. |
 | `unwind`, `failed_unwind_checks` and `unwind_headroom` | Declared unwind bound and source when present, and the count of failed native unwind checks when admitted. A mixed assertion and unwind failure still reports a counterexample. `unwind_headroom` is always null: there is no near-bound indicator yet. |
@@ -383,9 +415,9 @@ its evidence tier remains null.
 ## Experimental MCP tools
 
 These tools are experimental and unadvertised until the Kani release gates
-pass. `sail mcp` lists `kani_verify` and `kani_health` only on Linux x86-64,
-the one platform with a Kani backend; elsewhere they are absent from
-`tools/list` and unknown to `tools/call`. Use the native Linux x86-64 source
+pass. `sail mcp` lists `kani_verify` and `kani_health` only on native Linux
+x86-64 and macOS arm64, the platforms with a Kani backend; elsewhere they are
+absent from `tools/list` and unknown to `tools/call`. Use the native source
 candidate with its pinned Kani installation.
 These are separate from the Verus tools and share the same Kani execution path
 as the CLI. For example, pass these arguments to `kani_verify`.

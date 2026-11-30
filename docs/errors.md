@@ -308,4 +308,4 @@ or reuse a receipt. A fresh owned target is required before retrying.
 | `SAIL6390` | Experimental MCP `kani_verify` refused request arguments, could not run Kani or received no admissible bounded report | Check the native runtime, exact harness names and returned CLI diagnostic. The call carries no claim. |
 | `SAIL6391` | Experimental MCP `kani_health` received invalid arguments or the capture is absent from its session history | Supply a retained capture from this server's `kani_verify` reply. |
 
-- `SAIL6306`: experimental Kani CLI/setup refusal; use exact harness names, a prepared Cargo home and the pinned native Linux x86-64 runtime.
+- `SAIL6306`: experimental Kani CLI/setup refusal; use exact harness names, a prepared Cargo home and the pinned native runtime (Linux x86-64, or macOS arm64 once its bundle is pinned).
