@@ -50,15 +50,19 @@ pub const LINUX_X86_64: Host = Host {
     }),
 };
 
-/// macOS on Apple silicon. Its pins are added with the published
-/// `sail-kani-0.68.0-3` bundle; until then the runtime cannot authenticate
-/// here and Kani runs are refused with `SAIL6303`.
+/// macOS on Apple silicon.
 pub const MACOS_AARCH64: Host = Host {
     triple: "aarch64-apple-darwin",
     suffix: "macos-aarch64",
     pin_name: "macos",
     runtime_release: "sail-kani-0.68.0-3",
-    pins: None,
+    pins: Some(Pins {
+        fork_bundle: include_str!("../resources/engine/kani/fork-bundle-macos.json"),
+        toolchain: include_str!("../resources/engine/kani/toolchain-macos.json"),
+        rust_files: 7_018,
+        rust_bytes: 1_185_700_999,
+        rust_tree: "7146b3b565ff84567af68ce129e9219cd961cd1ba15981b047250caae0997cb4",
+    }),
 };
 
 /// The host this build runs on, when Sail supports Kani there.
@@ -110,9 +114,7 @@ mod tests {
     #[test]
     fn each_host_names_its_own_release_and_triple() -> Result<(), Box<dyn std::error::Error>> {
         for host in [LINUX_X86_64, MACOS_AARCH64] {
-            let Some(pins) = host.pins else {
-                continue;
-            };
+            let pins = host.pins.ok_or("every supported host is pinned")?;
             let pin: serde_json::Value = serde_json::from_str(pins.fork_bundle)?;
             assert_eq!(pin["release_tag"], host.runtime_release);
             assert_eq!(pin["host"], host.triple);

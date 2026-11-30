@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "purpose": "contributor-only original Rust payload fixture; no executable backend or proof authority",
+  "host": "aarch64-apple-darwin",
+  "toolchain": "nightly-2026-08-21-aarch64-apple-darwin",
+  "rustc_version": "rustc 1.100.0-nightly (8925ea358 2026-08-20)",
+  "manifest_url": "https://static.rust-lang.org/dist/2026-08-21/channel-rust-nightly.toml",
+  "manifest_sha256": "3c30cc655a7549d0b30015cd032f949e8723da5ad039f672d04520bbaea4e76d",
+  "components": [
+    {
+      "package": "cargo",
+      "component": "cargo",
+      "url": "https://static.rust-lang.org/dist/2026-08-21/cargo-nightly-aarch64-apple-darwin.tar.xz",
+      "archive_bytes": 8937116,
+      "archive_sha256": "a5f614be4d41298087d4d37a7b71fdfca470290435e37ee59a072a59b7ed0311",
+      "version": "0.100.0-nightly (514c56dd7 2026-08-19)",
+      "payload_files": 44,
+      "payload_bytes": 32612022
+    },
+    {
+      "package": "rustc",
+      "component": "rustc",
+      "url": "https://static.rust-lang.org/dist/2026-08-21/rustc-nightly-aarch64-apple-darwin.tar.xz",
+      "archive_bytes": 50292924,
+      "archive_sha256": "d9096c50eb2d844cc302398aa654e9d55a7a047d18e4e9d156a5276c3ff35fad",
+      "version": "1.100.0-nightly (8925ea358 2026-08-20)",
+      "payload_files": 45,
+      "payload_bytes": 279937227
+    },
+    {
+      "package": "rust-std",
+      "component": "rust-std-aarch64-apple-darwin",
+      "url": "https://static.rust-lang.org/dist/2026-08-21/rust-std-nightly-aarch64-apple-darwin.tar.xz",
+      "archive_bytes": 30713524,
+      "archive_sha256": "737516996e2d61c6fa28230cbd1537b2eb53ea5856228623ff45435f27a41fa7",
+      "version": "1.100.0-nightly (8925ea358 2026-08-20)",
+      "payload_files": 59,
+      "payload_bytes": 152406183
+    },
+    {
+      "package": "rustc-dev",
+      "component": "rustc-dev",
+      "url": "https://static.rust-lang.org/dist/2026-08-21/rustc-dev-nightly-aarch64-apple-darwin.tar.xz",
+      "archive_bytes": 100304184,
+      "archive_sha256": "82dca485e23f5866ff78186b3862571e78ab93153d7b108d8c497058846cb767",
+      "version": "1.100.0-nightly (8925ea358 2026-08-20)",
+      "payload_files": 3161,
+      "payload_bytes": 499081902
+    },
+    {
+      "package": "llvm-tools-preview",
+      "component": "llvm-tools-preview",
+      "url": "https://static.rust-lang.org/dist/2026-08-21/llvm-tools-nightly-aarch64-apple-darwin.tar.xz",
+      "archive_bytes": 26765408,
+      "archive_sha256": "7416361bde460a9c7ef6ea62f26b324597c1949f7d423a3f630c3f227b3ef902",
+      "version": "1.100.0-nightly (8925ea358 2026-08-20)",
+      "payload_files": 15,
+      "payload_bytes": 148795832
+    },
+    {
+      "package": "rust-src",
+      "component": "rust-src",
+      "url": "https://static.rust-lang.org/dist/2026-08-21/rust-src-nightly.tar.xz",
+      "archive_bytes": 5870828,
+      "archive_sha256": "b72d49563c50bf06ef9aa0dcbf57941051547e874b8ce6788aad92f67942f8cd",
+      "version": "1.100.0-nightly (8925ea358 2026-08-20)",
+      "payload_files": 3694,
+      "payload_bytes": 72867833
+    }
+  ]
+}

@@ -1,0 +1,619 @@
+{
+  "schema_version": 1,
+  "version": "0.68.0",
+  "cbmc_version": "6.11.0",
+  "host": "aarch64-apple-darwin",
+  "fork_repo": "Chelis-Lang/kani",
+  "fork_commit": "65ade1128456ef533bf8c3cdb13149656bab6e6c",
+  "release_tag": "sail-kani-0.68.0-3",
+  "url": "https://github.com/Chelis-Lang/kani/releases/download/sail-kani-0.68.0-3/kani-0.68.0-aarch64-apple-darwin.tar.gz",
+  "archive_bytes": 109269056,
+  "archive_sha256": "93bfe17c22511d03f2701131a04f535a98bf93e14f4673102fc7e3c92ba06caf",
+  "rust_toolchain": "nightly-2026-08-21-aarch64-apple-darwin",
+  "rustc_version": "rustc 1.100.0-nightly (8925ea358 2026-08-20)",
+  "files": {
+    "license-notes.txt": {
+      "bytes": 1156,
+      "sha256": "cc498c984467d903297d661913abd73d799f89b1f982b1aecbb0f598db673198",
+      "executable": false
+    },
+    "rustc-version": {
+      "bytes": 45,
+      "sha256": "b700111259f7c03ab98b99a385e21da72557570d71349645a4b5ae445da8dc55",
+      "executable": false
+    },
+    "rust-toolchain-version": {
+      "bytes": 39,
+      "sha256": "a7007b9a5952d4695bfe0b9f4af9c88f377d0bec62efc7d3a0de37c1a9aa963a",
+      "executable": false
+    },
+    "lib/libkani_macros.dylib": {
+      "bytes": 6082648,
+      "sha256": "a3cd829c4443d642e15606899bbfdf3ef5eddddc7b238cd3d913794535bc968c",
+      "executable": true
+    },
+    "lib/libstd.rlib": {
+      "bytes": 32208,
+      "sha256": "eea042514f30c0c4dd38e73453945cf616c96e1e38ff8410a70ae092a3c2dfdf",
+      "executable": false
+    },
+    "lib/libkani_core-783d0981ecbc4b53.rlib": {
+      "bytes": 183776,
+      "sha256": "cadae7c5ee62547026c5516ef5fe6aee3ba04e75ab807a27d2e3fe195faef6f4",
+      "executable": false
+    },
+    "lib/libkani.rlib": {
+      "bytes": 606600,
+      "sha256": "99017b0cc4b525a1716755f2b74c6dd12c9af5fdfdb13d5b60d7d2353f246a26",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libproc_macro2_diagnostics-1e07d34c95b3fc2d.rlib": {
+      "bytes": 479376,
+      "sha256": "5064796e0396b95736afd32565cb04855bf2c88c2aa939fc16d0e8bfd58d7604",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/librustc_demangle-b65799793abf550d.rlib": {
+      "bytes": 309712,
+      "sha256": "e7b2d378233e07ca629197b5f7ea16644842cab9f8803751002613ef5d41f1bc",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libproc_macro2-0a372d5c7d2ed8f2.rlib": {
+      "bytes": 1639360,
+      "sha256": "ea8c82ba125c1bae8531ea0a0c1c9d1d69f86f86fd23e20050c83c8240f9b96b",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libminiz_oxide-8b4dfd4ed7157102.rlib": {
+      "bytes": 279368,
+      "sha256": "296ead4cfebddaa84d2eabb8eea2ba92f49908cd4e73b997b5914b20deda9b76",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/librustc_std_workspace_alloc-b31f504bd966906e.rlib": {
+      "bytes": 3176,
+      "sha256": "2fd30a66844c61bfe661aa19d9f545f0cc34c93bd3ae25a0f603983bf7bfbd1b",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libproc_macro-93b614627e876850.rlib": {
+      "bytes": 1471576,
+      "sha256": "9d099fa65040b60629d45359edc8cae6f64b87992ab5a4c0b4ed7d2b453f6913",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libtest-f2d5242dbe33373c.rlib": {
+      "bytes": 1143752,
+      "sha256": "819611454190d2a11a25830d509b29f3d2ffbc9454240aced17ec9c9add55b12",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/librustc_literal_escaper-6e6d510125784f02.rlib": {
+      "bytes": 91176,
+      "sha256": "9c4c6d831dc1c7dc5dd4b94ad6eea2e9d4713ebd0efbcd742f3c698685d46874",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libcompiler_builtins-98b6766e30ab35dd.rlib": {
+      "bytes": 2804552,
+      "sha256": "f9ed711650fb42bb0e1a2fc3d1eadd32969325288a66f499eaa57df00a4ac57a",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libunwind-b5bbab1b8be5d2df.rlib": {
+      "bytes": 21088,
+      "sha256": "e62fca9ceef1c6e834a3f0e42acbbb0b73f08b387191b9a7560cbf5206e8f769",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libheck-404a8bd377780bdd.rlib": {
+      "bytes": 430984,
+      "sha256": "ffef61bd2027b5730157386314138e371ba65f017394249a0038238b42ea627e",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libquote-9d0f3bbf221f986a.rlib": {
+      "bytes": 421984,
+      "sha256": "ce914634a6ebc6c886462937ae25ab575073d421954dc4a4aaa8f0a34f4a60eb",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libsyn-deee3cc8231214a5.rlib": {
+      "bytes": 12408944,
+      "sha256": "eb62f45a6d708bea533f1b3ac3f4dfce0eb1126dae6cc027cdb014421b4a1421",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libhashbrown-333835371d45a7b2.rlib": {
+      "bytes": 1404672,
+      "sha256": "105c7341dffa7d0743b66a0295c75c3e91519ac1ba7bc21333847ccb5e76a7fd",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libcfg_if-cb173a5fe0e64274.rlib": {
+      "bytes": 6544,
+      "sha256": "454852f89af025d06fcc6e1e0ef33f1c215d048ff3100493afd4a59716667ea7",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libstd_detect-7f2d215bbe3e5251.rlib": {
+      "bytes": 309896,
+      "sha256": "af0a64f442b2b1bf5f33875af5bb22593f31e8fb282d13412f8e269bb4e72e9f",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libversion_check-f759034f9326da3e.rlib": {
+      "bytes": 800304,
+      "sha256": "04328428df0be7446b649cdc11cd6895e1b7395bce9b4b38fc86dd29f22cae04",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libstrum-89a149eeb9c0d235.rlib": {
+      "bytes": 13408,
+      "sha256": "028b0a8e8ffe29dc8edffe59ad9d0fd6ff3520aaa1de03fc8e1cd6dd3f150544",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libunicode_ident-28f3bfba9239bbea.rlib": {
+      "bytes": 25056,
+      "sha256": "41438c961bad484c624bc9687090c954a267f58c7be8eda99964cab73be97528",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/librustc_std_workspace_std-230b713cd28c96ec.rlib": {
+      "bytes": 8104,
+      "sha256": "54ff59b8758e5d2fc99e9361a2be25530ecaac631d49c0d12eb46a2776358f8c",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libcore-0b10416cf9e530e3.rlib": {
+      "bytes": 62826440,
+      "sha256": "ef3a2c3b557d0402e974f42d81b1a6b0b257a40a308f1553394227a8c7298c9a",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libpanic_abort-dc15bfb1ff53828d.rlib": {
+      "bytes": 4216,
+      "sha256": "1d068509bdaed4c6714e2ea44f4191cfbfe9c7cd24c2269c7c1f638e6ed9dfbc",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libstd-63d60d964c23bb10.rlib": {
+      "bytes": 8017424,
+      "sha256": "876ab89ad4e4554be77e5ec6095757c1f9f073b820673e81beeaea07d180db50",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libpanic_unwind-1a21c7f47b93a120.rlib": {
+      "bytes": 11800,
+      "sha256": "b9da356906e5582f871caecaef180a8bd9e71fb92cab9afba5f6f6711c6432b2",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libobject-a52db044b41474d7.rlib": {
+      "bytes": 7761936,
+      "sha256": "808842a450ae3e82f8b1fbc7419b3dedd94e4bd9843c8a1445d5f9df063ce46c",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libaddr2line-cebd1a496c4f45de.rlib": {
+      "bytes": 351144,
+      "sha256": "c3f9d175c82ff8eca6636fc8fe230d9cacbb9424600cdae49a204d5410fc2f50",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/liblibc-7654b8caa5371697.rlib": {
+      "bytes": 2585104,
+      "sha256": "1e705afbba275a9f9c620e708035623e10ddb9f0946242a732e77f2fe046cf3e",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/liballoc-1bf6213988893eaa.rlib": {
+      "bytes": 6551368,
+      "sha256": "096b5652ebe9bc34008cffd757260d393a5059c0f98d83e7f7cfca1f6550fb48",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libstrum_macros-580e37707cf35226.dylib": {
+      "bytes": 4829304,
+      "sha256": "d18c222805a9b79a04ea121e221890eef5b1a398eef0dec8b386f736b7b0df00",
+      "executable": true
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libadler2-9dd0869c98311236.rlib": {
+      "bytes": 34928,
+      "sha256": "c415074bf1463669b54555133ad33c4451de4260ac3d70b0957e6fb3fc46c7af",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libmemchr-4047fcd724e66a53.rlib": {
+      "bytes": 1136968,
+      "sha256": "82dbfe32a484767b26441cb491585a89e99d5b07c1333e5ea9c0dcfd089e0501",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libgimli-b64c0a35ba4b9d7c.rlib": {
+      "bytes": 5424936,
+      "sha256": "0594ce2f2ce24d6dbc9cc62e39c3649772819ca85fed47f83889e3fe3ed7381f",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/librustc_std_workspace_core-9796b2b0f7fb1004.rlib": {
+      "bytes": 7072,
+      "sha256": "1f608289d8118e22c98a1cab1163e86a37aef8a7065b414a80e6ec17b0ce3d5b",
+      "executable": false
+    },
+    "lib/rustlib/aarch64-apple-darwin/lib/libgetopts-5188613b0706cddc.rlib": {
+      "bytes": 198912,
+      "sha256": "98f6bf3722e6e1bdf62525db96806f64abe377784904c46d0a892e2e0301330b",
+      "executable": false
+    },
+    "playback/lib/libkani_macros.dylib": {
+      "bytes": 6082648,
+      "sha256": "a3cd829c4443d642e15606899bbfdf3ef5eddddc7b238cd3d913794535bc968c",
+      "executable": true
+    },
+    "playback/lib/libstd.rlib": {
+      "bytes": 9680,
+      "sha256": "45216f395fd4d7655621dfecaa0109ac40320e2fa9d73bd510532560de58b712",
+      "executable": false
+    },
+    "playback/lib/libkani.rlib": {
+      "bytes": 1101208,
+      "sha256": "f606fc3d346a46e34fd7e7aa724b87ff54b1ed063ca25bfcf27a8d2f813cd641",
+      "executable": false
+    },
+    "playback/lib/libkani_core-5da4d2eb9353603f.rlib": {
+      "bytes": 184784,
+      "sha256": "27c9e5f1ecfa5040d1fcc4564d110883439537263a3588251e83fad7b8b48d10",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libproc_macro2_diagnostics-1e07d34c95b3fc2d.rlib": {
+      "bytes": 479376,
+      "sha256": "5064796e0396b95736afd32565cb04855bf2c88c2aa939fc16d0e8bfd58d7604",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libtest-108072e2a7f5f842.rlib": {
+      "bytes": 9405320,
+      "sha256": "562c8409291383c6bc1b9067145775b3db811a7e6c9f652b999225637bd337d9",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libproc_macro2-0a372d5c7d2ed8f2.rlib": {
+      "bytes": 1639360,
+      "sha256": "ea8c82ba125c1bae8531ea0a0c1c9d1d69f86f86fd23e20050c83c8240f9b96b",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/librustc_demangle-9525c1698f1de502.rlib": {
+      "bytes": 991464,
+      "sha256": "5d41d184c65ba7d5133a3024773235054e035a8fc3937a0c52d375e0a05ecd0b",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libproc_macro-fd1a1d3fbcb6a953.rlib": {
+      "bytes": 5380296,
+      "sha256": "e3775c985337b7693cdbc07dbcba6f6cbc1ac67c9bb228e4145f4dd83b9c6fd6",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libhashbrown-e6715394c0abff8f.rlib": {
+      "bytes": 1475872,
+      "sha256": "6c5b6f39c878be0db7b41656d172069f07022bad1834ca060e5599afb0102276",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libpanic_abort-088d75a6e6e6c037.rlib": {
+      "bytes": 9376,
+      "sha256": "7517f7f393de4cbc5853c75a0e083c3804e564e38101380de47d9da691b22a1d",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libminiz_oxide-c2e35c810bf85ae0.rlib": {
+      "bytes": 584376,
+      "sha256": "91a224113f3d5630b139425e9ef5078c780523d5f6255024a648293407dfa8bd",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/liballoc-ec6704b547ce5960.rlib": {
+      "bytes": 7945984,
+      "sha256": "b945c5b553916efc47db01b6c40437b54f85deb0e6b8d74d10e86462e4d3b785",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libheck-404a8bd377780bdd.rlib": {
+      "bytes": 430984,
+      "sha256": "ffef61bd2027b5730157386314138e371ba65f017394249a0038238b42ea627e",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/librustc_std_workspace_alloc-f50d6a19d1afc410.rlib": {
+      "bytes": 4240,
+      "sha256": "31ecff4b7144f75f566bb94ff6d78ba754da6e94720a147e82009e049f9d9731",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libquote-9d0f3bbf221f986a.rlib": {
+      "bytes": 421984,
+      "sha256": "ce914634a6ebc6c886462937ae25ab575073d421954dc4a4aaa8f0a34f4a60eb",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libsyn-deee3cc8231214a5.rlib": {
+      "bytes": 12408944,
+      "sha256": "eb62f45a6d708bea533f1b3ac3f4dfce0eb1126dae6cc027cdb014421b4a1421",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libunwind-b3740e6761b490a2.rlib": {
+      "bytes": 22080,
+      "sha256": "0e7c4c195358a686af418aa6d509b7a7f87fb13639a6f737bfc852507158082c",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libgimli-615d10d2b0748aa9.rlib": {
+      "bytes": 6823384,
+      "sha256": "0420313c69beeecf1631a660f0d16a161dc74d9a39eff49e290885301e75ca62",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libpanic_unwind-bddef6233c329b3c.rlib": {
+      "bytes": 80920,
+      "sha256": "04c9590b27cc3080e7d2b281d50c34be8cabc22841d017751e63f89b5caa5a1d",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libversion_check-f759034f9326da3e.rlib": {
+      "bytes": 800304,
+      "sha256": "04328428df0be7446b649cdc11cd6895e1b7395bce9b4b38fc86dd29f22cae04",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libstrum-89a149eeb9c0d235.rlib": {
+      "bytes": 13408,
+      "sha256": "028b0a8e8ffe29dc8edffe59ad9d0fd6ff3520aaa1de03fc8e1cd6dd3f150544",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libunicode_ident-28f3bfba9239bbea.rlib": {
+      "bytes": 25056,
+      "sha256": "41438c961bad484c624bc9687090c954a267f58c7be8eda99964cab73be97528",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libmemchr-1c42367f855296ae.rlib": {
+      "bytes": 1396688,
+      "sha256": "b3b11b0c3e147f16a59393d8795c653b3d2be0178c4bcc657dd0fdc560c959d6",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libaddr2line-663c7d0ba67b64bd.rlib": {
+      "bytes": 484408,
+      "sha256": "6c005bcb2e7085e71085a9fbb37f2091d748e18d68aab4e4a63c5f2c6a0b5372",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libcore-35fe7703696f50c5.rlib": {
+      "bytes": 66860568,
+      "sha256": "2aa0bce7b5b270caca87006bc63a13dfd1c7a5fa22e44084c2e8b89b128bfbd9",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libadler2-5738434c51f931e3.rlib": {
+      "bytes": 67848,
+      "sha256": "291c1c3f2fa897dc082192ba21bdea9ad7c7972e9227d7744ff8fadbdee7cd40",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/librustc_std_workspace_std-43a2291ead7b2067.rlib": {
+      "bytes": 9168,
+      "sha256": "491210b82dc4f485d8ee24564053611a7a6688777f0c5745f148fad87de81185",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libgetopts-dcef8b9bcab0d6bc.rlib": {
+      "bytes": 1084696,
+      "sha256": "89aeda319fbdb4e3badd2ed1587567378db0477d4ee7cb48492f30c6c8ce54c1",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/librustc_literal_escaper-e571bbe60585a33e.rlib": {
+      "bytes": 99248,
+      "sha256": "1804c2961f090212c3838d88f67c52e38f7207c7b92e9dbe497e783f6bffacf8",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/librustc_std_workspace_core-d84a0387cf3ebe78.rlib": {
+      "bytes": 8144,
+      "sha256": "ffe7790de08e35d90f1cc879317d4136ce58d249e8ec697f64658abb3068c822",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libcompiler_builtins-7da39461bf22cbfa.rlib": {
+      "bytes": 4646392,
+      "sha256": "178e4cf5f42c7a037d49d5604285a84065d0556c9b2ce003abaad49c896afc6f",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libstd_detect-191ac16785a7fb50.rlib": {
+      "bytes": 352992,
+      "sha256": "da76eb047c98cc0ceea5778b48b78abb0d55cc2ed28f3e4a0a1ebbab669cb3c2",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libstd-96b15733bb4fa020.rlib": {
+      "bytes": 25644576,
+      "sha256": "0f7f64aad1f4e14f69aa9182f21510ec67982f7c3b50e365687f69aba312413f",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libcfg_if-e7d19eeacf9dff35.rlib": {
+      "bytes": 7536,
+      "sha256": "227732e2b6482d9c26c8dbc1ac8800fdb2e1781b64de27e903eef6dcca891d71",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libstrum_macros-580e37707cf35226.dylib": {
+      "bytes": 4829304,
+      "sha256": "d18c222805a9b79a04ea121e221890eef5b1a398eef0dec8b386f736b7b0df00",
+      "executable": true
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/libobject-6c0f4b2965b174c8.rlib": {
+      "bytes": 9577672,
+      "sha256": "41601e207a78ad024d2d34cfe85635ac8190ce5e80ba0541a875129e89c6f599",
+      "executable": false
+    },
+    "playback/lib/rustlib/aarch64-apple-darwin/lib/liblibc-7c9d124ebdc9432e.rlib": {
+      "bytes": 2608224,
+      "sha256": "517101e12d52d301e0aaf05f033ef64653e03d8613fa276248dc77b6f2fda744",
+      "executable": false
+    },
+    "library/kani_macros/Cargo.toml": {
+      "bytes": 605,
+      "sha256": "788dba9e7dfe46f8d70b6b902978a8f2ae711aa9cc8fb3116775514cf5ada960",
+      "executable": false
+    },
+    "library/kani_macros/build.rs": {
+      "bytes": 205,
+      "sha256": "5ab93eafbf57b56c13767247a46a86b4ec33cdd2bdba33946e10830220141dcb",
+      "executable": false
+    },
+    "library/kani_macros/src/derive.rs": {
+      "bytes": 21923,
+      "sha256": "b03700170a1e5e828cfa7f62da8b5b76b7315eb2ffc702ae6a1aa9963c6611b2",
+      "executable": false
+    },
+    "library/kani_macros/src/lib.rs": {
+      "bytes": 26912,
+      "sha256": "64bf7f7b727ce0dbfee5a44c3d5b9adb21550630b7df64ec4fffa9f92aee314c",
+      "executable": false
+    },
+    "library/kani_macros/src/derive_bounded.rs": {
+      "bytes": 6255,
+      "sha256": "e4d0f4d49686c1dadb6cff4541e62ec7c1b8d815ee44cc078835eb9a131f81ce",
+      "executable": false
+    },
+    "library/kani_macros/src/sysroot/loop_contracts/mod.rs": {
+      "bytes": 29293,
+      "sha256": "3de7e01ffe75da48b5aabb32ae537100162c57e72a66ef867594e06fd4018ce8",
+      "executable": false
+    },
+    "library/kani_macros/src/sysroot/contracts/assert.rs": {
+      "bytes": 3762,
+      "sha256": "ec6480d46c29038b58cdac5d96ef962bd004e2d4fd16be6b9b64ee143f9cd5b4",
+      "executable": false
+    },
+    "library/kani_macros/src/sysroot/contracts/check.rs": {
+      "bytes": 8692,
+      "sha256": "cc1d0acf1c3dedee65115dc3e3782823ab166c0e0cd69ee6d7c323558c58774d",
+      "executable": false
+    },
+    "library/kani_macros/src/sysroot/contracts/initialize.rs": {
+      "bytes": 3815,
+      "sha256": "779daea7ed44cc9f2bd2a1d626a34fd079cc50a6db5e9e880c8b2515b60bae3e",
+      "executable": false
+    },
+    "library/kani_macros/src/sysroot/contracts/bootstrap.rs": {
+      "bytes": 7870,
+      "sha256": "889e33d011fda102a6fa592c5036f55dd6cbe054ea452429617152280b1c2f36",
+      "executable": false
+    },
+    "library/kani_macros/src/sysroot/contracts/helpers.rs": {
+      "bytes": 10094,
+      "sha256": "710d7ef9ca4ca6e2fc277a56d3f1f1b1008ae7162eaf7d8f3fc0c1826810fd30",
+      "executable": false
+    },
+    "library/kani_macros/src/sysroot/contracts/mod.rs": {
+      "bytes": 31482,
+      "sha256": "9de47903182872b43dde84ea024e6c9520a45e273c38288e66d7d30ae4f7307f",
+      "executable": false
+    },
+    "library/kani_macros/src/sysroot/contracts/replace.rs": {
+      "bytes": 7301,
+      "sha256": "b7edf855b4f98d92fa507d7f9602811b689e6183fe9cee63eec167168ab85da8",
+      "executable": false
+    },
+    "library/kani_macros/src/sysroot/contracts/shared.rs": {
+      "bytes": 10567,
+      "sha256": "2a431f491d1648918dd9aeaa23bc99dfc100509434ecca6a5f7a8afac32dc7c5",
+      "executable": false
+    },
+    "library/kani/Cargo.toml": {
+      "bytes": 371,
+      "sha256": "0063f1fc6ce5c5ad0f6489ef5798f769e47d41c8b18a879478ecf3ed04da3f66",
+      "executable": false
+    },
+    "library/kani/kani_lib.c": {
+      "bytes": 5982,
+      "sha256": "4a3c653c5cf540de061dc6044b85cad196b1321119f936621e692e13a88cd6b6",
+      "executable": false
+    },
+    "library/kani/build.rs": {
+      "bytes": 498,
+      "sha256": "18546973123e631383a338012ff171ac41b9d005d252355ba93383ca2e4fd8ab",
+      "executable": false
+    },
+    "library/kani/src/arbitrary.rs": {
+      "bytes": 9198,
+      "sha256": "ecd72d266befa076e73c9756f7cbcc2de8860acaea628b144a82fe726daa3f00",
+      "executable": false
+    },
+    "library/kani/src/futures.rs": {
+      "bytes": 10266,
+      "sha256": "d44107d0f6034da5923fcde1ccb0ed8e4ea30342b62b9bd3881462672fa6df78",
+      "executable": false
+    },
+    "library/kani/src/concrete_playback.rs": {
+      "bytes": 3204,
+      "sha256": "26d6332001525cb728509a2d2804edba5841800a469dafe1b1fc7bccd088b9da",
+      "executable": false
+    },
+    "library/kani/src/lib.rs": {
+      "bytes": 4223,
+      "sha256": "1ab8bd42401d675f254c123ce1caab68055cc8b1bf3147e8bd53d9423cfd5e57",
+      "executable": false
+    },
+    "library/kani/src/iter.rs": {
+      "bytes": 637,
+      "sha256": "c49b3ce607824ca0886f5148eebca766c93d61dafaca1b1192f9d1f7ed2119d0",
+      "executable": false
+    },
+    "library/kani/src/tuple.rs": {
+      "bytes": 992,
+      "sha256": "9a3adf6d0b7ea79314c0e59d1b528842f5480440b95971666cc7a0736808d8fa",
+      "executable": false
+    },
+    "library/kani/src/vec.rs": {
+      "bytes": 952,
+      "sha256": "ecd0454090ea8f9861c821a7f216d827a269bac7215c4b555493774f4e6df467",
+      "executable": false
+    },
+    "library/kani/src/bounded_arbitrary.rs": {
+      "bytes": 3631,
+      "sha256": "69115f8327782f9aea02abb20ad9f42adbe5c631eacef9b82d47d9bd596334c8",
+      "executable": false
+    },
+    "library/kani/src/shadow.rs": {
+      "bytes": 3032,
+      "sha256": "a3e9fe9fa8b844ae05ab51d03a391c178016e7fa3d33b8d4a458647eae97fe65",
+      "executable": false
+    },
+    "library/kani/src/contracts.rs": {
+      "bytes": 12629,
+      "sha256": "05b329fa34923824ffe0f6e488a61bf06ff6bf99d2a0be990f951d50a1dc38ac",
+      "executable": false
+    },
+    "library/kani/src/models/mod.rs": {
+      "bytes": 12231,
+      "sha256": "561c90b3d29211d6594c5862cac58e36bc54dd8d55dcc7d128e8ba8cdce0b862",
+      "executable": false
+    },
+    "library/std/Cargo.toml": {
+      "bytes": 395,
+      "sha256": "5f6b75e863d33d258f9b28beb85fe0a51665a80ece20e566667a15cfeaf3abb6",
+      "executable": false
+    },
+    "library/std/src/lib.rs": {
+      "bytes": 11352,
+      "sha256": "3cd5256bf7e361323a06eed0dba19330376d514ff98b43ea236690d93b5b2c29",
+      "executable": false
+    },
+    "library/std/src/process.rs": {
+      "bytes": 393,
+      "sha256": "366282f235e1eaf12b144165e45cdbaabaa9d1cb7267643f740c8703fc102e1d",
+      "executable": false
+    },
+    "bin/kani-compiler": {
+      "bytes": 9481024,
+      "sha256": "e9844a24280df168e3b5f43fa334dc6f870a34b59346f11a71805a4707a2f3b7",
+      "executable": true
+    },
+    "bin/goto-analyzer": {
+      "bytes": 8168272,
+      "sha256": "e79b97bf4333a831c7f36295f7d653cf52ef50cd08accdbbc3a100db50e23361",
+      "executable": true
+    },
+    "bin/kissat": {
+      "bytes": 424872,
+      "sha256": "3f10722367e82c136410d680e0d870f6527dd44e1ddb26c5dde11898dc029625",
+      "executable": true
+    },
+    "bin/cbmc": {
+      "bytes": 13184408,
+      "sha256": "21d0bf43f03b86000b68ccb455c483125935c0b01a12113daf6654dfab61bc8b",
+      "executable": true
+    },
+    "bin/kani-cov": {
+      "bytes": 2530688,
+      "sha256": "bf3b07242f75683d59f1bf3dcd19b22f1867d4c1ed6f6a93b8828081b024b640",
+      "executable": true
+    },
+    "bin/goto-instrument": {
+      "bytes": 11830720,
+      "sha256": "3f89a79dfaf8ffe5115f96aeda0ec7eaa88af6fa569abbcca1ba5026dc5b82af",
+      "executable": true
+    },
+    "bin/goto-cc": {
+      "bytes": 5708264,
+      "sha256": "a5d2d6fb3f7d26f5864eb334807f9f655fd3d73310c347264601f5c6b2407ba2",
+      "executable": true
+    },
+    "bin/kani-driver": {
+      "bytes": 7081168,
+      "sha256": "12083a27a0665c4b6fa575ff2b626fd84141b61b627d5a5b43c22b9679351957",
+      "executable": true
+    },
+    "no_core/lib/libkani_core.rlib": {
+      "bytes": 184264,
+      "sha256": "f3a9e761a53c6099e6149d3f9f1803cdd43c2552946e5dabf81b81f546def4d4",
+      "executable": false
+    },
+    "no_core/lib/libkani_macros.dylib": {
+      "bytes": 6077928,
+      "sha256": "f51bf785030e0d6dadf03bc766b8d5b4b71942bf6afd56211bcf47907d422128",
+      "executable": true
+    }
+  },
+  "empty_directories": [
+    "scripts"
+  ]
+}

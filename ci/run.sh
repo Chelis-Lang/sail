@@ -531,7 +531,7 @@ RS
     if [ "$tier" = kani ]; then
       # Kani conformance (ADR 0183), local-only: Sail's Kani backend against
       # the original driver run twice per harness, SAIL_KANI_ROUNDS rounds
-      # (default 3), then the fault arm. Native Linux x86-64.
+      # (default 3), then the fault arm. Native Linux x86-64 and macOS arm64.
       local_only conformance kani "$@"
       kani_tier="${1:-fast}"
       shift || true
@@ -540,9 +540,13 @@ RS
         ./target/release/sail engine install --backend kani
       # Stock Kani is the oracle; Sail runs its fork bundle (ADR 0187).
       kani_cache="${SAIL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/sail}"
-      stock="$kani_cache/kani-stock-0.68.0-linux-x86_64"
+      case "$(uname -s)-$(uname -m)" in
+        Darwin-arm64) kani_host=macos kani_suffix=macos-aarch64 ;;
+        *) kani_host=linux kani_suffix=linux-x86_64 ;;
+      esac
+      stock="$kani_cache/kani-stock-0.68.0-$kani_suffix"
       [ -d "$stock" ] ||
-        python3 ci/kani-fetch.py --bundle-pin engine/kani/bundle-linux.json --destination "$stock"
+        python3 ci/kani-fetch.py --bundle-pin "engine/kani/bundle-$kani_host.json" --destination "$stock"
       out="${SAIL_CONFORMANCE_OUT:-conformance-out}/kani-$kani_tier"
       ./target/release/sail-conformance kani run --tier "$kani_tier" \
         --rounds "${SAIL_KANI_ROUNDS:-3}" --jobs "${SAIL_KANI_JOBS:-8}" \
