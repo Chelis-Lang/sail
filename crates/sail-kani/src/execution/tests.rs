@@ -356,6 +356,88 @@ fn kept_target_records_durations_and_orders_parallel_runs() -> Result<(), Box<dy
     Ok(())
 }
 
+/// A cold target (no prior time for the selection) orders a parallel run by
+/// the newest other kept target for the same tools that has times for it,
+/// such as the same workspace at another checkout path. Its own times, other
+/// tools' targets, unrelated selections and unreadable records never do.
+#[test]
+fn a_cold_target_orders_by_the_newest_sibling_for_the_same_tools()
+-> Result<(), Box<dyn std::error::Error>> {
+    let parent = directory()?;
+    let capture = directory()?;
+    let projects = [directory()?, directory()?, directory()?, directory()?];
+    let cancel = AtomicBool::new(false);
+    let wait = Duration::from_secs(1);
+    let set_age = |target: &Target, seconds: u64| -> Result<(), Box<dyn std::error::Error>> {
+        File::options()
+            .write(true)
+            .open(target.directory().join(DURATIONS))?
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds))?;
+        Ok(())
+    };
+    let older = Target::acquire(&parent, &projects[0], "tools", wait, &cancel)?;
+    older.record_durations([("m::a", 10), ("m::b", 900)])?;
+    set_age(&older, 1)?;
+    let newer = Target::acquire(&parent, &projects[1], "tools", wait, &cancel)?;
+    newer.record_durations([("m::a", 700), ("m::b", 20), ("m::c", 5)])?;
+    set_age(&newer, 2)?;
+    let other_tools = Target::acquire(&parent, &projects[2], "other", wait, &cancel)?;
+    other_tools.record_durations([("m::z", 99_999), ("m::b", 99_999)])?;
+    set_age(&other_tools, 3)?;
+    let cold = Target::acquire(&parent, &projects[3], "tools", wait, &cancel)?;
+
+    let start_order = |harnesses: &[String]| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let request = Request {
+            project: &projects[3],
+            cargo_home: &projects[3],
+            harnesses,
+            unwind: None,
+            jobs: Some(Jobs::Default),
+            arguments: &[],
+            solver_policy: crate::SolverPolicy::Original,
+            process_limit: Duration::from_secs(1),
+            supervisor: Supervisor {
+                binary: Path::new("/nonexistent/sail-kani-supervise"),
+                budget: None,
+                harness_memory_max: None,
+                store: None,
+            },
+            receipts: None,
+        };
+        let mut argv = Vec::new();
+        let _ = std::fs::remove_file(capture.join("harness-order"));
+        Ok(order_file(&cold, &request, &capture, &mut argv)?)
+    };
+    // The newest same-tools sibling, not the other tools' newer one.
+    assert_eq!(start_order(&[])?, ["m::a", "m::b", "m::c"]);
+    assert_eq!(
+        std::fs::read_to_string(capture.join("harness-order"))?,
+        "m::a\nm::b\nm::c\n"
+    );
+    // A selection only the older sibling knows falls back to it.
+    newer.record_durations([("m::only-newer", 1)])?;
+    set_age(&newer, 2)?;
+    older.record_durations([("m::d", 3)])?;
+    set_age(&older, 1)?;
+    assert_eq!(start_order(&["m::d".to_owned()])?, ["m::d"]);
+    // Nothing anywhere for the selection: Kani's order.
+    assert_eq!(start_order(&["m::none".to_owned()])?, Vec::<String>::new());
+    // An unreadable newer record is skipped.
+    std::fs::write(newer.directory().join(DURATIONS), b"{not json")?;
+    set_age(&newer, 4)?;
+    assert_eq!(start_order(&[])?, ["m::b", "m::a", "m::d"]);
+    // The target's own times always win.
+    cold.record_durations([("m::own", 1)])?;
+    assert_eq!(start_order(&[])?, ["m::own"]);
+    drop((older, newer, other_tools, cold));
+    std::fs::remove_dir_all(parent)?;
+    std::fs::remove_dir_all(capture)?;
+    for project in projects {
+        std::fs::remove_dir_all(project)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_working_delegation_probe_is_remembered_only_under_its_key()
 -> Result<(), Box<dyn std::error::Error>> {

@@ -343,6 +343,7 @@ struct Invocation<'a> {
 /// is released when this value is dropped.
 pub struct Target {
     directory: PathBuf,
+    tools: String,
     _lock: File,
 }
 
@@ -411,6 +412,7 @@ impl Target {
         private_directory(&directory).map_err(|e| target(&e))?;
         Ok(Self {
             directory,
+            tools: identity.to_owned(),
             _lock: lock,
         })
     }
@@ -426,20 +428,48 @@ impl Target {
     /// readable: it only orders work, so it is never a reason to refuse.
     #[must_use]
     pub fn durations(&self) -> BTreeMap<String, u64> {
-        let read = || -> Option<BTreeMap<String, u64>> {
-            let bytes = read_bounded(&self.directory.join(DURATIONS), MAX_DURATIONS_BYTES).ok()?;
-            let record: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-            if record["kind"] != "sail-kani-durations" || record["version"] != 1 {
-                return None;
-            }
-            record["harnesses"]
-                .as_object()?
-                .iter()
-                .filter(|(name, _)| order_name(name))
-                .map(|(name, ms)| Some((name.clone(), ms.as_u64()?)))
-                .collect()
+        durations_in(&self.directory)
+    }
+
+    /// For a target with no recorded time for any of `selected` (every
+    /// harness when empty): the recorded times of the most recently updated
+    /// other kept target for the same tools that has one, such as the same
+    /// workspace at another checkout path. Empty when there is none. Like
+    /// [`Self::durations`] it only orders work: a harness name the project
+    /// does not have is ignored by the driver, and an unreadable record is
+    /// skipped.
+    #[must_use]
+    pub fn sibling_durations(&self, selected: &[String]) -> BTreeMap<String, u64> {
+        let Some(parent) = self.directory.parent() else {
+            return BTreeMap::new();
         };
-        read().unwrap_or_default()
+        let Ok(entries) = std::fs::read_dir(parent) else {
+            return BTreeMap::new();
+        };
+        let mut newest: Option<(std::time::SystemTime, BTreeMap<String, u64>)> = None;
+        for entry in entries.flatten().take(MAX_SIBLING_TARGETS) {
+            let path = entry.path();
+            if path == self.directory
+                || !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir())
+            {
+                continue;
+            }
+            let Ok(modified) = std::fs::symlink_metadata(path.join(DURATIONS))
+                .and_then(|metadata| metadata.modified())
+            else {
+                continue;
+            };
+            if newest.as_ref().is_some_and(|(time, _)| *time >= modified)
+                || !same_tools(&path, &self.tools)
+            {
+                continue;
+            }
+            let durations = durations_in(&path);
+            if !longest_first(&durations, selected).is_empty() {
+                newest = Some((modified, durations));
+            }
+        }
+        newest.map(|(_, durations)| durations).unwrap_or_default()
     }
 
     /// Merge `reported` wall times into the record, replacing it atomically.
@@ -474,6 +504,38 @@ impl Target {
         file.sync_all().map_err(refuse)?;
         std::fs::rename(&partial, self.directory.join(DURATIONS)).map_err(refuse)
     }
+}
+
+/// Other kept targets a cold run looks at for prior times, at most.
+const MAX_SIBLING_TARGETS: usize = 256;
+
+/// Each harness's recorded wall time in the kept target `directory`; empty
+/// when nothing is recorded or the record is not readable.
+fn durations_in(directory: &Path) -> BTreeMap<String, u64> {
+    let read = || -> Option<BTreeMap<String, u64>> {
+        let bytes = read_bounded(&directory.join(DURATIONS), MAX_DURATIONS_BYTES).ok()?;
+        let record: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        if record["kind"] != "sail-kani-durations" || record["version"] != 1 {
+            return None;
+        }
+        record["harnesses"]
+            .as_object()?
+            .iter()
+            .filter(|(name, _)| order_name(name))
+            .map(|(name, ms)| Some((name.clone(), ms.as_u64()?)))
+            .collect()
+    };
+    read().unwrap_or_default()
+}
+
+/// Whether the kept target `directory` was made for the tools `identity`.
+fn same_tools(directory: &Path, identity: &str) -> bool {
+    read_bounded(&directory.join("sail-target.json"), 64 * 1024)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|record| {
+            record["kind"] == "sail-kani-target" && record["tools"].as_str() == Some(identity)
+        })
 }
 
 /// A name that can stand on one line of an order file.
@@ -1838,8 +1900,10 @@ fn invocation<'a>(
 }
 
 /// Write the start order of a parallel run to `directory/harness-order` and
-/// pass it with `--harness-order`; a sequential run, or a target with no
-/// prior times, keeps Kani's own order and passes nothing.
+/// pass it with `--harness-order`. A target with no prior time for the
+/// selection takes the newest other kept target's times for the same tools
+/// ([`Target::sibling_durations`]). A sequential run, or one with no prior
+/// times anywhere, keeps Kani's own order and passes nothing.
 fn order_file(
     target: &Target,
     request: &Request<'_>,
@@ -1849,7 +1913,13 @@ fn order_file(
     if request.jobs.is_none() {
         return Ok(Vec::new());
     }
-    let order = longest_first(&target.durations(), request.harnesses);
+    let mut order = longest_first(&target.durations(), request.harnesses);
+    if order.is_empty() {
+        order = longest_first(
+            &target.sibling_durations(request.harnesses),
+            request.harnesses,
+        );
+    }
     if !order.is_empty() {
         let path = directory.join("harness-order");
         let mut lines = order.join("\n");

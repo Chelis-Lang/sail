@@ -139,10 +139,28 @@ three more, each its own reviewed commit:
 **Sail's use of the option.** Each batch on a kept target records every
 harness's `duration_ms` in `sail-durations.json` beside the target. A
 parallel batch passes the harnesses with a prior time, longest first with ties
-by name, in a `harness-order` file in its capture directory. A first run, a
-sequential run and a single-harness run pass nothing. The record is a
-scheduling hint only: an unreadable record means Kani's own order, and a
-failed write leaves the batch's results unchanged.
+by name, in a `harness-order` file in its capture directory. A target with
+no prior time for the selection (a cold target, such as the same workspace at
+a new checkout path) takes the times of the most recently updated other kept
+target for the same tools that has one (2026-11-30, below). A sequential run,
+a single-harness run and a run with no prior times anywhere pass nothing. The
+record is a scheduling hint only: an unreadable record means Kani's own
+order, and a failed write leaves the batch's results unchanged.
+
+**Cold targets borrow a sibling's times (2026-11-30).** Kani's `-j` work
+distribution makes a cold parallel run's makespan bimodal: in the 2026-11-30
+cold decomposition stock itself took 24.5-25.2 s or 26.3-28.2 s on x86_64
+`-j8`, depending on when its 18-19 s harness started, and Firecracker's `-j4`
+seed ended on a 336 s single-CBMC tail. Times are kept per target, and a
+target is keyed by project path, so a fresh checkout had none. Sail now reads
+the other kept targets beside it (at most 256), keeps those made for the same
+tools, and uses the newest `sail-durations.json` that names at least one
+selected harness; the target's own times always win once it has any. Names
+the project does not have are ignored by the driver (above), so a sibling of
+another project can only leave the order unhelpful, never change which
+harnesses run or what they report. The CBMC result store was considered as a
+source and not used: its entries are keyed by exact input bytes and carry no
+harness name.
 
 **Paths in the GOTO program: studied, nothing built.** A3 found two Kissat
 harnesses in `s2n-quic-core` whose solve time differed by about 20% between
