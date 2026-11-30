@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the exact Linux Kani release bundle, without selecting a backend."""
+"""Install the exact Kani release bundle for this host, without selecting a backend."""
 from pathlib import Path, PurePosixPath
 import argparse
 import ctypes
@@ -36,8 +36,39 @@ def object_pairs(pairs):
     return result
 
 
-STOCK_URL = "https://github.com/model-checking/kani/releases/download/kani-0.68.0/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz"
+# Each supported host: its Rust target triple, its (sys.platform, machine)
+# and the name part of its pin files (ADR 0196).
+HOSTS = {
+    "x86_64-unknown-linux-gnu": (("linux", "x86_64"), "linux"),
+    "aarch64-apple-darwin": (("darwin", "arm64"), "macos"),
+}
+STOCK_URLS = {host: f"https://github.com/model-checking/kani/releases/download/kani-0.68.0/kani-0.68.0-{host}.tar.gz" for host in HOSTS}
+STOCK_URL = STOCK_URLS["x86_64-unknown-linux-gnu"]
 FORK_REPO = "Chelis-Lang/kani"
+
+
+def native_host():
+    """This machine's target triple when Sail pins Kani for it, else None."""
+    for host, (platform, _) in HOSTS.items():
+        if (sys.platform, os.uname().machine) == platform:
+            return host
+    return None
+
+
+def default_pin(kind):
+    """The repository pin of `kind` (fork-bundle, bundle, toolchain) for this host."""
+    host = native_host()
+    name = HOSTS[host][1] if host else "linux"
+    return Path(__file__).resolve().parent.parent / f"engine/kani/{kind}-{name}.json"
+
+
+def require_native(pin):
+    """Refuse an unsupported host, or a pin made for another host."""
+    host = native_host()
+    if host is None:
+        raise ValueError("original Kani runtimes are pinned for native Linux x86-64 and macOS arm64 only")
+    if pin.get("host") != host:
+        raise ValueError("the Kani pin is for another host")
 FIELDS = {"schema_version", "version", "cbmc_version", "host", "url", "archive_bytes", "archive_sha256", "rust_toolchain", "rustc_version", "files", "empty_directories"}
 FORK_FIELDS = {"fork_repo", "fork_commit", "release_tag"}
 
@@ -50,7 +81,8 @@ def fork_identity(pin):
         pin.get("fork_repo") == FORK_REPO
         and serial.isascii() and serial.isdigit() and not serial.startswith("0")
         and isinstance(commit, str) and len(commit) == 40 and all(c in "0123456789abcdef" for c in commit)
-        and pin.get("url") == f"https://github.com/{FORK_REPO}/releases/download/{tag}/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz"
+        and pin.get("host") in HOSTS
+        and pin.get("url") == f"https://github.com/{FORK_REPO}/releases/download/{tag}/kani-0.68.0-{pin.get('host')}.tar.gz"
     )
 
 
@@ -66,13 +98,13 @@ def load_pin(path):
         or pin.get("schema_version") != 1
         or pin.get("version") != "0.68.0"
         or pin.get("cbmc_version") != "6.11.0"
-        or pin.get("host") != "x86_64-unknown-linux-gnu"
-        or pin.get("rust_toolchain") != "nightly-2026-08-21-x86_64-unknown-linux-gnu"
+        or pin.get("host") not in HOSTS
+        or pin.get("rust_toolchain") != f"nightly-2026-08-21-{pin.get('host')}"
         or pin.get("rustc_version") != "rustc 1.100.0-nightly (8925ea358 2026-08-20)"
     ):
         raise ValueError("unsupported Kani release bundle identity")
     if set(pin) == FIELDS:
-        if pin.get("url") != STOCK_URL:
+        if pin.get("url") != STOCK_URLS[pin["host"]]:
             raise ValueError("unsupported Kani release bundle identity")
     elif set(pin) == FIELDS | FORK_FIELDS:
         if not fork_identity(pin):
@@ -124,9 +156,10 @@ def relative(name):
 
 
 def publish(stage, destination):
-    """Atomically refuse every existing Linux destination, including races.
+    """Atomically refuse every existing destination, including races.
 
-    The fixed libc signature takes two retained NUL-free path-byte buffers and
+    Linux uses renameat2(RENAME_NOREPLACE) and macOS renamex_np(RENAME_EXCL).
+    The fixed libc signatures take two retained NUL-free path-byte buffers and
     scalar constants only. No pointer arithmetic, callbacks or transferred
     memory ownership is involved. Unsupported libc/kernel/filesystem cases
     fail; a check-then-rename fallback would lose the no-replace guarantee.
@@ -136,13 +169,23 @@ def publish(stage, destination):
         raise ValueError("NUL in publication path")
     library = ctypes.CDLL(None, use_errno=True)
     try:
-        rename = library.renameat2
+        if sys.platform == "linux":
+            rename = library.renameat2
+            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+            # AT_FDCWD and RENAME_NOREPLACE.
+            arguments = (-100, source_bytes, -100, destination_bytes, 1)
+        elif sys.platform == "darwin":
+            rename = library.renamex_np
+            rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+            # RENAME_EXCL.
+            arguments = (source_bytes, destination_bytes, 0x4)
+        else:
+            raise AttributeError(sys.platform)
     except AttributeError as error:
         raise OSError(errno.ENOSYS, "atomic no-replace rename is unavailable") from error
-    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
-    # Linux AT_FDCWD and RENAME_NOREPLACE. Failure never falls back to rename.
-    if rename(-100, source_bytes, -100, destination_bytes, 1) != 0:
+    # Failure never falls back to rename.
+    if rename(*arguments) != 0:
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), str(destination))
 
@@ -228,13 +271,12 @@ def unpack(archive, pin, destination):
 def main():
     """Contributor-only fixture installer; Rust setup/execution stay separate."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pin", type=Path, default=Path(__file__).resolve().parent.parent / "engine/kani/fork-bundle-linux.json")
+    parser.add_argument("--pin", type=Path, default=default_pin("fork-bundle"))
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--destination", type=Path, required=True)
     args = parser.parse_args()
-    if sys.platform != "linux" or os.uname().machine != "x86_64":
-        raise ValueError("this fixture pin supports native Linux x86-64 only")
     pin = load_pin(args.pin)
+    require_native(pin)
     if args.archive:
         unpack(args.archive, pin, args.destination)
     else:

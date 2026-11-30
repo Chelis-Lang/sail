@@ -16,6 +16,7 @@ import urllib.request
 spec = importlib.util.spec_from_file_location("sail_kani_install", Path(__file__).with_name("kani-install.py"))
 preparation = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(preparation)
+BUNDLE = preparation.bundle
 
 
 class HttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -79,15 +80,13 @@ def download(bundle_pin_path, rust_pin_path, destination):
 def main():
     """Prepare the pinned Linux runtime; installing does not select a backend."""
     parser = argparse.ArgumentParser(description=__doc__)
-    base = Path(__file__).resolve().parents[1] / "engine/kani"
-    # The fork bundle is Sail's runtime; bundle-linux.json is stock Kani, the
-    # conformance oracle (ADR 0187).
-    parser.add_argument("--bundle-pin", type=Path, default=base / "fork-bundle-linux.json")
-    parser.add_argument("--rust-pin", type=Path, default=base / "toolchain-linux.json")
+    # The fork bundle is Sail's runtime; bundle-<os>.json is stock Kani, the
+    # conformance oracle (ADR 0187). Each host has its own pins (ADR 0196).
+    parser.add_argument("--bundle-pin", type=Path, default=BUNDLE.default_pin("fork-bundle"))
+    parser.add_argument("--rust-pin", type=Path, default=BUNDLE.default_pin("toolchain"))
     parser.add_argument("--destination", type=Path, required=True)
     args = parser.parse_args()
-    if sys.platform != "linux" or os.uname().machine != "x86_64":
-        raise ValueError("original runtime setup supports native Linux x86-64 only")
+    BUNDLE.require_native(BUNDLE.load_pin(args.bundle_pin))
     print(json.dumps(download(args.bundle_pin, args.rust_pin, args.destination), sort_keys=True))
 
 

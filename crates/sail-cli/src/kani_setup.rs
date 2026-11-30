@@ -11,6 +11,10 @@ pub(crate) fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> 
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.starts_with("error[") => {
+            let _ = writeln!(err, "{error}");
+            ExitCode::from(2)
+        }
         Err(error) => {
             let _ = writeln!(err, "error[SAIL6306]: Kani runtime setup: {error}");
             ExitCode::from(2)
@@ -83,8 +87,43 @@ fn command(args: &[String]) -> Result<serde_json::Value, String> {
     )
 }
 
+/// The `python3` the setup scripts run under must be 3.11 or newer; macOS's
+/// Command Line Tools ship 3.9.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn require_python() -> Result<(), String> {
+    let checked = std::process::Command::new("python3")
+        .args([
+            "-I",
+            "-c",
+            "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output();
+    match checked {
+        Ok(output) if output.status.success() => Ok(()),
+        _ => Err(format!(
+            "error[SAIL6308]: Kani runtime setup needs Python 3.11 or newer as `python3`{}",
+            if cfg!(target_os = "macos") {
+                "; the Command Line Tools ship 3.9, so install one from python.org or Homebrew"
+            } else {
+                ""
+            }
+        )),
+    }
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn install(root: &Path, destination: &Path) -> Result<(), String> {
+    require_python()?;
+    let pins = sail_kani::host::pins().ok_or_else(|| {
+        format!(
+            "no pinned Kani runtime for this host ({})",
+            sail_kani::host::CURRENT.map_or("unsupported", |host| host.triple)
+        )
+    })?;
+    let name = sail_kani::host::PIN_NAME;
+    let bundle_pin = format!("engine/kani/fork-bundle-{name}.json");
+    let rust_pin = format!("engine/kani/toolchain-{name}.json");
     let preparation = private_attempt(root)?;
     let result = (|| {
         let resources: [(&str, &[u8]); 6] = [
@@ -104,14 +143,8 @@ fn install(root: &Path, destination: &Path) -> Result<(), String> {
                 "ci/kani-toolchain.py",
                 include_bytes!("../resources/ci/kani-toolchain.py"),
             ),
-            (
-                "engine/kani/fork-bundle-linux.json",
-                include_bytes!("../resources/engine/kani/fork-bundle-linux.json"),
-            ),
-            (
-                "engine/kani/toolchain-linux.json",
-                include_bytes!("../resources/engine/kani/toolchain-linux.json"),
-            ),
+            (&bundle_pin, pins.fork_bundle.as_bytes()),
+            (&rust_pin, pins.toolchain.as_bytes()),
         ];
         for (name, bytes) in resources {
             let path = preparation.join(name);
@@ -122,6 +155,10 @@ fn install(root: &Path, destination: &Path) -> Result<(), String> {
         let output = std::process::Command::new("python3")
             .arg("-I")
             .arg(preparation.join("ci/kani-fetch.py"))
+            .arg("--bundle-pin")
+            .arg(preparation.join(&bundle_pin))
+            .arg("--rust-pin")
+            .arg(preparation.join(&rust_pin))
             .arg("--destination")
             .arg(destination)
             .output()

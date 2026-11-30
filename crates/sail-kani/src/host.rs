@@ -10,6 +10,8 @@
 pub struct Pins {
     /// The fork bundle pin: `engine/kani/fork-bundle-<os>.json`.
     pub fork_bundle: &'static str,
+    /// The Rust toolchain pin: `engine/kani/toolchain-<os>.json`.
+    pub toolchain: &'static str,
     /// Number of files in the authenticated Rust payload.
     pub rust_files: usize,
     /// Total bytes of the authenticated Rust payload.
@@ -41,6 +43,7 @@ pub const LINUX_X86_64: Host = Host {
     runtime_release: "sail-kani-0.68.0-2",
     pins: Some(Pins {
         fork_bundle: include_str!("../resources/engine/kani/fork-bundle-linux.json"),
+        toolchain: include_str!("../resources/engine/kani/toolchain-linux.json"),
         rust_files: 7_017,
         rust_bytes: 1_586_050_167,
         rust_tree: "f2fdf9b82a0521dd8c88fc10cef8e217cf42d855252786492564d82fa7cc4dbe",
@@ -114,6 +117,9 @@ mod tests {
             assert_eq!(pin["release_tag"], host.runtime_release);
             assert_eq!(pin["host"], host.triple);
             assert_eq!(pin["fork_repo"], "Chelis-Lang/kani");
+            let toolchain: serde_json::Value = serde_json::from_str(pins.toolchain)?;
+            assert_eq!(toolchain["host"], host.triple);
+            assert_eq!(toolchain["toolchain"], pin["rust_toolchain"]);
         }
         assert_ne!(LINUX_X86_64.suffix, MACOS_AARCH64.suffix);
         assert_ne!(LINUX_X86_64.runtime_release, MACOS_AARCH64.runtime_release);

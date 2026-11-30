@@ -16,12 +16,13 @@ installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
 
 
-@unittest.skipUnless(sys.platform == "linux", "atomic installer publication is Linux-only")
+@unittest.skipUnless(sys.platform in ("linux", "darwin"), "atomic installer publication is Linux and macOS only")
 class InstallationTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="sail-kani-install-test-")
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        # Resolved: macOS temporary directories sit behind the /var symlink.
+        self.root = Path(self.temporary.name).resolve()
         self.destination = self.root / "installed"
         self.payload = b"original rustc"
         self.rust_archive = self.root / "rust.tar.xz"
