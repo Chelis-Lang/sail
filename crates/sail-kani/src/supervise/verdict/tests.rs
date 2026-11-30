@@ -446,11 +446,9 @@ fn goto_instrument_in_the_driver_leaf_keeps_the_verdict() -> Result<(), Box<dyn 
     let mut left = shared();
     left.leftover_processes = Some(1);
     assert!(!judged("shared-left", &[left, clean("cbmc", 2)])?.clean());
-    if cfg!(target_os = "linux") {
-        let mut unobserved = shared();
-        unobserved.leftover_processes = None;
-        assert!(!judged("shared-unobserved", &[unobserved, clean("cbmc", 2)])?.clean());
-    }
+    let mut unobserved = shared();
+    unobserved.leftover_processes = None;
+    assert!(!judged("shared-unobserved", &[unobserved, clean("cbmc", 2)])?.clean());
     let mut cbmc = clean("cbmc", 2);
     cbmc.memory = Some(Memory::DriverLeaf);
     let verdict = judged("cbmc-shared", &[shared(), cbmc])?;
@@ -532,5 +530,27 @@ fn the_timeout_mark_does_not_change_a_finished_record() -> Result<(), Box<dyn st
     let verdict = Supervision::load(&root).judge_reported(Path::new(GOTO), Some(7), true);
     std::fs::remove_dir_all(root)?;
     assert!(verdict.clean(), "{verdict:?}");
+    Ok(())
+}
+
+/// Leftovers that were not observed are never clean, for either tool and on
+/// every platform: success needs the count positively observed as zero.
+#[test]
+fn unobserved_leftovers_are_no_claim_on_every_platform() -> Result<(), Box<dyn std::error::Error>> {
+    for tool in ["cbmc", "goto-instrument"] {
+        let mut unobserved = clean(tool, 1);
+        unobserved.leftover_processes = None;
+        let mut records = vec![unobserved];
+        if tool != "cbmc" {
+            records.push(clean("cbmc", 2));
+        }
+        let verdict = judged(&format!("unobserved-{tool}"), &records)?;
+        assert!(
+            verdict.message().is_some_and(
+                |text| text.contains(&format!("processes left by {tool} were not observed"))
+            ),
+            "{verdict:?}"
+        );
+    }
     Ok(())
 }

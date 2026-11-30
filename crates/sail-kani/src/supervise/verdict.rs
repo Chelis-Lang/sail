@@ -208,10 +208,10 @@ impl Findings {
             Some(count) => self.reasons.push(format!(
                 "{count} processes were left behind by {tool} and killed"
             )),
-            None if cfg!(target_os = "linux") => self
+            // Never clean without positive evidence, on any platform.
+            None => self
                 .reasons
                 .push(format!("processes left by {tool} were not observed")),
-            None => {}
         }
     }
 

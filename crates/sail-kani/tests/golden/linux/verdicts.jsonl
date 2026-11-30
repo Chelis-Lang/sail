@@ -1,0 +1,2 @@
+{"verdict":"clean","peak_memory_bytes":734003200,"cbmc_ms":3900,"memory":"cgroup","replayed":true}
+{"verdict":"no_claim","outcome":"out_of_memory","reasons":["cbmc ran out of memory (oom 1, oom_kill 1)"]}

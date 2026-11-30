@@ -1,0 +1,2 @@
+{"state":"delegated","root":"/sys/fs/cgroup/user.slice/run-u7.scope"}
+{"state":"unavailable","reason":"systemd-run --user is not available"}
