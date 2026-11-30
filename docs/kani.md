@@ -380,7 +380,10 @@ Read `report` for the original structured CLI result, including selected
 solver, provenance, native outcomes and per-harness evidence. The outer
 `duration_ms` measures this invocation of Sail through the MCP server,
 including a receipt lookup or rerun. Use the outer `exit_code` and each
-harness result when a batch mixes an admitted result and a refusal. A setup
+harness result when a batch mixes an admitted result and a refusal. A harness
+that reached a construct Kani cannot model has outcome `unsupported`, no
+evidence tier and no claim; it counts under `unsupported` and the run exits 1,
+as Kani reports it failed. A setup
 error or invalid report returns `SAIL6390` with no claim. Cancellation
 signals the Kani runner to stop and clean up its own scope.
 

@@ -215,7 +215,7 @@ pub(super) fn verify(ctx: &Context, args: &Map<String, Value>, cancel: &Cancel) 
     let text = match run.exit_code {
         Some(0) => "Experimental Kani bounded success for the selected harnesses.",
         Some(1) => {
-            "Experimental Kani reported a counterexample or another completed bounded outcome."
+            "Experimental Kani reported a counterexample, another completed bounded outcome or a construct Kani cannot model (no claim)."
         }
         _ => "Experimental Kani reported at least one harness without an admitted claim.",
     };
@@ -305,6 +305,7 @@ fn checked_report(report: &Value, exit: Option<i32>, request: &Request) -> Optio
         ("counterexample", 0),
         ("bound_insufficient", 0),
         ("expected_panic_missing", 0),
+        ("unsupported", 0),
         ("refused", 0),
     ]);
     let mut harnesses = Vec::with_capacity(rows.len());
@@ -365,6 +366,13 @@ fn checked_harness(row: &Value, single: bool) -> Option<(&str, &str, Value)> {
         }
         Some("bound_insufficient") if evidence.outcome == Outcome::BoundInsufficient => {
             "bound_insufficient"
+        }
+        // Kani reached something it cannot model: a supervised run with no
+        // claim and no tier.
+        Some("unsupported")
+            if evidence.outcome == Outcome::Unsupported && evidence.tier.is_none() =>
+        {
+            "unsupported"
         }
         None if !single
             && row.get("observation")?.is_null()
@@ -475,7 +483,7 @@ mod tests {
         report["kind"] = json!("sail-kani-bounded-batch");
         report["selection"] = json!(["proof::one", "proof::two"]);
         report["counts"] = json!({"bounded_success":1,"refused":1,"counterexample":0,
-            "bound_insufficient":0,"expected_panic_missing":0});
+            "bound_insufficient":0,"expected_panic_missing":0,"unsupported":0});
         report["harnesses"] = json!([good, refused]);
         let request = Request {
             harnesses: vec!["proof::one".to_owned(), "proof::two".to_owned()],
@@ -487,6 +495,73 @@ mod tests {
         assert!(checked_report(&report, Some(0), &request).is_none());
         report["counts"]["refused"] = json!(0);
         assert!(checked_report(&report, Some(2), &request).is_none());
+    }
+
+    /// A batch row for a harness that reached a construct Kani cannot model.
+    fn unsupported(name: &str) -> Value {
+        let mut row = success();
+        row["harness"] = json!(name);
+        row["outcome"] = json!("unsupported");
+        row["evidence_tier"] = Value::Null;
+        row["observation"] = json!({"outcome": "unsupported", "harness": name});
+        row["evidence"]["subject"]["id"] = json!(name);
+        row["evidence"]["outcome"] = json!("unsupported");
+        row["evidence"]["tier"] = Value::Null;
+        row["evidence"]["strength"] = Value::Null;
+        row["evidence"]["provenance"] = json!("fresh");
+        row
+    }
+
+    #[test]
+    fn health_counts_an_unsupported_harness_as_no_claim() {
+        let mut report = success();
+        let mut good = report.clone();
+        good["outcome"] = json!("bounded_success");
+        report["kind"] = json!("sail-kani-bounded-batch");
+        report["selection"] = json!("all");
+        report["counts"] = json!({"bounded_success":1,"unsupported":1,"refused":0,
+            "counterexample":0,"bound_insufficient":0,"expected_panic_missing":0});
+        report["harnesses"] = json!([good, unsupported("proof::two")]);
+        let request = Request::default();
+        let health = checked_report(&report, Some(1), &request);
+        assert!(health.is_some(), "{report}");
+        let health = health.unwrap_or(Value::Null);
+        assert_eq!(health["harnesses"][1]["outcome"], "unsupported");
+        assert_eq!(health["harnesses"][1]["evidence_outcome"], "unsupported");
+        assert!(health["harnesses"][1]["evidence_tier"].is_null());
+        // Not a success, and never a refusal: the exit status is 1.
+        assert!(checked_report(&report, Some(0), &request).is_none());
+        assert!(checked_report(&report, Some(2), &request).is_none());
+        // Counts that omit or misplace it are refused.
+        let mut miscounted = report.clone();
+        miscounted["counts"]["unsupported"] = json!(0);
+        miscounted["counts"]["counterexample"] = json!(1);
+        assert!(checked_report(&miscounted, Some(1), &request).is_none());
+        // An unsupported row may not carry a tier or a completed evidence outcome.
+        for (field, value) in [
+            ("evidence_tier", json!("bounded")),
+            ("evidence", {
+                let mut evidence = unsupported("proof::two")["evidence"].clone();
+                evidence["outcome"] = json!("counterexample");
+                evidence
+            }),
+        ] {
+            let mut altered = report.clone();
+            altered["harnesses"][1][field] = value;
+            assert!(
+                checked_report(&altered, Some(1), &request).is_none(),
+                "{field}"
+            );
+        }
+        // A single harness run reports it the same way.
+        let mut single = unsupported("proof::one");
+        single["kind"] = json!("sail-kani-bounded-result");
+        let request = Request {
+            harnesses: vec!["proof::one".to_owned()],
+            ..Request::default()
+        };
+        let health = checked_report(&single, Some(1), &request).unwrap_or(Value::Null);
+        assert_eq!(health["harnesses"][0]["evidence_outcome"], "unsupported");
     }
 
     #[test]
