@@ -65,12 +65,8 @@ pub(super) fn decode(
     let document = crate::strict_json::parse(export)?;
     producer(&document)?;
     let inventory = array(&document, "harness_metadata")?;
-    if inventory.len() > 1
-        && inventory
-            .iter()
-            .all(|record| record["pretty_name"].as_str() == Some(harness))
-    {
-        return Err(ambiguous(harness));
+    if let Some(refusal) = shared(inventory, harness) {
+        return Err(refusal);
     }
     let metadata = one(inventory, "pretty_name", harness)?;
     let id = identity(metadata)?;
@@ -229,13 +225,40 @@ fn identity(record: &Value) -> Result<HarnessId, Error> {
 }
 
 /// The refusal of a harness whose name another crate's harness in the same
-/// run shares. Kani 0.68.0 keys its per-harness results, CBMC, error and
-/// property records by name alone, so they cannot be attributed to either.
-fn ambiguous(name: &str) -> Error {
+/// run shares, naming every crate in `inventory` that defines it. Kani 0.68.0
+/// keys its per-harness results, CBMC, error and property records by name
+/// alone, so they cannot be attributed to either.
+fn ambiguous(name: &str, inventory: &[Value]) -> Error {
+    let crates: BTreeSet<_> = inventory
+        .iter()
+        .filter(|record| record["pretty_name"] == name)
+        .filter_map(|record| record["crate_name"].as_str())
+        .map(|crate_name| format!("`{crate_name}`"))
+        .collect();
+    let crates = crates.into_iter().collect::<Vec<_>>().join(", ");
     refuse(format!(
-        "SAIL6314: harness `{name}` is defined in more than one selected crate, and Kani's export \
-         keys its per-harness records by name alone; select one crate with -p for a result"
+        "SAIL6314: harness `{name}` is defined in more than one selected crate ({crates}), and \
+         Kani's export keys its per-harness records by name alone; select one crate with -p for \
+         a result"
     ))
+}
+
+/// The refusal of a single-harness run whose inventory holds several
+/// harnesses all named `harness`: one per crate that defines it.
+fn shared(inventory: &[Value], harness: &str) -> Option<Error> {
+    (inventory.len() > 1
+        && inventory
+            .iter()
+            .all(|record| record["pretty_name"].as_str() == Some(harness)))
+    .then(|| ambiguous(harness, inventory))
+}
+
+/// The `SAIL6314` refusal of a single-harness export in which several crates
+/// define `harness`, checked on the export alone so that it is reported even
+/// when the rest of the run cannot be decoded.
+pub(super) fn collision(harness: &str, export: &[u8]) -> Option<Error> {
+    let document = crate::strict_json::parse(export).ok()?;
+    shared(array(&document, "harness_metadata").ok()?, harness)
 }
 
 /// Decode a multi-harness run. Run-level records (producer, summary, exit,
@@ -362,7 +385,7 @@ fn batch_harness(
             _ => "Ambiguous".to_owned(),
         };
         return Ok(Harness {
-            observation: Err(ambiguous(&id.name)),
+            observation: Err(ambiguous(&id.name, array(document, "harness_metadata")?)),
             name: id.name,
             crate_name: id.crate_name,
             native_status,
