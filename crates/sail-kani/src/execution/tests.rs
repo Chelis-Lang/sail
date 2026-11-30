@@ -393,25 +393,31 @@ fn the_store_applies_a_manifest_harness_timeout_or_turns_off()
     let manifest = project.join("Cargo.toml");
     let arguments = [Argument::HarnessTimeout("40m".into())];
     let settings = |arguments: &[Argument]| {
-        store_settings(&Request {
-            project: &project,
-            cargo_home: &project,
-            harnesses: &[],
-            unwind: None,
-            jobs: None,
-            arguments,
-            process_limit: Duration::from_secs(1),
-            supervisor: Supervisor {
-                binary: Path::new("/nonexistent/sail-kani-supervise"),
-                budget: None,
-                harness_memory_max: None,
-                store: Some(super::StoreRequest {
-                    root: &project,
-                    max_bytes: 1 << 20,
-                }),
+        store_settings(
+            &Request {
+                project: &project,
+                cargo_home: &project,
+                harnesses: &[],
+                unwind: None,
+                jobs: None,
+                arguments,
+                solver_policy: crate::SolverPolicy::Original,
+                process_limit: Duration::from_secs(1),
+                supervisor: Supervisor {
+                    binary: Path::new("/nonexistent/sail-kani-supervise"),
+                    budget: None,
+                    harness_memory_max: None,
+                    store: Some(super::StoreRequest {
+                        root: &project,
+                        max_bytes: 1 << 20,
+                    }),
+                },
+                receipts: None,
             },
-            receipts: None,
-        })
+            None,
+            1 << 30,
+            1 << 30,
+        )
         .map(|settings| settings.harness_timeout_ms)
     };
     std::fs::write(&manifest, "[package]\nname = \"p\"\n")?;
@@ -656,6 +662,8 @@ fn a_selected_solver_is_admitted_only_over_an_unconfigured_original_run() {
 fn remembered_best_never_shares_receipts_or_store_entries_with_default_mode()
 -> Result<(), Box<dyn std::error::Error>> {
     let project = directory()?;
+    // The store reads harness timeouts from the manifest the driver reads.
+    std::fs::write(project.join("Cargo.toml"), "[package]\nname = \"p\"\n")?;
     let root = project.join("store");
     let harnesses = Vec::new();
     let receipts = crate::receipts::Store::open(&project)?;
@@ -794,6 +802,7 @@ fn a_replayed_batch_with_a_non_receiptable_harness_is_refused()
             cbmc_ms: None,
             memory: crate::supervise::Memory::Cgroup,
             replayed: false,
+            solver_choice: None,
         },
         replayed: true,
         receipt_provenance: Some(Provenance::ReceiptLocal),
@@ -861,6 +870,7 @@ fn a_replayed_harness_without_its_supervised_route_is_refused()
             cbmc_ms: None,
             memory: crate::supervise::Memory::Cgroup,
             replayed: false,
+            solver_choice: None,
         },
         cgroup: None,
         store: StoreSummary::default(),
@@ -929,6 +939,8 @@ fn a_receipt_whose_captures_cannot_be_restored_runs_live() -> Result<(), Box<dyn
 #[test]
 fn randomize_layout_runs_live_in_default_mode() -> Result<(), Box<dyn std::error::Error>> {
     let project = directory()?;
+    // The store reads harness timeouts from the manifest the driver reads.
+    std::fs::write(project.join("Cargo.toml"), "[package]\nname = \"p\"\n")?;
     let root = project.join("store");
     let harnesses = Vec::new();
     let receipts = crate::receipts::Store::open(&project)?;
