@@ -117,6 +117,22 @@ the original verdict/provenance/currentness before interpreting a finite
 run does not measure stability or an absent fragility score. The command is
 absent from 0.2.0; check `sail health --help` for availability.
 
+For a source candidate explicitly requested for experimental Kani work,
+use the [Kani guide](https://github.com/Chelis-Lang/sail/blob/main/docs/kani.md) to prepare the pinned native Linux
+x86-64 runtime. Check `tools/list` for `kani_verify`, pass exact
+`harnesses`, and read the original `report` per harness. A bounded success
+must be described with the recorded bounds, assumptions and provenance.
+Keep a bound failure, a timeout and a counterexample distinct. A missing or
+refused observation gives no bounded claim. Neither a receipt hit nor an
+MCP result establishes source currentness. Use the returned `capture`
+with `kani_health` in the same session for original measurements and
+provenance. Null measurements are unavailable. The CLI equivalent is
+`sail verify --backend kani --harness NAME --output json`. This workflow
+requires the experimental source candidate and its Kani tools. When the
+candidate includes remembered-best solver selection, use
+`"solver_policy": "remembered-best"` only when that opt-in is requested.
+Read the report's `solver` for the actual selection and its source.
+
 For Verus results, check scope and currentness before reporting success. Current
 evidence matches the present inputs; Historical evidence no longer matches
 them; Unknown does not establish a current proof. An Unknown result's

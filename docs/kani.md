@@ -178,7 +178,7 @@ verified stubs), the `solver`, the `observation` or a `refusal`, its
 `evidence_tier` uses the values of a Verus function report's field of the same
 name: `bounded` for a supervised `bounded_success` or `counterexample`, and
 `null` for every other result, including timeouts, out-of-memory kills and
-crashes. The single-harness document carries it at the top level. Read `outcome`:
+crashes. The single-harness document carries it at the top level. The native outcomes are:
 
 | Outcome | Meaning |
 |---|---|
@@ -318,7 +318,7 @@ leave diagnostic partial captures, which are not successful results.
 
 Kani mode requires its own explicit options and refuses Verus engine, portfolio,
 background and forwarded options. `sail verify` without `--backend kani` keeps the
-Verus workflow. There is no Kani MCP endpoint in this candidate. Generated
+Verus workflow. Generated
 harnesses (`autoharness`) and concrete playback are unsupported. Native Linux CLI/direct-pilot,
 package and extension gates pass; Mac build validation and
 release adoption remain pending.
@@ -326,3 +326,89 @@ See [the run-modes record](validation/kani-run-modes.md), [the batch record](val
 [the original-driver record](validation/kani-original-driver.md) and
 [payload preparation](validation/kani-payload-installation.md) for component
 results and their limits.
+
+
+## Recorded harness health
+
+The CLI JSON contains a `health` object on the single result or on each
+batch harness. It reports measurements supplied by the native driver and
+integrity supervisor. Use the original bounded evidence to interpret the
+result and its assumptions.
+
+| Field | Meaning |
+|---|---|
+| `native_harness_ms` and `native_harness_source` | Kani's reported batch-harness duration and its origin. Single-harness runs may only have the supervisor's CBMC time. |
+| `cbmc_ms` and `cbmc_source` | Supervised CBMC timing, excluding time spent waiting for memory admission. For a reused result, `receipt_original` or `result_store_original` identifies the original measurement. `this_run` identifies a fresh measurement. |
+| `peak_memory_bytes` and `peak_memory_source` | Observed CBMC peak, from the delegated cgroup or sampled process RSS. Sampling can miss peaks. The same `cbmc_source` identifies when it was measured. |
+| `harness_timeout_ms` and `near_harness_timeout` | Explicit per-harness Kani timeout and whether fresh measured CBMC time reached 90% of a positive limit. An explicit zero stays in the recorded limit and has no proximity indicator. Sail's process deadline and time in the MCP call are separate measurements. Reuse gives no fresh estimate. |
+| `timeout_observed` and `timeout_observed_sources` | True when the Kani export or Sail supervision reports a timeout. Sources list `kani_export`, `supervision`, or both. False indicates an admitted completion. Null indicates a refusal with no recorded timeout. |
+| `unwind`, `failed_unwind_checks` and `unwind_headroom` | Declared unwind bound and source when present, and the count of failed native unwind checks when admitted. A mixed assertion and unwind failure still reports a counterexample. The available records give no quantitative headroom. |
+
+`null` indicates missing or inapplicable information. A successful harness
+with zero failed unwind checks does not quantify its distance from the bound.
+A batch can retain a timeout from the Kani export alongside a distinct
+supervision outcome. For example, Kani can report a timeout while Sail records
+a crash because the process evidence is incomplete. That row has no claim and
+its evidence tier remains null.
+
+## Experimental MCP tools
+
+Use the native Linux x86-64 source candidate with its pinned Kani installation.
+Start `sail mcp` and check `tools/list` for `kani_verify` and `kani_health`.
+These are separate from the Verus tools and share the same Kani execution path
+as the CLI. For example, pass these arguments to `kani_verify`.
+
+```json
+{"project_dir": ".", "harnesses": ["harnesses::solver_minisat"], "harness_timeout": "60s"}
+```
+
+Use exact harness names. Omitting `harnesses` selects all harnesses, and
+`jobs` requests batch execution with that parallelism. The tool also accepts
+`packages`, `features`, `unstable`, `workspace`, `all_features`,
+`no_default_features`, `unwind`, `solver`, `timeout_ms`, `memory_max`,
+`harness_memory_max`, `no_receipts` and `no_store` as typed options.
+Project paths resolve relative to the MCP server's working directory. The
+server uses its configured Cargo environment. In candidates that include
+the remembered-best solver policy, pass `"solver_policy": "remembered-best"`
+to opt in to `--solver-policy remembered-best`. Omitting it uses Kani's
+ordinary solver choice.
+
+Read `report` for the original structured CLI result, including selected
+solver, provenance, native outcomes and per-harness evidence. The outer
+`duration_ms` measures this invocation of Sail through the MCP server,
+including a receipt lookup or rerun. Use the outer `exit_code` and each
+harness result when a batch mixes an admitted result and a refusal. A setup
+error or invalid report returns `SAIL6390` with no claim. Cancellation
+signals the Kani runner to stop and clean up its own scope.
+
+Pass the returned `capture` to `kani_health`. It reads the recorded
+per-harness measurements and provenance without running a verifier or
+checking currentness. The server retains up to 32 captures and 2 MiB of
+encoded health records during its lifetime. `health_retained` describes
+retention at the time of the `kani_verify` reply. A missing, evicted or
+oversized capture returns `SAIL6391` from `kani_health`. The tool does not
+read files from a supplied path.
+
+### Native agent-loop qualification
+
+After installing the pinned Kani runtime using the instructions above,
+build `sail` and `sail-kani-supervise` side by side on a native performance
+host. With receipts enabled, run the MCP edit loop.
+
+```sh
+python3 scripts/kani-mcp-agent-loop.py --sail target/release/sail \
+  --instance "$INSTANCE" --instance-type "$INSTANCE_TYPE" --region "$REGION" \
+  --rounds 3 --out "$EVIDENCE_DIR"
+```
+
+Use a new evidence directory outside the checkout. Each round uses a copy
+of the in-tree run-modes project. The client calls MCP over stdio through
+a bounded success, an unchanged receipt hit, an edit that introduces a
+counterexample, and a revert to the original receipt. It compares the
+bounded claim on both source states with direct Sail execution with reuse
+disabled, checks the mixed assertion/unwind and unwind-only controls, and
+requires an unknown harness and an unrelated health lookup to refuse.
+The runner records every response, the binary digests and timings of completed
+calls. The cold step starts a new project workspace. The installed tool stage
+and exact CBMC store can be shared across rounds.
+The release qualification state is tracked in the [roadmap](ROADMAP.md).

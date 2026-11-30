@@ -3,7 +3,9 @@
 //! The child runs in its own process group (on Unix), so cancelling a call
 //! (`notifications/cancelled`) kills `sail verify`, `cargo verus`, Verus, the
 //! shims and their solvers together, as `sail watch` does. Cancelling is
-//! always safe: a killed shim stores only complete replies.
+//! always safe: a killed shim stores only complete replies. Kani receives
+//! SIGINT at its CLI leader to stop its supervised processes and release its
+//! execution scope.
 
 use std::io::Read as _;
 use std::path::Path;
@@ -19,21 +21,23 @@ const STDERR_TAIL: usize = 8 * 1024;
 #[derive(Debug, Default)]
 pub struct Cancel {
     cancelled: AtomicBool,
-    /// The running child's process group, while it runs.
-    group: Mutex<Option<u32>>,
+    /// The running child's cancellation target, while it runs.
+    running: Mutex<Option<Running>>,
     /// A direct job-service read's connection, while it runs.
     stream: Mutex<Option<std::os::unix::net::UnixStream>>,
 }
 
 impl Cancel {
-    /// Cancels the call: kills the running child's process group, if any,
+    /// Cancels the call: signals the running child, if any,
     /// and makes any later [`run`] return immediately.
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-        if let Ok(group) = self.group.lock()
-            && let Some(pgid) = *group
+        if self.cancelled.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Ok(running) = self.running.lock()
+            && let Some(running) = *running
         {
-            kill_group(pgid);
+            running.stop();
         }
         if let Ok(stream) = self.stream.lock()
             && let Some(stream) = stream.as_ref()
@@ -67,14 +71,27 @@ impl Cancel {
     }
 }
 
-/// `kill -s KILL -- -PGID`: the unambiguous POSIX form.
-fn kill_group(pgid: u32) {
-    let _ = Command::new("kill")
-        .args(["-s", "KILL", "--", &format!("-{pgid}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+/// Verus uses process-group cancellation. Kani supervises its own cgroup and
+/// receives SIGINT at its CLI leader so it can stop and reap the scope itself.
+#[derive(Clone, Copy, Debug)]
+enum Running {
+    Group(u32),
+    Supervised(u32),
+}
+
+impl Running {
+    fn stop(self) {
+        let (signal, target) = match self {
+            Self::Group(pid) => ("KILL", format!("-{pid}")),
+            Self::Supervised(pid) => ("INT", pid.to_string()),
+        };
+        let _ = Command::new("kill")
+            .args(["-s", signal, "--", &target])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 /// What a child did.
@@ -113,6 +130,26 @@ pub fn run_with_environment(
     cancel: &Cancel,
     environment: &[(&str, &str)],
 ) -> std::io::Result<Outcome> {
+    run_child(program, args, dir, cancel, environment, Running::Group)
+}
+
+pub(super) fn run_kani(
+    program: &Path,
+    args: &[String],
+    dir: &Path,
+    cancel: &Cancel,
+) -> std::io::Result<Outcome> {
+    run_child(program, args, dir, cancel, &[], Running::Supervised)
+}
+
+fn run_child(
+    program: &Path,
+    args: &[String],
+    dir: &Path,
+    cancel: &Cancel,
+    environment: &[(&str, &str)],
+    cancellation_target: impl FnOnce(u32) -> Running,
+) -> std::io::Result<Outcome> {
     if cancel.is_cancelled() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Interrupted,
@@ -133,12 +170,14 @@ pub fn run_with_environment(
         cmd.process_group(0);
     }
     let mut child = cmd.spawn()?;
-    if let Ok(mut group) = cancel.group.lock() {
-        *group = Some(child.id());
-    }
-    // A cancel that raced the spawn.
-    if cancel.is_cancelled() {
-        kill_group(child.id());
+    if let Ok(mut slot) = cancel.running.lock() {
+        let running = cancellation_target(child.id());
+        if cancel.is_cancelled() {
+            // Cancellation raced spawn before it could see our child.
+            running.stop();
+        } else {
+            *slot = Some(running);
+        }
     }
     let stdout = child.stdout.take().map(|mut s| {
         std::thread::spawn(move || {
@@ -157,15 +196,15 @@ pub fn run_with_environment(
     // Poll, holding the lock across reaping, so a cancel never signals a
     // process group whose leader has been reaped (its id could be reused).
     let status = loop {
-        let mut group = cancel
-            .group
+        let mut slot = cancel
+            .running
             .lock()
             .map_err(|_| std::io::Error::other("cancel lock poisoned"))?;
         if let Some(status) = child.try_wait()? {
-            *group = None;
+            *slot = None;
             break status;
         }
-        drop(group);
+        drop(slot);
         std::thread::sleep(Duration::from_millis(20));
     };
     let stdout = stdout.and_then(|h| h.join().ok()).unwrap_or_default();
@@ -200,6 +239,37 @@ mod tests {
         assert_eq!(out.exit_code, Some(3));
         assert_eq!(out.stdout, b"out\n");
         assert_eq!(out.stderr_tail, "err\n");
+    }
+
+    #[test]
+    fn kani_cancel_allows_the_cli_to_finish_cleanup() -> std::io::Result<()> {
+        let marker = std::env::temp_dir().join(format!("sail-kani-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let cancel = Arc::new(Cancel::default());
+        let child_cancel = Arc::clone(&cancel);
+        let args = [
+            "-c".to_owned(),
+            "trap 'echo cleaned; exit 17' INT; touch \"$1\"; n=0; \
+             while [ \"$n\" -lt 100 ]; do sleep .02; n=$((n + 1)); done"
+                .to_owned(),
+            "sail-kani-cancel".to_owned(),
+            marker.to_string_lossy().into_owned(),
+        ];
+        let handle = std::thread::spawn(move || {
+            run_kani(Path::new("/bin/sh"), &args, Path::new("/"), &child_cancel)
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !marker.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cancel.cancel();
+        let out = handle
+            .join()
+            .map_err(|_| std::io::Error::other("child runner panicked"))??;
+        let _ = std::fs::remove_file(&marker);
+        assert_eq!(out.exit_code, Some(17));
+        assert_eq!(out.stdout, b"cleaned\n");
+        Ok(())
     }
 
     #[test]
