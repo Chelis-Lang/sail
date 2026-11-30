@@ -1,5 +1,10 @@
 # Kani MCP native edit loop and health
 
+Status: the W9 gate in the [Kani phase design](../design/kani-phase.md) is
+unmet. It requires near-bound health and an agent-loop bench row. Health
+reports cost, peak memory and near-timeout, but `unwind_headroom` is always
+null, and the edit loop below is a validation record, not a `bench/` row.
+
 The bounded Kani MCP tools exercised a real pinned Kani runtime on a native
 Linux `c7i.4xlarge` in `us-east-2`. The exact composed source for this run
 was `5f18bb947fa5020b64555ba4bdafbc489cce7943`. The benchmark recorded the

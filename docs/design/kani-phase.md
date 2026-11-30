@@ -131,8 +131,15 @@ Each runs in its own worktree under `.claude/worktrees/`, lands by PR, and ships
 | W6 | L2 CBMC-boundary shim and [exact CBMC result store](../decisions/0188-exact-cbmc-result-store.md) ([product replay](../validation/kani-result-store.md)) | W3, W4, W5 | S4's projection reproduced by product code on two projects, zero differences |
 | W7 | L1 input-closure authentication and [`kani-v1` receipts](../decisions/0189-kani-closure-receipts.md) ([native evidence](../validation/kani-receipts.md)) | W3, W4 | Warm unchanged ≤1 s; a miss costs ≤5% |
 | W8 | [Signed CI tier and GitHub Action for Kani](../decisions/0190-kani-signed-ci-receipts.md) ([qualification](../validation/kani-signed-ci.md)) | W6, W7 | Unchanged-PR rerun ≥20× on a fresh runner; tampered entry refused |
-| W9 | Experimental `kani_verify` and `kani_health`, cost and limit observations in CLI JSON, consumer skill and [Kani guide](../kani.md) | W4 | [Native MCP edit-loop benchmark](../validation/kani-mcp-health.md) |
+| W9 | MCP tools, health for Kani (cost, peak memory, near-timeout, near-bound), consumer skill, `docs/kani.md` | W4 | Agent-loop bench row |
 | W10 | Release: performance matrix on the quiet pool, roadmap rewrite, changelog, known issues, Mac pins or a Linux-only statement | all | No row slower than stock unless listed as a failed gate |
+
+W9 status: unmet. The experimental `kani_verify` and `kani_health` tools,
+cost, peak-memory and near-timeout observations and the [Kani guide](../kani.md)
+are built, and a [native MCP edit loop](../validation/kani-mcp-health.md) passed.
+The near-bound indicator is not implemented (`unwind_headroom` is always null),
+no agent-loop row exists under `bench/` or in `docs/benchmarks.md`, and the
+consumer skill does not describe Kani while it is unadvertised.
 
 Corpus: fast tier `arrayvec`, `x86_64`, lading, zerocopy; standard s2n-quic, Firecracker (pins Kani 0.67, so a secondary pin), Hifitime; deep a verify-rust-std partition and gale (the one project with both Verus and Kani proofs).
 
