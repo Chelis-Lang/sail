@@ -1,8 +1,11 @@
-//! Bounded original-driver attempts, without source closure or reusable proofs.
+//! Bounded original-driver attempts, and their replay from closure receipts.
 //!
-//! Callers own immutable tool/source prefixes and a prepared Cargo home. Cargo
-//! configuration, dependencies and build scripts are not authenticated here.
-//! These captures cannot establish currentness or authorize cache reuse.
+//! Callers own immutable tool/source prefixes and a prepared Cargo home. With
+//! a receipt store, a request whose authenticated input closure is unchanged
+//! replays the stored captures instead of running the driver, and a live run
+//! whose every harness has a completed, supervised result is stored
+//! (ADR 0189, [`crate::receipts`]). Without one, captures establish no
+//! currentness and authorize no reuse.
 //!
 //! One driver runs per call: one exact harness (the original single-harness
 //! shape), several exact harnesses, or every harness, on a kept per-project
@@ -33,9 +36,13 @@ use sha2::{Digest as _, Sha256};
 
 pub use crate::arguments::{Argument, SOLVERS, UNSTABLE_FEATURES};
 use crate::discovery::{Attributes, Discovered};
+use crate::receipts::{LookupError, Prepared, RunObservations, Status};
+
+use crate::SolverPolicy;
 use crate::supervise::verdict::{Supervision, Verdict};
-use crate::supervise::{Cgroup, Prior};
+use crate::supervise::{Cgroup, Prior, SolverPolicy as PolicyAction};
 use crate::{MAX_CAPTURE_BYTES, Observation, tools::Stage};
+use sail_api::bounded::Provenance;
 
 /// Maximum admitted bytes in a multi-harness run's export or output stream.
 pub const MAX_BATCH_CAPTURE_BYTES: usize = 256 * 1024 * 1024;
@@ -92,10 +99,53 @@ pub struct Supervisor<'a> {
     pub budget: Option<u64>,
     /// `memory.max` of each CBMC process; by default the whole budget.
     pub harness_memory_max: Option<u64>,
+    /// The exact-bytes CBMC result store, when the run uses one (ADR 0188).
+    pub store: Option<StoreRequest<'a>>,
 }
 
-/// Explicit inputs to one uncached original-driver attempt.
-/// Source/dependency/configuration closure remains the caller's responsibility.
+/// The exact-bytes CBMC result store a run uses (ADR 0188).
+#[derive(Clone, Copy, Debug)]
+pub struct StoreRequest<'a> {
+    /// The store's private root directory, shared by every run on this machine.
+    pub root: &'a Path,
+    /// Its size bound in bytes.
+    pub max_bytes: u64,
+}
+
+/// What the result store did in one run (ADR 0188).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct StoreSummary {
+    /// The run used the store.
+    pub used: bool,
+    /// `cbmc` processes replayed from the store; no `cbmc` ran for them.
+    pub replayed: usize,
+    /// `cbmc` processes that ran and were stored.
+    pub stored: usize,
+    /// `cbmc` processes that ran and were not stored.
+    pub not_stored: usize,
+}
+
+impl StoreSummary {
+    fn of(supervision: &Supervision, used: bool) -> Self {
+        let mut summary = Self {
+            used,
+            ..Self::default()
+        };
+        for record in supervision.records() {
+            match record.store.as_ref().map(|store| &store.outcome) {
+                Some(crate::supervise::StoreOutcome::Replayed) => summary.replayed += 1,
+                Some(crate::supervise::StoreOutcome::Stored) => summary.stored += 1,
+                Some(
+                    crate::supervise::StoreOutcome::NotStored | crate::supervise::StoreOutcome::Off,
+                ) => summary.not_stored += 1,
+                None => {}
+            }
+        }
+        summary
+    }
+}
+
+/// Explicit inputs to a bounded original-driver attempt or receipt replay.
 pub struct Request<'a> {
     /// Immutable Cargo workspace containing the hand-written harnesses.
     pub project: &'a Path,
@@ -111,14 +161,17 @@ pub struct Request<'a> {
     /// Kani and Cargo options passed through, in order, after the harness
     /// selection and unwind bound.
     pub arguments: &'a [Argument],
+    /// Whether prior matched measurements may influence solver selection.
+    pub solver_policy: SolverPolicy,
     /// Child-process budget; filesystem inspection is not interruptible.
     pub process_limit: Duration,
     /// The integrity supervisor and memory limits.
     pub supervisor: Supervisor<'a>,
+    /// The local `kani-v1` receipt store (ADR 0189). `None` runs the driver.
+    pub receipts: Option<&'a crate::receipts::Store>,
 }
 
-/// Original raw captures and their strictly decoded bounded observation.
-/// This carries no authenticated source closure, currentness or receipt.
+/// Original raw captures, the decoded bounded observation, and reuse status.
 pub struct Captured {
     /// Owned directory retaining the request, streams, export and compiler data.
     pub directory: PathBuf,
@@ -130,6 +183,42 @@ pub struct Captured {
     pub supervision: Verdict,
     /// Whether memory was supervised in a delegated cgroup, or why not.
     pub cgroup: Option<Cgroup>,
+    /// What the result store did.
+    pub store: StoreSummary,
+    /// Whether the result was replayed from a receipt or stored as one.
+    pub receipt: Status,
+}
+
+impl Captured {
+    /// The shared bounded-evidence record: supervised, with its provenance.
+    ///
+    /// # Errors
+    /// `SAIL6301` if the record is inconsistent, which admission rules out.
+    pub fn bounded_evidence(
+        &self,
+        unwind_argument: Option<u32>,
+    ) -> Result<sail_api::bounded::Evidence, crate::Error> {
+        let evidence = self
+            .observation
+            .qualified_evidence(Some(&self.attributes), unwind_argument)
+            .and_then(|evidence| {
+                crate::supervise::verdict::supervised(evidence, &self.supervision)
+            })?;
+        provenanced(evidence, self.receipt.provenance())
+    }
+}
+
+/// Apply receipt provenance only to a completed, supervised result.
+fn provenanced(
+    evidence: sail_api::bounded::Evidence,
+    receipt: Option<Provenance>,
+) -> Result<sail_api::bounded::Evidence, crate::Error> {
+    let Some(provenance) = receipt else {
+        return Ok(evidence);
+    };
+    let mut parts = sail_api::bounded::Parts::from(evidence);
+    parts.provenance = provenance;
+    sail_api::bounded::Evidence::new(parts).map_err(crate::Error)
 }
 
 /// One harness of a multi-harness run.
@@ -142,6 +231,9 @@ pub struct Checked {
     /// Integrity supervision of the harness's CBMC processes. An observation
     /// is reported only when this is clean.
     pub supervision: Verdict,
+    /// Replayed from a receipt.
+    pub replayed: bool,
+    receipt_provenance: Option<Provenance>,
 }
 
 impl Checked {
@@ -177,12 +269,34 @@ impl Checked {
         &self,
         unwind_argument: Option<u32>,
     ) -> Result<sail_api::bounded::Evidence, crate::Error> {
-        crate::supervise::verdict::evidence(
+        let evidence = crate::supervise::verdict::evidence(
+            &self.decoded,
+            self.attributes.as_ref(),
+            &self.supervision,
+            unwind_argument,
+        )?;
+        provenanced(evidence, self.receipt_provenance)
+    }
+
+    /// Whether the harness's result can be stored: completed, admitted and
+    /// supervised. A no-claim never is.
+    fn receiptable(&self, unwind_argument: Option<u32>, run: &Supervision) -> bool {
+        self.admitted().is_some_and(|observation| {
+            pinned_receipt_solver(
+                run,
+                self.decoded.goto_file.as_deref(),
+                &observation.mode.solver,
+            )
+        }) && crate::supervise::verdict::evidence(
             &self.decoded,
             self.attributes.as_ref(),
             &self.supervision,
             unwind_argument,
         )
+        .is_ok_and(|evidence| {
+            evidence.outcome.completed()
+                && evidence.integrity == sail_api::bounded::Integrity::Supervised
+        })
     }
 }
 
@@ -196,8 +310,12 @@ pub struct Batch {
     pub discovered: Discovered,
     /// Whether memory was supervised in a delegated cgroup, or why not.
     pub cgroup: Option<Cgroup>,
-    /// Processes still in the run's scope after the driver ended (killed).
+    /// Processes killed during cleanup of the original run's scope.
     pub scope_leftovers: Option<u64>,
+    /// What the result store did.
+    pub store: StoreSummary,
+    /// Whether the results were replayed from a receipt or stored as one.
+    pub receipt: Status,
 }
 
 #[derive(Serialize)]
@@ -399,13 +517,22 @@ fn confirm(stage: &Stage, check: Check<'_>, before: bool) -> Result<(), Error> {
     }
 }
 
-struct Attempt {
+struct Attempt<'s> {
     directory: PathBuf,
     exit: i32,
     stdout: Vec<u8>,
     export: Vec<u8>,
     supervision: Supervision,
     scope_leftovers: Option<u64>,
+    store: StoreSummary,
+    /// `Hit` when replayed; otherwise the status recording starts from.
+    receipt: Status,
+    /// The keyed request, kept for recording after a live run.
+    prepared: Option<Prepared<'s>>,
+    project: PathBuf,
+    cargo_home: PathBuf,
+    /// A replay's recorded codegen metadata, by original path.
+    discovered: Option<Vec<(PathBuf, Vec<u8>)>>,
 }
 
 /// Prior CBMC peaks and times, kept beside the build in the kept target.
@@ -436,6 +563,83 @@ struct Supervised {
     bin: PathBuf,
     budget: u64,
     harness_memory_max: u64,
+    store: bool,
+}
+
+/// The store's settings for a run, or `None` when it is off. The driver
+/// takes `--harness-timeout` from the arguments and from the manifest's Kani
+/// flag tables, so both count, and the shortest applies. A harness timeout
+/// Sail cannot read, or a manifest it cannot read, turns the store off for
+/// the run.
+fn store_settings(
+    request: &Request<'_>,
+    policy: Option<(PolicyAction, &str)>,
+    budget: u64,
+    harness_memory_max: u64,
+) -> Option<crate::supervise::store::Settings> {
+    let store = request.supervisor.store?;
+    if policy.is_none() && crate::arguments::default_reuse_refusal(request.arguments).is_some() {
+        return None;
+    }
+    let manifest =
+        crate::receipts::manifest_harness_timeouts(&request.project.join("Cargo.toml")).ok()?;
+    let arguments = request
+        .arguments
+        .iter()
+        .filter_map(|argument| match argument {
+            Argument::HarnessTimeout(value) => Some(value.as_str()),
+            _ => None,
+        });
+    let mut harness_timeout_ms: Option<u64> = None;
+    for value in manifest.iter().map(String::as_str).chain(arguments) {
+        let ms = crate::supervise::store::harness_timeout_ms(value)?;
+        harness_timeout_ms = Some(harness_timeout_ms.map_or(ms, |old| old.min(ms)));
+    }
+    let namespace = policy.map_or_else(
+        || "default".into(),
+        |(action, manifest)| {
+            let ns = format!(
+                "remembered-best-v1:{manifest}:{}:{budget}:{harness_memory_max}:{harness_timeout_ms:?}:{:?}",
+                request.process_limit.as_millis(),
+                request.jobs,
+            );
+            match action {
+                PolicyAction::Measure => crate::supervise::selection::measurement_namespace(&ns),
+                PolicyAction::Select | PolicyAction::Preserve => ns,
+            }
+        },
+    );
+    Some(crate::supervise::store::Settings {
+        root: store.root.to_str()?.to_owned(),
+        namespace,
+        tools: crate::tools::identity(),
+        max_bytes: store.max_bytes,
+        harness_timeout_ms,
+    })
+}
+
+/// The pinned driver reads these tables from the explicit manifest.
+fn solver_policy_action(request: &Request<'_>) -> Option<(PolicyAction, String)> {
+    if request.solver_policy != SolverPolicy::RememberedBest || request.supervisor.store.is_none() {
+        return None;
+    }
+    let manifest = read_bounded(&request.project.join("Cargo.toml"), MAX_CAPTURE_BYTES).ok()?;
+    let text = std::str::from_utf8(&manifest).ok()?;
+    let document = text.parse::<toml::Table>().ok()?;
+    let configured = crate::receipts::kani_manifest_option(&document, "solver")
+        || crate::receipts::kani_manifest_option(&document, "cbmc-args");
+    let action = if request
+        .arguments
+        .iter()
+        .any(|arg| matches!(arg, Argument::Solver(_)))
+    {
+        PolicyAction::Measure
+    } else if configured {
+        PolicyAction::Preserve
+    } else {
+        PolicyAction::Select
+    };
+    Some((action, format!("{:x}", Sha256::digest(manifest))))
 }
 
 fn supervise(
@@ -450,11 +654,7 @@ fn supervise(
             supervisor.binary.display()
         )));
     }
-    let budget = supervisor
-        .budget
-        .or_else(|| crate::supervise::host_memory().map(crate::supervise::default_budget))
-        .unwrap_or(16 << 30);
-    let harness_memory_max = supervisor.harness_memory_max.unwrap_or(budget);
+    let (budget, harness_memory_max) = limits(request);
     let grace =
         (request.process_limit / 20).clamp(Duration::from_millis(100), Duration::from_secs(30));
     let deadline = std::time::SystemTime::now() + request.process_limit.saturating_sub(grace);
@@ -462,6 +662,25 @@ fn supervise(
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(refuse)?
         .as_millis();
+    let policy = solver_policy_action(request);
+    let store = if request.solver_policy == SolverPolicy::Original || policy.is_some() {
+        store_settings(
+            request,
+            policy
+                .as_ref()
+                .map(|(action, manifest)| (*action, manifest.as_str())),
+            budget,
+            harness_memory_max,
+        )
+    } else {
+        None
+    };
+    // Acceptance may observe the full raw CBMC checks on a live ordinary arm.
+    // Keep the diagnostic out of normal runs and both reuse paths.
+    let capture_checks = request.solver_policy == SolverPolicy::Original
+        && request.supervisor.store.is_none()
+        && request.receipts.is_none()
+        && std::env::var("SAIL_KANI_CAPTURE_CHECKS").as_deref() == Ok("1");
     let config = crate::supervise::Config {
         kind: crate::supervise::CONFIG_KIND.into(),
         version: 1,
@@ -471,6 +690,9 @@ fn supervise(
         headroom_percent: 115,
         priors: read_priors(target),
         fault_substitute: fault_substitute(),
+        solver_policy: policy.filter(|_| store.is_some()).map(|(action, _)| action),
+        store,
+        capture_checks,
     };
     let supervision = directory.join("supervision");
     let bin =
@@ -484,7 +706,18 @@ fn supervise(
         bin,
         budget,
         harness_memory_max,
+        store: config.store.is_some(),
     })
+}
+
+/// The run's memory budget and per-harness `memory.max`.
+fn limits(request: &Request<'_>) -> (u64, u64) {
+    let supervisor = request.supervisor;
+    let budget = supervisor
+        .budget
+        .or_else(|| crate::supervise::host_memory().map(crate::supervise::default_budget))
+        .unwrap_or(16 << 30);
+    (budget, supervisor.harness_memory_max.unwrap_or(budget))
 }
 
 /// The faulty `cbmc` the fault arm asks for, honoured only by a build with
@@ -602,18 +835,225 @@ fn driver_command(
     }
 }
 
-fn attempt(
+/// Key the request for receipts. `Err` is the status of a run that can use
+/// none.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the request's resolved parts, each bound into the key"
+)]
+fn keyed<'s>(
+    store: &'s crate::receipts::Store,
     stage: &Stage,
-    check: Check<'_>,
     target: &Target,
     request: &Request<'_>,
+    single: bool,
+    directory: &Path,
+    project: &Path,
+    cargo_home: &Path,
+) -> Result<Prepared<'s>, Status> {
+    let unkeyed = |reason: String| crate::receipts::Prepared::unkeyed(reason);
+    let (budget, harness_memory_max) = limits(request);
+    let tool_path = tool_path(stage).map_err(|e| unkeyed(e.to_string()))?;
+    let real_bin = text(&stage.root().join("bin")).map_err(|e| unkeyed(e.to_string()))?;
+    let stage_root = text(stage.root()).map_err(|e| unkeyed(e.to_string()))?;
+    let project_text = text(project).map_err(|e| unkeyed(e.to_string()))?;
+    let cargo_home_text = text(cargo_home).map_err(|e| unkeyed(e.to_string()))?;
+    let target_text = text(target.directory()).map_err(|e| unkeyed(e.to_string()))?;
+    let mut harnesses: Vec<&str> = request.harnesses.iter().map(String::as_str).collect();
+    harnesses.sort_unstable();
+    let identity = crate::receipts::Identity {
+        single,
+        tools: crate::tools::identity(),
+        stage: &stage_root,
+        supervisor_sha256: crate::receipts::file_sha256(request.supervisor.binary)
+            .map_err(unkeyed)?,
+        project: &project_text,
+        cargo_home: &cargo_home_text,
+        target: &target_text,
+        harnesses,
+        unwind: request.unwind,
+        jobs: request.jobs.map(|jobs| match jobs {
+            Jobs::Default => "default".to_owned(),
+            Jobs::Count(count) => count.to_string(),
+        }),
+        arguments: request
+            .arguments
+            .iter()
+            .flat_map(Argument::render)
+            .collect(),
+        process_limit_ms: request.process_limit.as_millis(),
+        budget,
+        harness_memory_max,
+        fault_substitute: fault_substitute(),
+        cbmc_store: request
+            .supervisor
+            .store
+            .map(|store| text(store.root).map(|root| (root, store.max_bytes)))
+            .transpose()
+            .map_err(|error| unkeyed(error.to_string()))?,
+        environment: vec![
+            ("LC_ALL", "C".into()),
+            ("CARGO_NET_OFFLINE", "true".into()),
+            ("PATH after the supervisor", tool_path.clone()),
+            (crate::supervise::ENV_REAL_BIN, real_bin),
+        ],
+        solver_policy: receipt_policy(request.solver_policy),
+    };
+    let scratch = directory.join("receipt");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&scratch)
+        .map_err(|e| unkeyed(e.to_string()))?;
+    let environment = [
+        ("LC_ALL", "C".to_owned()),
+        (
+            "HOME",
+            text(&directory.join("home")).map_err(|e| unkeyed(e.to_string()))?,
+        ),
+        (
+            "TMPDIR",
+            text(&directory.join("tmp")).map_err(|e| unkeyed(e.to_string()))?,
+        ),
+        ("CARGO_HOME", cargo_home_text.clone()),
+        ("CARGO_NET_OFFLINE", "true".into()),
+        ("PATH", tool_path.clone()),
+    ]
+    .map(|(name, value)| (name.to_owned(), value));
+    let manifest = project.join("Cargo.toml");
+    crate::receipts::prepare(
+        store,
+        &identity,
+        &crate::receipts::Metadata {
+            cargo: stage.root().join("toolchain/bin/cargo"),
+            project,
+            manifest: &manifest,
+            environment: &environment,
+            tool_path: &tool_path,
+            directory: &scratch,
+        },
+    )
+}
+
+/// The original captures restored from a receipt, read as a live run's are.
+fn replayed<'s>(
+    directory: PathBuf,
+    bound: usize,
+    (status, discovered, observations): ReplayedCapture,
+    project: PathBuf,
+    cargo_home: PathBuf,
+) -> Result<Attempt<'s>, Error> {
+    let exit = String::from_utf8(read_bounded(&directory.join("exit"), 64)?)
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+        .ok_or_else(|| refuse("the stored exit status is unreadable"))?;
+    let stdout = read_bounded(&directory.join("stdout"), bound)?;
+    read_bounded(&directory.join("stderr"), bound)?;
+    let export = read_bounded(&directory.join("export.json"), bound)?;
+    let supervision = Supervision::load(&directory.join("supervision"));
+    let store = StoreSummary::of(&supervision, observations.cbmc_store_used);
+    Ok(Attempt {
+        directory,
+        exit,
+        stdout,
+        export,
+        supervision,
+        scope_leftovers: observations.scope_leftovers,
+        store,
+        receipt: status,
+        prepared: None,
+        project,
+        cargo_home,
+        discovered: Some(discovered),
+    })
+}
+
+/// Move a capture whose replay was refused aside, keeping it as diagnostic
+/// material, so the live run gets the requested destination.
+fn set_aside(directory: &Path) -> Result<(), Error> {
+    let name = directory
+        .file_name()
+        .ok_or_else(|| refuse("missing capture name"))?
+        .to_string_lossy()
+        .into_owned();
+    for index in 0..1000 {
+        let aside = directory.with_file_name(format!("{name}.replay-refused-{index}"));
+        if std::fs::symlink_metadata(&aside).is_err() {
+            return std::fs::rename(directory, aside).map_err(refuse);
+        }
+    }
+    Err(refuse("too many refused replays"))
+}
+
+/// Create the run's private scratch directories inside its capture.
+fn scratch(directory: &Path, names: &[&str]) -> Result<(), Error> {
+    for name in names {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(directory.join(name))
+            .map_err(refuse)?;
+    }
+    Ok(())
+}
+
+type ReplayedCapture = (Status, Vec<(PathBuf, Vec<u8>)>, RunObservations);
+
+enum Looked<'s> {
+    /// The receipt's captures are restored in this directory.
+    Hit(Box<Attempt<'s>>),
+    /// Run live in this directory; a matching receipt's refusal, if any.
+    Live(PathBuf, Option<Status>),
+}
+
+/// Look up a receipt for the keyed request and restore it into `directory`.
+/// A refused restore is set aside and a fresh directory made for the live run.
+fn lookup<'s>(
+    keyed: &Prepared<'_>,
+    directory: PathBuf,
     destination: &Path,
     cancel: &AtomicBool,
     bound: usize,
-) -> Result<Attempt, Error> {
-    validate(request, cancel)?;
-    confirm(stage, check, true)?;
+    project: &Path,
+    cargo_home: &Path,
+) -> Result<Looked<'s>, Error> {
+    let refused = match keyed.lookup() {
+        Ok(None) => return Ok(Looked::Live(directory, None)),
+        Ok(Some(hit)) => {
+            let restored = (|| {
+                let observations = hit.observations()?;
+                hit.restore(&directory)?;
+                replayed(
+                    directory.clone(),
+                    bound,
+                    (hit.status(), hit.discovered()?, observations),
+                    project.to_path_buf(),
+                    cargo_home.to_path_buf(),
+                )
+                .map_err(|error| error.to_string())
+            })();
+            match restored {
+                Ok(attempt) if !cancel.load(Ordering::SeqCst) => {
+                    return Ok(Looked::Hit(Box::new(attempt)));
+                }
+                Ok(_) => return Err(refuse("execution cancelled during replay")),
+                Err(reason) => hit.status().capture_refusal(reason),
+            }
+        }
+        Err(LookupError::Capture(reason)) => reason,
+        Err(LookupError::Target(reason)) => return Err(target_repair_error(&reason)),
+    };
+    set_aside(&directory)?;
     let directory = new_directory(destination)?;
+    scratch(&directory, &["home", "tmp", "receipt"])?;
+    Ok(Looked::Live(
+        directory,
+        Some(crate::receipts::refused_replay(
+            crate::receipts::Prepared::ineligible("not yet recorded"),
+            refused,
+        )),
+    ))
+}
+
+fn canonical_inputs(request: &Request<'_>) -> Result<(PathBuf, PathBuf), Error> {
     let project = request.project.canonicalize().map_err(refuse)?;
     let cargo_home = request.cargo_home.canonicalize().map_err(refuse)?;
     if !std::fs::symlink_metadata(project.join("Cargo.toml"))
@@ -623,6 +1063,107 @@ fn attempt(
     {
         return Err(refuse("missing regular manifest or prepared Cargo home"));
     }
+    Ok((project, cargo_home))
+}
+
+fn target_repair_error(reason: &str) -> Error {
+    refuse(format!("cannot repair the kept Cargo target: {reason}"))
+}
+
+pub(crate) fn refresh_for_live(prepared: Option<&Prepared<'_>>) -> Result<(), Error> {
+    if let Some(prepared) = prepared {
+        prepared
+            .refresh_target()
+            .map_err(|reason| target_repair_error(&reason))?;
+    }
+    Ok(())
+}
+
+/// The receipt key's solver-policy component: none in default mode.
+fn receipt_policy(policy: SolverPolicy) -> Option<&'static str> {
+    match policy {
+        SolverPolicy::Original => None,
+        SolverPolicy::RememberedBest => Some("remembered-best"),
+    }
+}
+
+/// Receipts serve only default mode (ADR 0192); the key also binds the
+/// policy, so this is one of two independent separations.
+fn receipt_store<'a>(request: &Request<'a>) -> Option<&'a crate::receipts::Store> {
+    request.receipts.filter(|_| {
+        request.solver_policy == SolverPolicy::Original
+            && crate::arguments::default_reuse_refusal(request.arguments).is_none()
+    })
+}
+
+/// The receipt status of a run that may not use receipts it requested.
+fn receipts_refused(request: &Request<'_>) -> Status {
+    match (
+        request.receipts,
+        request.solver_policy,
+        crate::arguments::default_reuse_refusal(request.arguments),
+    ) {
+        (Some(_), SolverPolicy::Original, Some(reason)) => Status::NotStored {
+            code: "SAIL6366".into(),
+            reason: reason.into(),
+            replay_refused: None,
+        },
+        _ => Status::Off,
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one attempt's fixed inputs, passed through from run and run_batch"
+)]
+fn attempt<'s>(
+    stage: &Stage,
+    check: Check<'_>,
+    target: &Target,
+    request: &Request<'s>,
+    destination: &Path,
+    cancel: &AtomicBool,
+    bound: usize,
+    replay: bool,
+) -> Result<Attempt<'s>, Error> {
+    validate(request, cancel)?;
+    confirm(stage, check, true)?;
+    let directory = new_directory(destination)?;
+    let (project, cargo_home) = canonical_inputs(request)?;
+    scratch(&directory, &["home", "tmp"])?;
+    let single = bound == MAX_CAPTURE_BYTES;
+    let (prepared, receipt) = match receipt_store(request) {
+        None => (None, receipts_refused(request)),
+        Some(store) => match keyed(
+            store,
+            stage,
+            target,
+            request,
+            single,
+            &directory,
+            &project,
+            &cargo_home,
+        ) {
+            Ok(prepared) => (Some(prepared), Status::Off),
+            Err(status) => (None, status),
+        },
+    };
+    let (directory, receipt) = match (&prepared, replay) {
+        (Some(keyed), true) => match lookup(
+            keyed,
+            directory,
+            destination,
+            cancel,
+            bound,
+            &project,
+            &cargo_home,
+        )? {
+            Looked::Hit(attempt) => return Ok(*attempt),
+            Looked::Live(directory, refused) => (directory, refused.unwrap_or(receipt)),
+        },
+        _ => (directory, receipt),
+    };
+    refresh_for_live(prepared.as_ref())?;
     let supervised = supervise(target, request, &directory)?;
     let invocation = invocation(
         stage,
@@ -660,6 +1201,7 @@ fn attempt(
         supervision.priors(supervised.harness_memory_max),
     );
     write_priors(target, &priors);
+    let store = StoreSummary::of(&supervision, supervised.store);
     let exit = exit?;
     confirm(stage, check, false)?;
     let stdout = read_bounded(&directory.join("stdout"), bound)?;
@@ -678,7 +1220,54 @@ fn attempt(
         export,
         supervision,
         scope_leftovers,
+        store,
+        receipt,
+        prepared,
+        project,
+        cargo_home,
+        discovered: None,
     })
+}
+
+/// The receipt status of a live run: stored when every harness has a
+/// completed, supervised result and the closure authenticates, otherwise why
+/// not. A replay refused earlier in this call stays recorded.
+fn record(
+    attempt: &Attempt<'_>,
+    target: &Target,
+    discovered: &[PathBuf],
+    harnesses: Vec<String>,
+    eligible: Result<(), String>,
+    cancel: &AtomicBool,
+) -> Status {
+    let Some(prepared) = &attempt.prepared else {
+        return attempt.receipt.clone();
+    };
+    let status = match eligible {
+        Err(reason) => crate::receipts::Prepared::ineligible(reason),
+        Ok(()) if cancel.load(Ordering::SeqCst) => {
+            crate::receipts::Prepared::ineligible("the run was cancelled")
+        }
+        Ok(()) => prepared.record(&crate::receipts::Run {
+            capture: &attempt.directory,
+            target: target.directory(),
+            project: &attempt.project,
+            cargo_home: &attempt.cargo_home,
+            discovered,
+            harnesses,
+            observations: RunObservations {
+                scope_leftovers: attempt.scope_leftovers,
+                cbmc_store_used: attempt.store.used,
+            },
+        }),
+    };
+    match &attempt.receipt {
+        Status::NotStored {
+            replay_refused: Some(reason),
+            ..
+        } => crate::receipts::refused_replay(status, reason.clone()),
+        _ => status,
+    }
 }
 
 /// The GOTO path of a single-harness export the decoder refused.
@@ -690,6 +1279,13 @@ fn export_goto(export: &[u8]) -> Option<String> {
     }
 }
 
+/// A receipt authenticates the actual supervised route behind the export's
+/// solver label. Ambiguity leaves the live result available without reuse.
+fn pinned_receipt_solver(run: &Supervision, goto: Option<&str>, solver: &str) -> bool {
+    goto.and_then(|path| run.cbmc_record(Path::new(path)))
+        .is_some_and(|record| crate::receipts::routes::route(record).as_deref() == Ok(solver))
+}
+
 /// Total checks Kani reported for an admitted observation.
 fn checks(observation: &Observation) -> usize {
     observation.check_counts.values().sum()
@@ -698,7 +1294,8 @@ fn checks(observation: &Observation) -> usize {
 /// Execute one original staged Kani driver for exactly one harness and
 /// retain its complete raw streams. The new destination must have a private,
 /// caller-owned parent. All source, tool and Cargo-home inputs must remain
-/// caller-owned and immutable throughout.
+/// caller-owned and immutable throughout. With a receipt store, a request
+/// whose input closure is unchanged replays the stored run instead (ADR 0189).
 ///
 /// # Errors
 /// `SAIL6304` on invalid inputs, changed tools, cancellation, timeout, excessive
@@ -712,7 +1309,7 @@ pub fn run(
     destination: &Path,
     cancel: &AtomicBool,
 ) -> Result<Captured, Error> {
-    let [harness] = request.harnesses else {
+    let [_] = request.harnesses else {
         return Err(refuse("a single-harness run names exactly one harness"));
     };
     if request.jobs.is_some() {
@@ -720,7 +1317,7 @@ pub fn run(
             "a single-harness run uses Kani's sequential default",
         ));
     }
-    let attempt = attempt(
+    let first = attempt(
         stage,
         check,
         target,
@@ -728,7 +1325,102 @@ pub fn run(
         destination,
         cancel,
         MAX_CAPTURE_BYTES,
+        true,
     )?;
+    replay_or_live(
+        &first,
+        |attempt| admit_single(target, request, attempt, cancel),
+        |captured, attempt| accept_single(captured, request.unwind, &attempt.supervision),
+        || {
+            attempt(
+                stage,
+                check,
+                target,
+                request,
+                destination,
+                cancel,
+                MAX_CAPTURE_BYTES,
+                false,
+            )
+        },
+    )
+}
+
+/// Admit `first`. When it is a receipt replay that admission or `accept`
+/// refuses, set its capture aside and admit a live attempt instead, which
+/// records why the replay was refused. A refused replay never becomes a
+/// result or a refusal of its own.
+fn replay_or_live<'s, T>(
+    first: &Attempt<'s>,
+    admit: impl Fn(&Attempt<'s>) -> Result<T, Error>,
+    accept: impl FnOnce(&T, &Attempt<'s>) -> Result<(), String>,
+    live: impl FnOnce() -> Result<Attempt<'s>, Error>,
+) -> Result<T, Error> {
+    if !first.receipt.hit() {
+        return admit(first);
+    }
+    let reason = match admit(first) {
+        Ok(result) => match accept(&result, first) {
+            Ok(()) => return Ok(result),
+            Err(reason) => reason,
+        },
+        Err(error) => error.to_string(),
+    };
+    set_aside(&first.directory)?;
+    let mut live = live()?;
+    live.receipt = crate::receipts::refused_replay(
+        crate::receipts::Prepared::ineligible("not yet recorded"),
+        first.receipt.capture_refusal(reason),
+    );
+    admit(&live)
+}
+
+/// Whether a replayed single harness may stand: its evidence is admitted and
+/// the supervised solver route agrees with the export.
+fn accept_single(
+    captured: &Captured,
+    unwind: Option<u32>,
+    run: &Supervision,
+) -> Result<(), String> {
+    captured
+        .bounded_evidence(unwind)
+        .map_err(|error| error.to_string())?;
+    if pinned_receipt_solver(
+        run,
+        captured.observation.harness_metadata["goto_file"].as_str(),
+        &captured.observation.mode.solver,
+    ) {
+        Ok(())
+    } else {
+        Err("the replayed solver route disagrees with the export".to_owned())
+    }
+}
+
+/// Whether a replayed batch may stand: every harness is receiptable.
+fn accept_batch(batch: &Batch, unwind: Option<u32>, run: &Supervision) -> Result<(), String> {
+    if batch
+        .harnesses
+        .iter()
+        .all(|checked| checked.receiptable(unwind, run))
+    {
+        Ok(())
+    } else {
+        Err(
+            "a replayed harness lacks a completed result or a matching supervised solver route"
+                .to_owned(),
+        )
+    }
+}
+
+fn admit_single(
+    target: &Target,
+    request: &Request<'_>,
+    attempt: &Attempt<'_>,
+    cancel: &AtomicBool,
+) -> Result<Captured, Error> {
+    let [harness] = request.harnesses else {
+        return Err(refuse("a single-harness run names exactly one harness"));
+    };
     let decoded = crate::decode(harness, attempt.exit, &attempt.stdout, &attempt.export);
     if cancel.load(Ordering::SeqCst) {
         return Err(refuse("execution cancelled before observation admission"));
@@ -748,25 +1440,62 @@ pub fn run(
     if let Some(message) = supervision.message() {
         return Err(refuse(message));
     }
-    let observation = decoded.map_err(refuse)?;
+    let mut observation = decoded.map_err(refuse)?;
     let goto_files = BTreeMap::from([(harness.clone(), goto)]);
-    let mut discovered =
-        crate::discovery::discover(target.directory(), &goto_files, false).map_err(refuse)?;
+    let mut discovered = match &attempt.discovered {
+        Some(recorded) => crate::discovery::discover_recorded(recorded, &goto_files, false),
+        None => crate::discovery::discover(target.directory(), &goto_files, false),
+    }
+    .map_err(refuse)?;
     let attributes = discovered
         .harnesses
         .remove(harness)
         .ok_or_else(|| refuse("SAIL6313: harness discovery: no codegen metadata"))?;
-    Ok(Captured {
-        directory: attempt.directory,
+    apply_solver_choice(&mut observation, Some(&attributes), &supervision).map_err(refuse)?;
+    let mut captured = Captured {
+        directory: attempt.directory.clone(),
         observation,
         attributes,
         supervision,
         cgroup: attempt.supervision.cgroup().cloned(),
-    })
+        store: attempt.store.clone(),
+        receipt: attempt.receipt.clone(),
+    };
+    if !captured.receipt.hit() {
+        let eligible = captured
+            .bounded_evidence(request.unwind)
+            .map_err(|error| error.to_string())
+            .and_then(|evidence| {
+                (evidence.outcome.completed()
+                    && evidence.integrity == sail_api::bounded::Integrity::Supervised)
+                    .then_some(())
+                    .ok_or_else(|| "the result is not completed and supervised".to_owned())
+            })
+            .and_then(|()| {
+                pinned_receipt_solver(
+                    &attempt.supervision,
+                    captured.observation.harness_metadata["goto_file"].as_str(),
+                    &captured.observation.mode.solver,
+                )
+                .then_some(())
+                .ok_or_else(|| "the solver route disagrees with the export".to_owned())
+            });
+        captured.receipt = record(
+            attempt,
+            target,
+            &discovered.files,
+            vec![harness.clone()],
+            eligible,
+            cancel,
+        );
+    }
+    Ok(captured)
 }
 
 /// Execute one original staged Kani driver over several exact harnesses or
-/// every harness, and decode each harness from the run's single export.
+/// every harness, and decode each harness from the run's single export. With
+/// a receipt store, a request whose input closure is unchanged replays the
+/// stored run instead (ADR 0189).
 ///
 /// # Errors
 /// `SAIL6304` on invalid inputs, changed tools, cancellation, timeout or
@@ -781,7 +1510,7 @@ pub fn run_batch(
     destination: &Path,
     cancel: &AtomicBool,
 ) -> Result<Batch, Error> {
-    let attempt = attempt(
+    let first = attempt(
         stage,
         check,
         target,
@@ -789,7 +1518,35 @@ pub fn run_batch(
         destination,
         cancel,
         MAX_BATCH_CAPTURE_BYTES,
+        true,
     )?;
+    replay_or_live(
+        &first,
+        |attempt| admit_batch(target, request, attempt, cancel),
+        |batch, attempt| accept_batch(batch, request.unwind, &attempt.supervision),
+        || {
+            attempt(
+                stage,
+                check,
+                target,
+                request,
+                destination,
+                cancel,
+                MAX_BATCH_CAPTURE_BYTES,
+                false,
+            )
+        },
+    )
+}
+
+fn admit_batch(
+    target: &Target,
+    request: &Request<'_>,
+    attempt: &Attempt<'_>,
+    cancel: &AtomicBool,
+) -> Result<Batch, Error> {
+    let receipt_provenance = attempt.receipt.provenance();
+    let replayed = receipt_provenance.is_some();
     let selected = (!request.harnesses.is_empty()).then_some(request.harnesses);
     let decoded = crate::decode_batch(
         selected,
@@ -809,40 +1566,113 @@ pub fn run_batch(
                 .ok_or_else(|| refuse("SAIL6313: harness discovery: a harness has no GOTO path"))
         })
         .collect::<Result<_, _>>()?;
-    let discovered =
-        crate::discovery::discover(target.directory(), &goto_files, selected.is_none())
-            .map_err(refuse)?;
+    let discovered = match &attempt.discovered {
+        Some(recorded) => {
+            crate::discovery::discover_recorded(recorded, &goto_files, selected.is_none())
+        }
+        None => crate::discovery::discover(target.directory(), &goto_files, selected.is_none()),
+    }
+    .map_err(refuse)?;
     if cancel.load(Ordering::SeqCst) {
         return Err(refuse("execution cancelled before observation admission"));
     }
-    // Best effort: the record only orders the next batch's start times, so a
-    // failure to write it leaves this batch's results untouched.
-    let _ = target.record_durations(
-        decoded
-            .iter()
-            .filter_map(|harness| Some((harness.name.as_str(), harness.duration_ms?))),
-    );
-    let harnesses = decoded
+    let harnesses: Vec<Checked> = decoded
         .into_iter()
-        .map(|decoded| {
+        .map(|mut decoded| {
             let supervision = attempt.supervision.judge(
                 Path::new(decoded.goto_file.as_deref().unwrap_or_default()),
                 decoded.observation.as_ref().ok().map(checks),
             );
+            let attributes = discovered.harnesses.get(&decoded.name).cloned();
+            decoded.observation = decoded.observation.and_then(|mut observation| {
+                apply_solver_choice(&mut observation, attributes.as_ref(), &supervision)?;
+                Ok(observation)
+            });
             Checked {
-                attributes: discovered.harnesses.get(&decoded.name).cloned(),
                 decoded,
+                attributes,
                 supervision,
+                replayed,
+                receipt_provenance,
             }
         })
         .collect();
+    if !replayed {
+        // Best effort: the record only orders the next batch's start times, so a
+        // failure to write it leaves this batch's results untouched. A replayed
+        // harness's time says nothing about its CBMC cost, so it keeps its old one.
+        let _ = target.record_durations(harnesses.iter().filter_map(|checked| {
+            (!checked.supervision.replayed())
+                .then_some((checked.decoded.name.as_str(), checked.decoded.duration_ms?))
+        }));
+    }
+    let receipt = if replayed {
+        attempt.receipt.clone()
+    } else {
+        let eligible = harnesses
+            .iter()
+            .find(|checked| !checked.receiptable(request.unwind, &attempt.supervision))
+            .map_or(Ok(()), |checked| {
+                Err(format!(
+                    "{} lacks a completed result or a matching supervised solver route",
+                    checked.decoded.name
+                ))
+            });
+        record(
+            attempt,
+            target,
+            &discovered.files,
+            harnesses
+                .iter()
+                .map(|checked| checked.decoded.name.clone())
+                .collect(),
+            eligible,
+            cancel,
+        )
+    };
     Ok(Batch {
-        directory: attempt.directory,
+        directory: attempt.directory.clone(),
         harnesses,
         discovered,
         cgroup: attempt.supervision.cgroup().cloned(),
         scope_leftovers: attempt.scope_leftovers,
+        store: attempt.store.clone(),
+        receipt,
     })
+}
+
+fn apply_solver_choice(
+    observation: &mut Observation,
+    attributes: Option<&Attributes>,
+    supervision: &Verdict,
+) -> Result<(), crate::Error> {
+    let Some(choice) = supervision.solver_choice() else {
+        return Ok(());
+    };
+    if observation.mode.solver != "cadical"
+        || attributes.is_none_or(|attributes| attributes.solver.is_some())
+    {
+        return Err(crate::refuse(
+            "SAIL6381: selected solver contradicts the driver's original configuration",
+        ));
+    }
+    let version = match choice.name.as_str() {
+        "minisat" if choice.identity == "builtin:default" => None,
+        "kissat"
+            if crate::supervise::store::pinned_kissat_identity().as_deref()
+                == Some(&choice.identity) =>
+        {
+            Some("4.0.1".into())
+        }
+        _ => {
+            return Err(crate::refuse(
+                "SAIL6381: selected solver is not the pinned solver",
+            ));
+        }
+    };
+    observation.mode.solver.clone_from(&choice.name);
+    observation.mode.solver_version = version;
+    Ok(())
 }
 
 fn validate(request: &Request<'_>, cancel: &AtomicBool) -> Result<(), Error> {
@@ -888,8 +1718,17 @@ const SYSTEM_PATH: [&str; 2] = ["/usr/bin", "/bin"];
 /// system entry must be a root-owned directory that only root can write. The
 /// supervisor runs the real tools from the staged bundle (ADR 0182).
 fn search_path(stage: &Stage, supervised: &Path) -> Result<String, Error> {
+    let supervised = text(supervised)?;
+    if supervised.contains(':') {
+        return Err(refuse("tool paths cannot contain PATH separators"));
+    }
+    Ok(format!("{supervised}:{}", tool_path(stage)?))
+}
+
+/// The driver's `PATH` after the supervisor's links: the staged toolchain and
+/// bundle, then the admitted system directories.
+fn tool_path(stage: &Stage) -> Result<String, Error> {
     let mut entries = vec![
-        text(supervised)?,
         text(&stage.root().join("toolchain").join("bin"))?,
         text(&stage.root().join("bin"))?,
     ];
@@ -923,12 +1762,6 @@ fn invocation<'a>(
     cargo_home: &Path,
     supervised: &Supervised,
 ) -> Result<Invocation<'a>, Error> {
-    for name in ["home", "tmp"] {
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(directory.join(name))
-            .map_err(refuse)?;
-    }
     let environment = BTreeMap::from([
         ("LC_ALL".into(), "C".into()),
         ("HOME".into(), text(&directory.join("home"))?),

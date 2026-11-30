@@ -29,7 +29,7 @@ SAIL OPTIONS (before --):
 /// Commands that run but are not part of the supported command set:
 /// `sail --help` omits them and their own help starts with
 /// [`EXPERIMENTAL_NOTE`].
-pub(crate) const EXPERIMENTAL: &[&str] = &["serve", "fragility", "cache shared"];
+pub(crate) const EXPERIMENTAL: &[&str] = &["serve", "fragility", "cache shared", "cache kani-pack"];
 
 /// The first paragraph of every experimental command's help.
 pub(crate) const EXPERIMENTAL_NOTE: &str = "\
@@ -251,6 +251,7 @@ that Verus is installed (`sail engine status` checks it).
         "new" => Some(crate::new::USAGE.to_owned()),
         "report" => Some(crate::ci_report::USAGE.to_owned()),
         "health" => Some(crate::health::USAGE.to_owned()),
+        "cache kani-pack" => Some(crate::kani_cache::USAGE.to_owned()),
         "cache projects" => Some(crate::projects_cli::USAGE.to_owned()),
         _ => HELP
             .iter()
@@ -264,8 +265,10 @@ that Verus is installed (`sail engine status` checks it).
 /// their own.
 pub(crate) fn topic(args: &[String]) -> String {
     match args {
-        [cache, projects, ..] if cache == "cache" && projects == "projects" => {
-            "cache projects".to_owned()
+        [cache, subcommand, ..]
+            if cache == "cache" && matches!(subcommand.as_str(), "projects" | "kani-pack") =>
+        {
+            format!("cache {subcommand}")
         }
         [cache, shared, ..]
             if cache == "cache"

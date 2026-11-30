@@ -1,4 +1,4 @@
-//! Experimental bounded Kani checks, separate from Verus jobs and receipts.
+//! Experimental bounded Kani checks, separate from Verus jobs and Verus receipts.
 //!
 //! One exact `--harness` keeps the original single-harness run and result
 //! document. Several `--harness` options, none, or `--jobs` run one original
@@ -6,13 +6,24 @@
 //! admitted `-Z` features, `--solver` and `--harness-timeout` pass through to
 //! the driver in order, as `cargo kani` takes them (ADR 0184). Every CBMC
 //! process runs under the integrity supervisor installed beside `sail`
-//! (ADR 0182).
+//! (ADR 0182). A `cbmc` call whose exact GOTO bytes, argv and tools match a
+//! stored clean run replays that run's exact bytes and exit status from the
+//! machine's result store instead of running (ADR 0188); `--no-store` turns
+//! the store off for a run and `--store-max` bounds its size.
+//! A run whose input closure is unchanged can also replay a local
+//! `kani-v1` receipt (ADR 0189). Use `--no-receipts` or
+//! `SAIL_KANI_RECEIPTS=off` to run the Kani driver.
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod health;
+
 /// Longest admitted child-process budget, in milliseconds (24 hours).
 const MAX_TIMEOUT_MS: u64 = 86_400_000;
+/// The result store's default size bound (ADR 0188).
+const DEFAULT_STORE_MAX: u64 = 4 << 30;
 
 #[derive(Debug, PartialEq)]
 struct Options {
@@ -22,10 +33,14 @@ struct Options {
     unwind: Option<u32>,
     jobs: Option<u32>,
     arguments: Vec<sail_kani::arguments::Argument>,
+    solver_policy: sail_kani::SolverPolicy,
     timeout_ms: u64,
     memory_max: Option<u64>,
     harness_memory_max: Option<u64>,
+    /// The result store's size bound; `None` with `--no-store`.
+    store_max: Option<u64>,
     json: bool,
+    receipts: bool,
 }
 
 impl Options {
@@ -48,7 +63,7 @@ fn pass_through<'a>(
     if !takes_value
         && !matches!(
             flag,
-            "--all-features" | "--no-default-features" | "--workspace"
+            "--all-features" | "--no-default-features" | "--workspace" | "--randomize-layout"
         )
     {
         return Ok(false);
@@ -101,8 +116,13 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut harnesses = Vec::new();
     let mut arguments: Vec<Argument> = Vec::new();
     let mut tokens = args.iter();
+    let mut no_store = false;
+    let mut receipts = std::env::var("SAIL_KANI_RECEIPTS").map_or(true, |value| value != "off");
     while let Some(flag) = tokens.next() {
         if pass_through(flag, &mut tokens, &mut arguments)? {
+            continue;
+        }
+        if reuse_control(flag, &mut no_store, &mut receipts)? {
             continue;
         }
         if !matches!(
@@ -116,6 +136,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 | "--timeout-ms"
                 | "--memory-max"
                 | "--harness-memory-max"
+                | "--store-max"
+                | "--solver-policy"
                 | "--output"
         ) {
             return Err(format!("unsupported Kani option `{flag}`"));
@@ -157,16 +179,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
     if !(1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
         return Err(format!("timeout-ms must be 1..={MAX_TIMEOUT_MS}"));
     }
-    let size = |name: &str| -> Result<Option<u64>, String> {
-        values
-            .get(name)
-            .map(|value| {
-                sail_kani_size(value).map_err(|error| format!("SAIL6343: {}: {error}", &name[2..]))
-            })
-            .transpose()
-    };
-    let memory_max = size("--memory-max")?;
-    let harness_memory_max = size("--harness-memory-max")?;
+    let [memory_max, harness_memory_max] =
+        ["--memory-max", "--harness-memory-max"].map(|name| size(&values, name));
+    let (memory_max, harness_memory_max) = (memory_max?, harness_memory_max?);
+    let store_max = store_max(no_store, values.get("--store-max").copied())?;
+    let solver_policy = solver_policy(values.get("--solver-policy").copied())?;
     let json = match values.get("--output") {
         None => false,
         Some(&"json") => true,
@@ -185,11 +202,60 @@ fn parse(args: &[String]) -> Result<Options, String> {
         unwind,
         jobs,
         arguments,
+        solver_policy,
         timeout_ms,
         memory_max,
         harness_memory_max,
+        store_max,
         json,
+        receipts,
     })
+}
+
+fn solver_policy(value: Option<&str>) -> Result<sail_kani::SolverPolicy, String> {
+    match value {
+        None => Ok(sail_kani::SolverPolicy::Original),
+        Some("remembered-best") => Ok(sail_kani::SolverPolicy::RememberedBest),
+        _ => Err("SAIL6380: expected --solver-policy remembered-best".into()),
+    }
+}
+
+fn reuse_control(flag: &str, no_store: &mut bool, receipts: &mut bool) -> Result<bool, String> {
+    match flag {
+        "--no-store" => {
+            if std::mem::replace(no_store, true) {
+                return Err(format!("duplicate Kani option `{flag}`"));
+            }
+        }
+        "--no-receipts" => *receipts = false,
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// A memory size option's value.
+fn size(
+    values: &std::collections::BTreeMap<&str, &str>,
+    name: &str,
+) -> Result<Option<u64>, String> {
+    values
+        .get(name)
+        .map(|value| {
+            sail_kani_size(value).map_err(|error| format!("SAIL6343: {}: {error}", &name[2..]))
+        })
+        .transpose()
+}
+
+/// The result store's bound from `--no-store` and `--store-max`.
+fn store_max(no_store: bool, value: Option<&str>) -> Result<Option<u64>, String> {
+    match (no_store, value) {
+        (true, Some(_)) => Err("SAIL6350: --store-max and --no-store cannot be combined".into()),
+        (true, None) => Ok(None),
+        (false, None) => Ok(Some(DEFAULT_STORE_MAX)),
+        (false, Some(value)) => sail_kani_size(value)
+            .map(Some)
+            .map_err(|error| format!("SAIL6350: store-max: {error}")),
+    }
 }
 
 #[cfg(unix)]
@@ -241,6 +307,7 @@ fn outcome_name(outcome: sail_kani::Outcome) -> &'static str {
         sail_kani::Outcome::Counterexample => "counterexample",
         sail_kani::Outcome::BoundInsufficient => "bound_insufficient",
         sail_kani::Outcome::ExpectedPanicMissing => "expected_panic_missing",
+        sail_kani::Outcome::Unsupported => "unsupported",
     }
 }
 
@@ -270,10 +337,39 @@ fn stage(root: &std::path::Path) -> Result<(sail_kani::tools::Stage, PathBuf), S
     Ok((stage, manifest))
 }
 
+/// The run's cancellation flag: set on SIGINT, and at the end of stdin when
+/// the `sail mcp` server that started the run asks for that (see
+/// [`cancel_at_end_of`]).
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn cancellation() -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>, String> {
+    use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
+    let cancel = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&cancel);
+    ctrlc::set_handler(move || signal.store(true, Ordering::SeqCst))
+        .map_err(|error| format!("cannot install cancellation handler: {error}"))?;
+    if std::env::var_os(sail_mcp::KANI_STOP_ON_STDIN_EOF).is_some_and(|value| value == "1") {
+        cancel_at_end_of(std::io::stdin(), Arc::clone(&cancel));
+    }
+    Ok(cancel)
+}
+
+/// Cancels, as SIGINT does, once `input` ends or fails. `sail mcp` sets
+/// [`sail_mcp::KANI_STOP_ON_STDIN_EOF`] and holds the only write end of this
+/// run's stdin, so a server that exits or is killed stops its Kani runs.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn cancel_at_end_of(
+    mut input: impl std::io::Read + Send + 'static,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut input, &mut std::io::sink());
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    })
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
     use sail_kani::execution::{Check, Jobs, Request, Target};
-    use std::sync::{Arc, atomic::AtomicBool};
     use std::time::Duration;
     let project = options
         .project
@@ -283,13 +379,8 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
         .cargo_home
         .canonicalize()
         .map_err(|error| format!("Cargo home: {error}"))?;
-    // Project and prepared dependencies are ordinary local inputs, not an
-    // authenticated source closure. No receipt/currentness/cache path is called.
     let root = crate::kani_setup::root()?;
-    let cancel = Arc::new(AtomicBool::new(false));
-    let signal = Arc::clone(&cancel);
-    ctrlc::set_handler(move || signal.store(true, std::sync::atomic::Ordering::SeqCst))
-        .map_err(|error| format!("cannot install cancellation handler: {error}"))?;
+    let cancel = cancellation()?;
     let (stage, manifest) = stage(&root)?;
     let targets = root.join("targets");
     {
@@ -310,6 +401,7 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
     )
     .map_err(|error| error.to_string())?;
     let attempt = crate::kani_setup::private_attempt(&root)?;
+    let (store, unavailable) = receipts(options, &root);
     let jobs = (!options.single()).then(|| {
         options
             .jobs
@@ -317,6 +409,7 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
             .map_or(Jobs::Default, Jobs::Count)
     });
     // Installed beside `sail`, as `sail-runtime-worker` is.
+    let store_root = root.join("cbmc-store");
     let supervisor = std::env::current_exe()
         .map_err(|error| format!("cannot locate sail: {error}"))?
         .with_file_name(sail_kani::supervise::BINARY);
@@ -327,12 +420,20 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
         unwind: options.unwind,
         jobs,
         arguments: &options.arguments,
+        solver_policy: options.solver_policy,
         process_limit: limit,
         supervisor: sail_kani::execution::Supervisor {
             binary: &supervisor,
             budget: options.memory_max,
             harness_memory_max: options.harness_memory_max,
+            store: options
+                .store_max
+                .map(|max_bytes| sail_kani::execution::StoreRequest {
+                    root: &store_root,
+                    max_bytes,
+                }),
         },
+        receipts: store.as_ref(),
     };
     let check = Check::Opened(&manifest);
     if options.single() {
@@ -345,6 +446,10 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
             &cancel,
         )
         .map_err(|error| error.to_string())?;
+        let mut capture = capture;
+        if let Some(status) = unavailable {
+            capture.receipt = status;
+        }
         return single(options, &capture, out);
     }
     let batch = sail_kani::execution::run_batch(
@@ -356,7 +461,37 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
         &cancel,
     )
     .map_err(|error| error.to_string())?;
+    let mut batch = batch;
+    if let Some(status) = unavailable {
+        batch.receipt = status;
+    }
     report(options, &batch, target.directory(), out)
+}
+
+/// The receipt store (ADR 0189), unless receipts are off. A store problem
+/// only turns them off, with the reason.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn receipts(
+    options: &Options,
+    root: &std::path::Path,
+) -> (
+    Option<sail_kani::receipts::Store>,
+    Option<sail_kani::receipts::Status>,
+) {
+    if !options.receipts || options.solver_policy != sail_kani::SolverPolicy::Original {
+        return (None, None);
+    }
+    match sail_kani::receipts::Store::open(root) {
+        Ok(store) => (Some(store.with_ci_environment()), None),
+        Err(error) => (
+            None,
+            Some(sail_kani::receipts::Status::NotStored {
+                code: "SAIL6360".into(),
+                reason: error.to_string(),
+                replay_refused: None,
+            }),
+        ),
+    }
 }
 
 /// A line saying memory was not supervised, when it was not.
@@ -369,6 +504,101 @@ fn memory_note(cgroup: Option<&sail_kani::supervise::Cgroup>) -> String {
         ),
         None => "warning[SAIL6342]: memory supervision state not recorded\n".into(),
     }
+}
+
+/// The JSON result document of a batch.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn batch_document(
+    options: &Options,
+    batch: &sail_kani::execution::Batch,
+    target: &std::path::Path,
+    counts: &std::collections::BTreeMap<&str, usize>,
+    harnesses: &[serde_json::Value],
+) -> serde_json::Value {
+    let selection = if options.harnesses.is_empty() {
+        serde_json::json!("all")
+    } else {
+        serde_json::json!(options.harnesses)
+    };
+    serde_json::json!({
+        "kind": "sail-kani-bounded-batch", "version": 1, "backend": "kani",
+        "experimental": true, "selection": selection, "unwind": options.unwind,
+        "arguments": options.arguments,
+        "jobs": options.jobs.map_or_else(|| serde_json::json!("default"), |jobs| serde_json::json!(jobs)),
+        "counts": counts, "harnesses": harnesses,
+        "capture": batch.directory, "target": target,
+        "memory_supervision": batch.cgroup, "scope_leftovers": batch.scope_leftovers,
+        "discovered_from": batch.discovered.files,
+        "result_store": batch.store,
+        "input_closure_authenticated": batch.receipt.hit(), "proof_authority": false,
+        "currentness_authority": false,
+        "cache_reused": batch.receipt.hit() || batch.store.replayed > 0,
+        "receipt": batch.receipt,
+    })
+}
+
+/// A line saying what the result store did, when the run used it.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn store_note(store: &sail_kani::execution::StoreSummary, receipt_hit: bool) -> String {
+    if store.used {
+        let label = if receipt_hit {
+            "Original result store"
+        } else {
+            "Result store"
+        };
+        format!(
+            "{label}: {} cbmc runs replayed, {} stored.\n",
+            store.replayed, store.stored
+        )
+    } else {
+        String::new()
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn harness_document(
+    options: &Options,
+    checked: &sail_kani::execution::Checked,
+    receipt_hit: bool,
+) -> Result<(&'static str, serde_json::Value), String> {
+    let harness = &checked.decoded;
+    let evidence = checked
+        .bounded_evidence(options.unwind)
+        .map_err(|error| error.to_string())?;
+    let outcome = checked
+        .admitted()
+        .map(|observation| outcome_name(observation.outcome()));
+    let health = health::harness(
+        &evidence,
+        &checked.supervision,
+        checked.admitted(),
+        harness.duration_ms,
+        harness.native_exit_status.as_deref(),
+        receipt_hit,
+        &options.arguments,
+    );
+    let document = serde_json::json!({
+        "harness": harness.name,
+        "backend": "kani",
+        "evidence_tier": evidence_tier(&evidence),
+        "outcome": outcome,
+        "native_status": harness.native_status,
+        "native_exit_status": harness.native_exit_status,
+        "duration_ms": harness.duration_ms,
+        "attributes": checked.attributes,
+        "solver": checked.admitted().and_then(|observation| {
+            checked
+                .attributes
+                .as_ref()
+                .map(|attributes| solver(&options.arguments, attributes, observation.mode(), checked.supervision.solver_choice()))
+        }),
+        "observation": checked.admitted(),
+        "refusal": checked.refusal(),
+        "supervision": checked.supervision,
+        "health": health,
+        "evidence": evidence,
+    });
+    Ok((outcome.unwrap_or("refused"), document))
 }
 
 /// Print a batch and choose its exit: 0 when every harness is a bounded
@@ -385,38 +615,14 @@ fn report(
         ("counterexample", 0),
         ("bound_insufficient", 0),
         ("expected_panic_missing", 0),
+        ("unsupported", 0),
         ("refused", 0),
     ]);
     let mut harnesses = Vec::new();
     for checked in &batch.harnesses {
-        let harness = &checked.decoded;
-        let evidence = checked
-            .bounded_evidence(options.unwind)
-            .map_err(|error| error.to_string())?;
-        let outcome = checked
-            .admitted()
-            .map(|observation| outcome_name(observation.outcome()));
-        *counts.entry(outcome.unwrap_or("refused")).or_insert(0) += 1;
-        harnesses.push(serde_json::json!({
-            "harness": harness.name,
-            "backend": "kani",
-            "evidence_tier": evidence_tier(&evidence),
-            "outcome": outcome,
-            "native_status": harness.native_status,
-            "native_exit_status": harness.native_exit_status,
-            "duration_ms": harness.duration_ms,
-            "attributes": checked.attributes,
-            "solver": checked.admitted().and_then(|observation| {
-                checked
-                    .attributes
-                    .as_ref()
-                    .map(|attributes| solver(&options.arguments, attributes, observation.mode()))
-            }),
-            "observation": checked.admitted(),
-            "refusal": checked.refusal(),
-            "supervision": checked.supervision,
-            "evidence": evidence,
-        }));
+        let (outcome, document) = harness_document(options, checked, batch.receipt.hit())?;
+        *counts.entry(outcome).or_insert(0) += 1;
+        harnesses.push(document);
     }
     let code = if counts["refused"] > 0 {
         2
@@ -424,23 +630,8 @@ fn report(
         u8::from(counts["bounded_success"] != batch.harnesses.len())
     };
     if options.json {
-        let selection = if options.harnesses.is_empty() {
-            serde_json::json!("all")
-        } else {
-            serde_json::json!(options.harnesses)
-        };
-        let result = serde_json::json!({
-            "kind": "sail-kani-bounded-batch", "version": 1, "backend": "kani",
-            "experimental": true, "selection": selection, "unwind": options.unwind,
-            "arguments": options.arguments,
-            "jobs": options.jobs.map_or_else(|| serde_json::json!("default"), |jobs| serde_json::json!(jobs)),
-            "counts": counts, "harnesses": harnesses,
-            "capture": batch.directory, "target": target,
-            "memory_supervision": batch.cgroup, "scope_leftovers": batch.scope_leftovers,
-            "discovered_from": batch.discovered.files,
-            "input_closure_authenticated": false, "proof_authority": false,
-            "currentness_authority": false, "cache_reused": false,
-        });
+        let mut result = batch_document(options, batch, target, &counts, &harnesses);
+        label_solver_policy(&mut result, options.solver_policy);
         serde_json::to_writer(&mut *out, &result).map_err(|error| error.to_string())?;
         writeln!(out).map_err(|error| error.to_string())?;
     } else {
@@ -462,18 +653,30 @@ fn report(
                 ),
             }
             .map_err(|error| error.to_string())?;
+            if let Some(choice) = checked.supervision.solver_choice() {
+                writeln!(out, "  SAT solver {} (remembered-best)", choice.name)
+                    .map_err(|error| error.to_string())?;
+            }
         }
-        write!(out, "{}", memory_note(batch.cgroup.as_ref())).map_err(|error| error.to_string())?;
+        write!(
+            out,
+            "{}{}",
+            memory_note(batch.cgroup.as_ref()),
+            store_note(&batch.store, batch.receipt.hit())
+        )
+        .map_err(|error| error.to_string())?;
         writeln!(
             out,
-            "{} harnesses: {} bounded_success, {} counterexample, {} bound_insufficient, {} expected_panic_missing, {} without an admitted result\nOriginal captures: {}\nNo reusable proof or source-currentness authority.",
+            "{} harnesses: {} bounded_success, {} counterexample, {} bound_insufficient, {} expected_panic_missing, {} unsupported, {} without an admitted result\nOriginal captures: {}\n{}",
             batch.harnesses.len(),
             counts["bounded_success"],
             counts["counterexample"],
             counts["bound_insufficient"],
             counts["expected_panic_missing"],
+            counts["unsupported"],
             counts["refused"],
-            batch.directory.display()
+            batch.directory.display(),
+            authority(&batch.receipt)
         )
         .map_err(|error| error.to_string())?;
     }
@@ -488,25 +691,34 @@ fn single(
 ) -> Result<u8, String> {
     let success = capture.observation.outcome() == sail_kani::Outcome::BoundedSuccess;
     let evidence = capture
-        .observation
-        .qualified_evidence(Some(&capture.attributes), options.unwind)
-        .and_then(|evidence| {
-            sail_kani::supervise::verdict::supervised(evidence, &capture.supervision)
-        })
+        .bounded_evidence(options.unwind)
         .map_err(|error| error.to_string())?;
     if options.json {
-        let result = serde_json::json!({
+        let health = health::harness(
+            &evidence,
+            &capture.supervision,
+            Some(&capture.observation),
+            None,
+            None,
+            capture.receipt.hit(),
+            &options.arguments,
+        );
+        let mut result = serde_json::json!({
             "kind": "sail-kani-bounded-result", "version": 1, "backend": "kani",
             "experimental": true, "harness": options.harnesses[0], "unwind": options.unwind,
             "arguments": options.arguments,
             "observation": capture.observation, "attributes": capture.attributes,
-            "solver": solver(&options.arguments, &capture.attributes, capture.observation.mode()),
+            "solver": solver(&options.arguments, &capture.attributes, capture.observation.mode(), capture.supervision.solver_choice()),
             "evidence_tier": evidence_tier(&evidence),
-            "evidence": evidence, "capture": capture.directory,
+            "evidence": evidence, "capture": capture.directory, "health": health,
             "supervision": capture.supervision, "memory_supervision": capture.cgroup,
-            "input_closure_authenticated": false, "proof_authority": false,
-            "currentness_authority": false, "cache_reused": false,
+            "result_store": capture.store,
+            "input_closure_authenticated": capture.receipt.hit(), "proof_authority": false,
+            "currentness_authority": false,
+            "cache_reused": capture.receipt.hit() || capture.store.replayed > 0,
+            "receipt": capture.receipt,
         });
+        label_solver_policy(&mut result, options.solver_policy);
         serde_json::to_writer(&mut *out, &result).map_err(|error| error.to_string())?;
         writeln!(out).map_err(|error| error.to_string())?;
     } else {
@@ -514,9 +726,42 @@ fn single(
             || "bounds as declared".to_owned(),
             |unwind| format!("unwind {unwind}"),
         );
-        writeln!(out, "experimental kani: {} for {} ({unwind})\n{}Original captures: {}\nNo reusable proof or source-currentness authority.", outcome_name(capture.observation.outcome()), options.harnesses[0], memory_note(capture.cgroup.as_ref()), capture.directory.display()).map_err(|error| error.to_string())?;
+        if let Some(choice) = capture.supervision.solver_choice() {
+            writeln!(out, "SAT solver {} (remembered-best)", choice.name)
+                .map_err(|error| error.to_string())?;
+        }
+        writeln!(
+            out,
+            "experimental kani: {} for {} ({unwind})\n{}{}Original captures: {}\n{}",
+            outcome_name(capture.observation.outcome()),
+            options.harnesses[0],
+            memory_note(capture.cgroup.as_ref()),
+            store_note(&capture.store, capture.receipt.hit()),
+            capture.directory.display(),
+            authority(&capture.receipt)
+        )
+        .map_err(|error| error.to_string())?;
     }
     Ok(u8::from(!success))
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn label_solver_policy(result: &mut serde_json::Value, policy: sail_kani::SolverPolicy) {
+    if policy == sail_kani::SolverPolicy::RememberedBest {
+        result["solver_policy"] = serde_json::json!("remembered-best");
+    }
+}
+
+/// The last line of a text report: what the results may be used for.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn authority(receipt: &sail_kani::receipts::Status) -> std::borrow::Cow<'static, str> {
+    if let Some(signer) = receipt.signer() {
+        format!("Replayed from a signed CI receipt for the exact request and source closure (signer {signer}).").into()
+    } else if receipt.hit() {
+        "Replayed from a local kani-v1 receipt: nothing in the input closure changed since the run that produced these results.".into()
+    } else {
+        "No reusable proof or source-currentness authority.".into()
+    }
 }
 
 /// The solver CBMC ran and what chose it, by Kani's precedence: `--solver`
@@ -527,11 +772,14 @@ fn solver(
     arguments: &[sail_kani::arguments::Argument],
     attributes: &sail_kani::Attributes,
     mode: &sail_kani::Mode,
+    choice: Option<&sail_kani::supervise::SolverChoice>,
 ) -> serde_json::Value {
     let argued = arguments
         .iter()
         .any(|argument| matches!(argument, sail_kani::arguments::Argument::Solver(_)));
-    let source = if argued {
+    let source = if choice.is_some() {
+        "remembered_best"
+    } else if argued {
         "argument"
     } else if attributes.solver.is_some() {
         "annotation"
@@ -539,11 +787,15 @@ fn solver(
         "tool_default"
     };
     let binary = (mode.solver == "kissat").then_some("bin/kissat");
-    serde_json::json!({
+    let mut solver = serde_json::json!({
         "name": mode.solver, "version": mode.solver_version, "source": source,
         "binary": binary,
         "binary_sha256": binary.and_then(sail_kani::tools::bundle_file_sha256),
-    })
+    });
+    if let Some(choice) = choice {
+        solver["selection"] = serde_json::json!(choice);
+    }
+    solver
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
@@ -556,6 +808,30 @@ mod tests {
     use super::{parse, requested};
     fn args(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// The MCP lifeline: the run is cancelled only once its stdin ends.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn end_of_stdin_cancels_the_run() -> std::io::Result<()> {
+        use std::io::Write as _;
+        use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
+        let (reader, mut writer) = std::io::pipe()?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let watcher = super::cancel_at_end_of(reader, Arc::clone(&cancel));
+        writer.write_all(b"ignored")?;
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(
+            !cancel.load(Ordering::SeqCst),
+            "cancelled while stdin was open"
+        );
+        drop(writer);
+        assert!(watcher.join().is_ok());
+        assert!(
+            cancel.load(Ordering::SeqCst),
+            "not cancelled at end of stdin"
+        );
+        Ok(())
     }
     #[test]
     fn bounds_identity_and_mode_boundaries_are_explicit() {
@@ -628,6 +904,59 @@ mod tests {
             (capped.memory_max, capped.harness_memory_max),
             (Some(32 << 30), Some(1536 << 20))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_result_store_is_on_by_default_and_can_be_bounded_or_turned_off() -> Result<(), String> {
+        let default = parse(&args("--backend kani --cargo-home p"))?;
+        assert_eq!(default.store_max, Some(super::DEFAULT_STORE_MAX));
+        let bounded = parse(&args("--backend kani --cargo-home p --store-max 512M"))?;
+        assert_eq!(bounded.store_max, Some(512 << 20));
+        let off = parse(&args("--backend kani --no-store --cargo-home p"))?;
+        assert_eq!(off.store_max, None);
+        for text in [
+            "--backend kani --cargo-home p --no-store --store-max 1G",
+            "--backend kani --cargo-home p --no-store --no-store",
+            "--backend kani --cargo-home p --store-max 0",
+            "--backend kani --cargo-home p --store-max x",
+        ] {
+            assert!(parse(&args(text)).is_err(), "{text}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_two_reuse_controls_compose_independently() -> Result<(), String> {
+        let store_only = parse(&args(
+            "--backend kani --cargo-home p --no-receipts --store-max 64M",
+        ))?;
+        assert!(!store_only.receipts);
+        assert_eq!(store_only.store_max, Some(64 << 20));
+        let both_off = parse(&args(
+            "--backend kani --cargo-home p --no-store --no-receipts",
+        ))?;
+        assert!(!both_off.receipts);
+        assert_eq!(both_off.store_max, None);
+        Ok(())
+    }
+
+    #[test]
+    fn remembered_best_is_explicit_and_can_record_an_explicit_solver() -> Result<(), String> {
+        let original = parse(&args("--backend kani --cargo-home p"))?;
+        assert_eq!(original.solver_policy, sail_kani::SolverPolicy::Original);
+        let training = parse(&args(
+            "--backend kani --cargo-home p --solver-policy remembered-best --solver minisat",
+        ))?;
+        assert_eq!(
+            training.solver_policy,
+            sail_kani::SolverPolicy::RememberedBest
+        );
+        assert_eq!(
+            training.arguments,
+            [sail_kani::arguments::Argument::Solver("minisat".into())]
+        );
+        assert!(parse(&args("--backend kani --cargo-home p --solver-policy race")).is_err());
         Ok(())
     }
 

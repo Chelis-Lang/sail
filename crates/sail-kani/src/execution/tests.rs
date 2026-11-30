@@ -2,6 +2,50 @@
 
 use super::*;
 
+#[test]
+fn receipt_provenance_wraps_an_original_cbmc_store_record() -> Result<(), Box<dyn std::error::Error>>
+{
+    use sail_api::bounded::{
+        Backend, Cost, Evidence, Integrity, Outcome, Parts, Strength, Subject, SubjectKind,
+        Sufficiency, Tool,
+    };
+
+    let original = Evidence::new(Parts {
+        subject: Subject {
+            backend: Backend::Kani,
+            kind: SubjectKind::Harness,
+            id: "fixture::property".into(),
+        },
+        outcome: Outcome::Success,
+        tier: Outcome::Success.tier(),
+        strength: Some(Strength::Bounded),
+        bounds: Vec::new(),
+        sufficiency: Sufficiency::NotEstablished,
+        assumptions: Vec::new(),
+        modes: Vec::new(),
+        checks: BTreeMap::new(),
+        witness: None,
+        tools: vec![Tool {
+            name: "cbmc".into(),
+            version: Some("6.11.0".into()),
+            sha256: None,
+        }],
+        integrity: Integrity::Supervised,
+        provenance: Provenance::StoreLocal,
+        cost: Cost::default(),
+    })?;
+    assert_eq!(provenanced(original.clone(), None)?, original);
+    let replay = provenanced(original.clone(), Some(Provenance::ReceiptLocal))?;
+    assert_eq!(replay.provenance, Provenance::ReceiptLocal);
+    let shared = provenanced(original.clone(), Some(Provenance::ReceiptShared))?;
+    assert_eq!(shared.provenance, Provenance::ReceiptShared);
+    assert_eq!(shared.integrity, original.integrity);
+    assert_eq!(original.provenance, Provenance::StoreLocal);
+    assert_eq!(replay.outcome, original.outcome);
+    assert_eq!(replay.cost, original.cost);
+    Ok(())
+}
+
 fn directory() -> Result<PathBuf, Box<dyn std::error::Error>> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
@@ -256,12 +300,15 @@ fn kept_target_records_durations_and_orders_parallel_runs() -> Result<(), Box<dy
         unwind: None,
         jobs: Some(Jobs::Default),
         arguments: &[],
+        solver_policy: crate::SolverPolicy::Original,
         process_limit: Duration::from_secs(1),
         supervisor: Supervisor {
             binary: Path::new("/nonexistent/sail-kani-supervise"),
             budget: None,
             harness_memory_max: None,
+            store: None,
         },
+        receipts: None,
     };
     // No prior times: Kani's own order, nothing passed.
     let mut argv = Vec::new();
@@ -336,5 +383,667 @@ fn a_working_delegation_probe_is_remembered_only_under_its_key()
         assert_eq!(delegation_key(&one), Some(first));
     }
     assert_eq!(delegation_key(&project.join("missing")), None);
+    Ok(())
+}
+
+#[test]
+fn the_store_applies_a_manifest_harness_timeout_or_turns_off()
+-> Result<(), Box<dyn std::error::Error>> {
+    let project = directory()?;
+    let manifest = project.join("Cargo.toml");
+    let arguments = [Argument::HarnessTimeout("40m".into())];
+    let settings = |arguments: &[Argument]| {
+        store_settings(
+            &Request {
+                project: &project,
+                cargo_home: &project,
+                harnesses: &[],
+                unwind: None,
+                jobs: None,
+                arguments,
+                solver_policy: crate::SolverPolicy::Original,
+                process_limit: Duration::from_secs(1),
+                supervisor: Supervisor {
+                    binary: Path::new("/nonexistent/sail-kani-supervise"),
+                    budget: None,
+                    harness_memory_max: None,
+                    store: Some(super::StoreRequest {
+                        root: &project,
+                        max_bytes: 1 << 20,
+                    }),
+                },
+                receipts: None,
+            },
+            None,
+            1 << 30,
+            1 << 30,
+        )
+        .map(|settings| settings.harness_timeout_ms)
+    };
+    std::fs::write(&manifest, "[package]\nname = \"p\"\n")?;
+    assert_eq!(settings(&[]), Some(None));
+    assert_eq!(settings(&arguments), Some(Some(2_400_000)));
+    // Each table the driver reads, with its precedence: `[kani.flags]` over
+    // the package table over the workspace table.
+    for (text, expected) in [
+        (
+            "[workspace.metadata.kani.flags]\nharness-timeout = \"10s\"\n",
+            10_000,
+        ),
+        (
+            "[package.metadata.kani.flags]\nharness-timeout = \"2m\"\n",
+            120_000,
+        ),
+        ("[kani.flags]\nharness-timeout = \"30\"\n", 30_000),
+        (
+            "[kani.flags]\nharness-timeout = \"1h\"\n[package.metadata.kani.flags]\nharness-timeout = \"10s\"\n",
+            3_600_000,
+        ),
+        ("[kani.flags]\nharness-timeout = [\"5m\", \"7s\"]\n", 7_000),
+    ] {
+        std::fs::write(&manifest, text)?;
+        assert_eq!(settings(&[]), Some(Some(expected)), "{text}");
+        // The argument and the manifest both reach the driver: the shorter applies.
+        assert_eq!(
+            settings(&arguments),
+            Some(Some(expected.min(2_400_000))),
+            "{text}"
+        );
+    }
+    // A timeout or manifest Sail cannot read turns the store off.
+    for text in [
+        "[kani.flags]\nharness-timeout = 10\n",
+        "[kani.flags]\nharness-timeout = \"ten\"\n",
+        "[kani.flags]\nharness-timeout = [1]\n",
+        "[kani.flags\n",
+    ] {
+        std::fs::write(&manifest, text)?;
+        assert_eq!(settings(&[]), None, "{text}");
+    }
+    std::fs::remove_file(&manifest)?;
+    assert_eq!(settings(&[]), None);
+    Ok(())
+}
+
+#[test]
+fn every_remembered_best_store_namespace_applies_the_manifest_harness_timeout()
+-> Result<(), Box<dyn std::error::Error>> {
+    let project = directory()?;
+    let manifest = project.join("Cargo.toml");
+    let arguments = [Argument::HarnessTimeout("40m".into())];
+    let settings = |arguments: &[Argument], action| {
+        store_settings(
+            &Request {
+                project: &project,
+                cargo_home: &project,
+                harnesses: &[],
+                unwind: None,
+                jobs: None,
+                arguments,
+                solver_policy: crate::SolverPolicy::RememberedBest,
+                process_limit: Duration::from_secs(1),
+                supervisor: Supervisor {
+                    binary: Path::new("/nonexistent/sail-kani-supervise"),
+                    budget: None,
+                    harness_memory_max: None,
+                    store: Some(super::StoreRequest {
+                        root: &project,
+                        max_bytes: 1 << 20,
+                    }),
+                },
+                receipts: None,
+            },
+            Some((action, "manifest")),
+            1 << 30,
+            1 << 30,
+        )
+        .map(|settings| (settings.harness_timeout_ms, settings.namespace))
+    };
+    for action in [
+        crate::supervise::SolverPolicy::Measure,
+        crate::supervise::SolverPolicy::Select,
+        crate::supervise::SolverPolicy::Preserve,
+    ] {
+        std::fs::write(&manifest, "[package]\nname = \"p\"\n")?;
+        let (timeout, unbounded) = settings(&[], action).ok_or("no store without a timeout")?;
+        assert_eq!(timeout, None, "{action:?}");
+        std::fs::write(&manifest, "[kani.flags]\nharness-timeout = \"10s\"\n")?;
+        let (timeout, bounded) = settings(&[], action).ok_or("no store with a timeout")?;
+        assert_eq!(timeout, Some(10_000), "{action:?}");
+        // The timeout is part of the namespace, so an entry made under one
+        // effective timeout is never found under another.
+        assert_ne!(bounded, unbounded, "{action:?}");
+        // The argument and the manifest both reach the driver: the shorter applies.
+        let (timeout, _) = settings(&arguments, action).ok_or("no store with both")?;
+        assert_eq!(timeout, Some(10_000), "{action:?}");
+        // A manifest timeout Sail cannot read turns the store off.
+        std::fs::write(&manifest, "[kani.flags]\nharness-timeout = \"ten\"\n")?;
+        assert_eq!(settings(&[], action), None, "{action:?}");
+    }
+    std::fs::remove_dir_all(project)?;
+    Ok(())
+}
+
+/// A receipt replay's attempt in `directory`, or a live one.
+fn replay_attempt(directory: PathBuf, hit: bool) -> Attempt<'static> {
+    Attempt {
+        exit: 0,
+        stdout: Vec::new(),
+        export: Vec::new(),
+        supervision: Supervision::load(&directory.join("supervision")),
+        scope_leftovers: None,
+        store: StoreSummary::default(),
+        receipt: if hit {
+            Status::Hit {
+                key: "k".into(),
+                receipt: "r".into(),
+                original_capture: "/old".into(),
+                closure_paths: 1,
+                signer: None,
+            }
+        } else {
+            crate::receipts::Prepared::ineligible("live")
+        },
+        prepared: None,
+        project: directory.clone(),
+        cargo_home: directory.clone(),
+        discovered: None,
+        directory,
+    }
+}
+
+fn refused(status: &Status) -> Option<&str> {
+    match status {
+        Status::NotStored { replay_refused, .. } => replay_refused.as_deref(),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_refused_replay_runs_live_and_records_why() -> Result<(), Box<dyn std::error::Error>> {
+    let root = directory()?;
+    let admit = |attempt: &Attempt<'_>| -> Result<(PathBuf, Status), Error> {
+        if attempt.exit == 7 {
+            return Err(refuse("replayed captures fail admission"));
+        }
+        Ok((attempt.directory.clone(), attempt.receipt.clone()))
+    };
+    for (case, exit, accepted) in [
+        ("admission", 7, Ok(())),
+        (
+            "route",
+            0,
+            Err("the replayed solver route disagrees".to_owned()),
+        ),
+    ] {
+        let replay = root.join(case);
+        std::fs::create_dir(&replay)?;
+        let mut first = replay_attempt(replay.clone(), true);
+        first.exit = exit;
+        let live = root.join(format!("{case}-live"));
+        let (directory, status) = replay_or_live(
+            &first,
+            admit,
+            |_, _| accepted.clone(),
+            || Ok(replay_attempt(live.clone(), false)),
+        )?;
+        assert_eq!(directory, live, "{case}");
+        let reason = refused(&status).ok_or("no recorded refusal")?;
+        assert!(
+            reason.contains(if exit == 7 { "admission" } else { "route" }),
+            "{case}: {reason}"
+        );
+        assert!(!replay.exists(), "{case}: the replay was not set aside");
+        assert!(
+            root.join(format!("{case}.replay-refused-0")).is_dir(),
+            "{case}"
+        );
+    }
+
+    // An accepted replay stands, and a live first attempt is admitted as is:
+    // neither runs the driver again.
+    for hit in [true, false] {
+        let first = root.join(format!("kept-{hit}"));
+        std::fs::create_dir(&first)?;
+        let (directory, _) = replay_or_live(
+            &replay_attempt(first.clone(), hit),
+            admit,
+            |_, _| Ok(()),
+            || Err(refuse("the driver ran again")),
+        )?;
+        assert_eq!(directory, first);
+    }
+    // A live first attempt's own refusal is not retried.
+    let failing = root.join("failing");
+    std::fs::create_dir(&failing)?;
+    let mut first = replay_attempt(failing, false);
+    first.exit = 7;
+    assert!(
+        replay_or_live(&first, admit, |_, _| Ok(()), || Err(refuse("retried")))
+            .is_err_and(|error| error.to_string().contains("fail admission"))
+    );
+    Ok(())
+}
+
+fn choice(name: &str, identity: &str) -> crate::supervise::SolverChoice {
+    crate::supervise::SolverChoice {
+        name: name.into(),
+        identity: identity.into(),
+        measurement_key: "b".repeat(64),
+        baseline_key: "c".repeat(64),
+        checks_sha256: "d".repeat(64),
+    }
+}
+
+fn observed(solver: &str) -> Observation {
+    Observation {
+        harness: "h".into(),
+        outcome: crate::Outcome::BoundedSuccess,
+        evidence_tier: None,
+        check_counts: BTreeMap::new(),
+        failed_checks: Vec::new(),
+        cover_checks: Vec::new(),
+        mode: crate::Mode {
+            native_success: true,
+            should_panic: false,
+            contract_target: None,
+            recursive_contract: false,
+            loop_contracts: false,
+            solver: solver.into(),
+            solver_version: None,
+        },
+        harness_metadata: serde_json::Value::Null,
+        backend_configuration: serde_json::Value::Null,
+        property_details: serde_json::Value::Null,
+    }
+}
+
+#[test]
+fn a_selected_solver_is_admitted_only_over_an_unconfigured_original_run() {
+    let clean = |choice| Verdict::Clean {
+        peak_memory_bytes: None,
+        cbmc_ms: Some(1),
+        memory: crate::supervise::Memory::Cgroup,
+        replayed: false,
+        solver_choice: choice,
+    };
+    let unpinned = Attributes {
+        unwind: None,
+        solver: None,
+        stubs: Vec::new(),
+        verified_stubs: Vec::new(),
+    };
+    let pinned = Attributes {
+        solver: Some(serde_json::json!("cadical")),
+        ..unpinned.clone()
+    };
+    let minisat = clean(Some(choice("minisat", "builtin:default")));
+
+    // No choice: the observation is untouched.
+    let mut plain = observed("cadical");
+    assert!(apply_solver_choice(&mut plain, Some(&pinned), &clean(None)).is_ok());
+    assert_eq!(plain, observed("cadical"));
+
+    // An unpinned CaDiCaL run that selection replaced with MiniSat.
+    let mut selected = observed("cadical");
+    assert!(apply_solver_choice(&mut selected, Some(&unpinned), &minisat).is_ok());
+    assert_eq!(selected.mode.solver, "minisat");
+    assert_eq!(selected.mode.solver_version, None);
+
+    // Refusals: an annotated harness, unknown attributes, a run the driver
+    // did not configure for CaDiCaL, or an identity that is not the pin.
+    for (mut observation, attributes, verdict) in [
+        (observed("cadical"), Some(&pinned), &minisat),
+        (observed("cadical"), None, &minisat),
+        (observed("minisat"), Some(&unpinned), &minisat),
+        (
+            observed("cadical"),
+            Some(&unpinned),
+            &clean(Some(choice("minisat", "builtin:cadical"))),
+        ),
+        (
+            observed("cadical"),
+            Some(&unpinned),
+            &clean(Some(choice("kissat", "external:/elsewhere/kissat"))),
+        ),
+        (
+            observed("cadical"),
+            Some(&unpinned),
+            &clean(Some(choice("glucose", "builtin:default"))),
+        ),
+    ] {
+        let refused = apply_solver_choice(&mut observation, attributes, verdict);
+        assert!(refused.is_err_and(|error| error.to_string().contains("SAIL6381")));
+    }
+}
+
+#[test]
+fn remembered_best_never_shares_receipts_or_store_entries_with_default_mode()
+-> Result<(), Box<dyn std::error::Error>> {
+    let project = directory()?;
+    // The store reads harness timeouts from the manifest the driver reads.
+    std::fs::write(project.join("Cargo.toml"), "[package]\nname = \"p\"\n")?;
+    let root = project.join("store");
+    let harnesses = Vec::new();
+    let receipts = crate::receipts::Store::open(&project)?;
+    let mut request = Request {
+        project: &project,
+        cargo_home: &project,
+        harnesses: &harnesses,
+        unwind: None,
+        jobs: None,
+        arguments: &[],
+        solver_policy: crate::SolverPolicy::Original,
+        process_limit: Duration::from_secs(60),
+        supervisor: Supervisor {
+            binary: Path::new("/nonexistent/sail-kani-supervise"),
+            budget: None,
+            harness_memory_max: None,
+            store: Some(StoreRequest {
+                root: &root,
+                max_bytes: 1 << 30,
+            }),
+        },
+        receipts: Some(&receipts),
+    };
+
+    // Receipts: off under the policy, and keyed apart if ever consulted.
+    assert!(receipt_store(&request).is_some());
+    assert_eq!(receipt_policy(request.solver_policy), None);
+    request.solver_policy = crate::SolverPolicy::RememberedBest;
+    assert!(receipt_store(&request).is_none());
+    assert_eq!(
+        receipt_policy(request.solver_policy),
+        Some("remembered-best")
+    );
+    let identity = |solver_policy| crate::receipts::Identity {
+        single: true,
+        tools: "tools".into(),
+        stage: "/stage",
+        supervisor_sha256: "0".repeat(64),
+        project: "/project",
+        cargo_home: "/home",
+        target: "/target",
+        harnesses: vec!["h"],
+        unwind: None,
+        jobs: None,
+        arguments: Vec::new(),
+        process_limit_ms: 60_000,
+        budget: 1,
+        harness_memory_max: 1,
+        fault_substitute: None,
+        cbmc_store: None,
+        environment: Vec::new(),
+        solver_policy,
+    };
+    let default_key = serde_json::to_string(&identity(None))?;
+    assert!(!default_key.contains("solver_policy"));
+    assert_ne!(
+        default_key,
+        serde_json::to_string(&identity(receipt_policy(request.solver_policy)))?
+    );
+
+    store_namespaces_are_disjoint(&request)?;
+    std::fs::remove_dir_all(project)?;
+    Ok(())
+}
+
+/// Each policy action has its own CBMC store namespace, so an entry made
+/// under one is never found by another's lookup of the same run.
+fn store_namespaces_are_disjoint(request: &Request<'_>) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::supervise::store::{self, Header, Store};
+    let default = store_settings(request, None, 1 << 30, 1 << 30).ok_or("default store")?;
+    assert_eq!(default.namespace, "default");
+    let mut namespaces = vec![default];
+    for action in [
+        crate::supervise::SolverPolicy::Select,
+        crate::supervise::SolverPolicy::Measure,
+    ] {
+        namespaces.push(
+            store_settings(request, Some((action, "manifest")), 1 << 30, 1 << 30)
+                .ok_or("policy store")?,
+        );
+    }
+    let args: Vec<std::ffi::OsString> = ["--sat-solver", "cadical", "h.out", "--json-ui"]
+        .iter()
+        .map(Into::into)
+        .collect();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let empty = format!("{:x}", Sha256::digest(b""));
+    for (written, settings) in namespaces.iter().enumerate() {
+        let key = store::key(settings, &args, "goto", "builtin:cadical");
+        Store::open(settings)?.put(
+            &Header {
+                kind: "sail-kani-cbmc-entry".into(),
+                version: store::VERSION,
+                key,
+                exit_code: 0,
+                stdout_bytes: 0,
+                stdout_sha256: empty.clone(),
+                stderr_bytes: 0,
+                stderr_sha256: empty.clone(),
+                created_unix_ms: 1,
+                cbmc_ms: 1,
+                checks_sha256: Some("d".repeat(64)),
+                peak_bytes: 1,
+                memory: crate::supervise::Memory::Cgroup,
+            },
+            &b""[..],
+            &b""[..],
+            deadline,
+        )?;
+        for (read, other) in namespaces.iter().enumerate() {
+            let key = store::key(other, &args, "goto", "builtin:cadical");
+            let found = Store::open(other)?.get(&key, deadline, |_| true).is_some();
+            assert_eq!(found, read <= written, "written {written}, read {read}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_replayed_batch_with_a_non_receiptable_harness_is_refused()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = directory()?;
+    let run = Supervision::load(&root.join("supervision"));
+    let harness = |observation: Result<Observation, crate::Error>| Checked {
+        decoded: crate::Harness {
+            name: "h".into(),
+            native_status: "Success".into(),
+            native_exit_status: None,
+            duration_ms: None,
+            goto_file: Some("/target/h.out".into()),
+            observation,
+        },
+        attributes: None,
+        supervision: Verdict::Clean {
+            peak_memory_bytes: None,
+            cbmc_ms: None,
+            memory: crate::supervise::Memory::Cgroup,
+            replayed: false,
+            solver_choice: None,
+        },
+        replayed: true,
+        receipt_provenance: Some(Provenance::ReceiptLocal),
+    };
+    let batch = |harnesses| Batch {
+        directory: root.clone(),
+        harnesses,
+        discovered: Discovered::default(),
+        cgroup: None,
+        scope_leftovers: None,
+        store: StoreSummary::default(),
+        receipt: Status::Off,
+    };
+    // No harness is vacuously acceptable; a harness without an admitted
+    // result, or without a supervised solver route, is not.
+    assert!(accept_batch(&batch(Vec::new()), None, &run).is_ok());
+    assert!(
+        accept_batch(
+            &batch(vec![harness(Err(crate::refuse("no result")))]),
+            None,
+            &run
+        )
+        .is_err()
+    );
+    let (exit, stdout, export) = recorded("solver_cadical")?;
+    let observation = crate::decode("harnesses::solver_cadical", exit, &stdout, &export)?;
+    assert!(accept_batch(&batch(vec![harness(Ok(observation))]), None, &run).is_err());
+    Ok(())
+}
+
+/// A recorded exit status, stdout and export.
+type Recorded = (i32, Vec<u8>, Vec<u8>);
+
+/// Kani 0.68.0's own records for one run-modes harness.
+fn recorded(harness: &str) -> Result<Recorded, Box<dyn std::error::Error>> {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus/kani/run-modes/recorded")
+        .join(harness);
+    Ok((
+        std::fs::read_to_string(directory.join("exit"))?
+            .trim()
+            .parse()?,
+        std::fs::read(directory.join("stdout"))?,
+        std::fs::read(directory.join("export.json"))?,
+    ))
+}
+
+#[test]
+fn a_replayed_harness_without_its_supervised_route_is_refused()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = directory()?;
+    let (exit, stdout, export) = recorded("solver_cadical")?;
+    let observation = crate::decode("harnesses::solver_cadical", exit, &stdout, &export)?;
+    let captured = Captured {
+        directory: root.clone(),
+        observation,
+        attributes: Attributes {
+            unwind: None,
+            solver: None,
+            stubs: Vec::new(),
+            verified_stubs: Vec::new(),
+        },
+        supervision: Verdict::Clean {
+            peak_memory_bytes: None,
+            cbmc_ms: None,
+            memory: crate::supervise::Memory::Cgroup,
+            replayed: false,
+            solver_choice: None,
+        },
+        cgroup: None,
+        store: StoreSummary::default(),
+        receipt: Status::Off,
+    };
+    // The evidence itself is admitted; only the route is missing.
+    captured.bounded_evidence(None)?;
+    let run = Supervision::load(&root.join("supervision"));
+    assert!(
+        accept_single(&captured, None, &run)
+            .is_err_and(|reason| reason.contains("solver route disagrees"))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_receipt_whose_captures_cannot_be_restored_runs_live() -> Result<(), Box<dyn std::error::Error>>
+{
+    let observations = serde_json::to_vec(&RunObservations {
+        scope_leftovers: None,
+        cbmc_store_used: false,
+    })?;
+    for (case, blobs) in [
+        // The receipt lacks its run observations.
+        ("observations", vec![("exit".to_owned(), b"0\n".to_vec())]),
+        // The restored exit status is unreadable.
+        (
+            "exit",
+            vec![
+                ("run-observations.json".to_owned(), observations.clone()),
+                ("exit".to_owned(), b"zero\n".to_vec()),
+            ],
+        ),
+    ] {
+        let root = directory()?.canonicalize()?;
+        let store = crate::receipts::Store::open(&root)?;
+        let prepared = crate::receipts::tests::current_receipt(&store, &root, &blobs)
+            .map_err(|error| error.to_string())?;
+        let captures = root.join("captures");
+        std::fs::DirBuilder::new().mode(0o700).create(&captures)?;
+        let destination = captures.join("run");
+        let directory = new_directory(&destination)?;
+        let looked = lookup(
+            &prepared,
+            directory,
+            &destination,
+            &AtomicBool::new(false),
+            MAX_CAPTURE_BYTES,
+            &root,
+            &root,
+        )?;
+        let Looked::Live(live, Some(status)) = looked else {
+            return Err(format!("{case}: a broken receipt was not refused for a live run").into());
+        };
+        assert_eq!(live, destination, "{case}");
+        assert!(refused(&status).is_some(), "{case}");
+        assert!(
+            live.join("home").is_dir() && live.join("tmp").is_dir(),
+            "{case}"
+        );
+        assert!(captures.join("run.replay-refused-0").is_dir(), "{case}");
+    }
+    Ok(())
+}
+
+#[test]
+fn randomize_layout_runs_live_in_default_mode() -> Result<(), Box<dyn std::error::Error>> {
+    let project = directory()?;
+    // The store reads harness timeouts from the manifest the driver reads.
+    std::fs::write(project.join("Cargo.toml"), "[package]\nname = \"p\"\n")?;
+    let root = project.join("store");
+    let harnesses = Vec::new();
+    let receipts = crate::receipts::Store::open(&project)?;
+    let arguments = [Argument::RandomizeLayout];
+    let mut request = Request {
+        project: &project,
+        cargo_home: &project,
+        harnesses: &harnesses,
+        unwind: None,
+        jobs: None,
+        arguments: &arguments,
+        solver_policy: crate::SolverPolicy::Original,
+        process_limit: Duration::from_secs(60),
+        supervisor: Supervisor {
+            binary: Path::new("/nonexistent/sail-kani-supervise"),
+            budget: None,
+            harness_memory_max: None,
+            store: Some(StoreRequest {
+                root: &root,
+                max_bytes: 1 << 30,
+            }),
+        },
+        receipts: Some(&receipts),
+    };
+    // Default mode: admitted, but no receipt and no store entry is used.
+    assert!(validate(&request, &AtomicBool::new(false)).is_ok());
+    assert!(receipt_store(&request).is_none());
+    assert!(matches!(
+        receipts_refused(&request),
+        Status::NotStored { ref code, .. } if code == "SAIL6366"
+    ));
+    assert!(store_settings(&request, None, 1 << 30, 1 << 30).is_none());
+    // Without the option, default mode reuses as before.
+    request.arguments = &[];
+    assert!(receipt_store(&request).is_some());
+    assert!(matches!(receipts_refused(&request), Status::Off));
+    assert!(store_settings(&request, None, 1 << 30, 1 << 30).is_some());
+    // The opt-in policy keeps its own store namespace and never uses receipts.
+    request.arguments = &arguments;
+    request.solver_policy = crate::SolverPolicy::RememberedBest;
+    assert!(receipt_store(&request).is_none());
+    assert!(matches!(receipts_refused(&request), Status::Off));
+    let policy = (crate::supervise::SolverPolicy::Select, "manifest");
+    assert!(store_settings(&request, Some(policy), 1 << 30, 1 << 30).is_some());
+    std::fs::remove_dir_all(project)?;
     Ok(())
 }

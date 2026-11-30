@@ -5,7 +5,7 @@
 //! `-j N` (ADR 0180), using the pinned original Kani tools. Cold, warm,
 //! edit and history measure the public Sail batch CLI in a private cache.
 //! Each pair retains raw outputs and an independently checked native export.
-//! The CI rerun's Sail row reserves the signed-tier measurement (ADR 0190).
+//! An opted-in CI rerun measures a signed receipt against fresh stock Kani (ADR 0190).
 use std::collections::BTreeMap;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
@@ -58,7 +58,7 @@ pub struct Row {
     /// `direct-kani-jN` or the Sail adapter's name.
     pub side: String,
     /// `measured`, `failed` (a sample's driver did not complete; every
-    /// sample is still recorded) or `not-built`.
+    /// sample is still recorded) or `not-configured` for signed CI.
     pub status: &'static str,
     /// Samples whose driver printed no `Complete -` summary, or whose
     /// commit's dependencies could not be fetched.
@@ -112,6 +112,10 @@ pub struct Setup<'a> {
     pub commits: usize,
     /// Optional directory of frozen per-commit lockfiles.
     pub history_locks: Option<&'a Path>,
+    /// The fixed Cargo home the CI receipt was issued for.
+    pub ci_cargo_home: Option<&'a Path>,
+    /// Optional fixed memory budget configured by the CI receipt writer.
+    pub ci_memory_max: Option<&'a str>,
 }
 
 fn median(samples: &[f64]) -> Option<f64> {
@@ -162,17 +166,7 @@ pub fn run(arm: Arm, s: &Setup<'_>) -> Result<Vec<Row>, String> {
         "measured",
         "",
     );
-    let mut sail = if arm == Arm::CiRerun {
-        row(
-            arm,
-            name,
-            "sail".into(),
-            "not-built",
-            "the signed CI tier (ADR 0190) supplies this arm",
-        )
-    } else {
-        row(arm, name, format!("sail-kani-j{}", s.jobs), "measured", "")
-    };
+    let mut sail = row(arm, name, format!("sail-kani-j{}", s.jobs), "measured", "");
     batch::run(arm, s, &mut direct, &mut sail)?;
     for row in [&mut direct, &mut sail] {
         row.median_s = median(&row.samples_s);
@@ -285,7 +279,8 @@ fn scratch(cache: &Path, name: &str) -> Result<(PathBuf, Slot), String> {
 pub fn main(args: &[String]) -> Result<(), String> {
     let usage = "usage: sail-bench kani cold|warm|edit|history-replay|ci-rerun --project NAME
        [--rounds N] [--jobs N] [--commits N] [--out FILE] [--corpus PATH] [--cache DIR]
-       [--sail PATH] [--stock-runtime PATH] [--history-locks PATH] [--host TEXT]";
+       [--sail PATH] [--stock-runtime PATH] [--history-locks PATH] [--ci-cargo-home PATH]
+       [--ci-memory-max SIZE] [--host TEXT]";
     let mut it = args.iter();
     let arm: Arm = it.next().ok_or(usage)?.parse()?;
     let (mut project, mut rounds, mut jobs, mut commits) = (None, 3, 8, 10);
@@ -293,6 +288,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
     let mut corpus = PathBuf::from("corpus/kani-corpus.toml");
     let (mut cache, mut sail, mut stock_runtime) = (None, None, None);
     let mut history_locks = None;
+    let (mut ci_cargo_home, mut ci_memory_max) = (None, None);
     let mut host = String::from("unspecified");
     while let Some(flag) = it.next() {
         let mut value = || {
@@ -312,6 +308,8 @@ pub fn main(args: &[String]) -> Result<(), String> {
             "--sail" => sail = Some(PathBuf::from(value()?)),
             "--stock-runtime" => stock_runtime = Some(PathBuf::from(value()?)),
             "--history-locks" => history_locks = Some(PathBuf::from(value()?)),
+            "--ci-cargo-home" => ci_cargo_home = Some(PathBuf::from(value()?)),
+            "--ci-memory-max" => ci_memory_max = Some(value()?),
             "--host" => host = value()?,
             _ => return Err(format!("unknown option {flag}\n{usage}")),
         }
@@ -351,6 +349,8 @@ pub fn main(args: &[String]) -> Result<(), String> {
             jobs,
             commits,
             history_locks: history_locks.as_deref(),
+            ci_cargo_home: ci_cargo_home.as_deref(),
+            ci_memory_max: ci_memory_max.as_deref(),
         },
     )?;
     for r in &rows {

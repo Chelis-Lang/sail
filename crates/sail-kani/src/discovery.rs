@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -80,6 +81,48 @@ fn read(path: &Path) -> Result<Value, Error> {
     crate::strict_json::parse(&bytes)
 }
 
+/// Kani calls the linked and instrumented GOTO model `.out`, while the
+/// compiler metadata often names the precursor `.symtab.out`.
+pub(crate) fn instrumented(goto_file: &Path) -> PathBuf {
+    let text = goto_file.to_string_lossy();
+    text.strip_suffix(".symtab.out").map_or_else(
+        || goto_file.to_path_buf(),
+        |stem| PathBuf::from(format!("{stem}.out")),
+    )
+}
+
+/// Find one matching codegen record before CBMC runs. Missing, malformed
+/// or ambiguous metadata leaves the driver's original choice in effect.
+pub(crate) fn is_unpinned(goto: &Path, deadline: Instant) -> bool {
+    fn find(goto: &Path, deadline: Instant) -> Option<bool> {
+        let name = goto.file_name()?.to_str()?;
+        let mut unpinned = None;
+        for (index, entry) in std::fs::read_dir(goto.parent()?).ok()?.enumerate() {
+            if index >= MAX_DIRECTORY_ENTRIES || Instant::now() >= deadline {
+                return None;
+            }
+            let path = entry.ok()?.path();
+            if !path.file_name()?.to_str()?.ends_with(".kani-metadata.json") {
+                continue;
+            }
+            let document = read(&path).ok()?;
+            for harness in document["proof_harnesses"].as_array()? {
+                let Some(file) = harness["goto_file"].as_str() else {
+                    continue;
+                };
+                if instrumented(Path::new(file)).file_name()?.to_str()? == name {
+                    if unpinned.is_some() {
+                        return None;
+                    }
+                    unpinned = Some(harness.get("attributes")?.get("solver")?.is_null());
+                }
+            }
+        }
+        unpinned
+    }
+    find(goto, deadline) == Some(true) && Instant::now() < deadline
+}
+
 /// Discover the harnesses of one run from the metadata files beside the GOTO
 /// files its export names. Only files under `target` are read. A metadata
 /// file belongs to this run when one of its harnesses has a GOTO path the
@@ -136,46 +179,105 @@ pub fn discover(
                 continue;
             }
             let document = read(&path).map_err(|error| discovery(error.to_string()))?;
-            let harnesses = document["proof_harnesses"]
-                .as_array()
-                .ok_or_else(|| discovery("codegen metadata lacks proof harnesses"))?;
-            let ours = harnesses.iter().any(|harness| {
-                harness["goto_file"]
-                    .as_str()
-                    .is_some_and(|goto| wanted.contains_key(&directory.join(goto_name(goto))))
-            });
-            if !ours {
-                continue;
-            }
-            for harness in harnesses {
-                let name = harness["pretty_name"]
-                    .as_str()
-                    .ok_or_else(|| discovery("codegen harness lacks its name"))?;
-                let attributes = &harness["attributes"];
-                let unwind = &attributes["unwind_value"];
-                let record = Attributes {
-                    unwind: if unwind.is_null() {
-                        None
-                    } else {
-                        Some(
-                            unwind
-                                .as_u64()
-                                .ok_or_else(|| discovery("codegen unwind value is not a count"))?,
-                        )
-                    },
-                    solver: Some(attributes["solver"].clone()).filter(|value| !value.is_null()),
-                    stubs: stubs(&attributes["stubs"])
-                        .ok_or_else(|| discovery("codegen stubs are malformed"))?,
-                    verified_stubs: text_list(&attributes["verified_stubs"])
-                        .ok_or_else(|| discovery("codegen verified stubs are malformed"))?,
-                };
-                if found.harnesses.insert(name.to_owned(), record).is_some() {
-                    return Err(discovery("a harness has two codegen records"));
-                }
-            }
-            found.files.push(path);
+            admit(&mut found, &wanted, &directory, path, &document)?;
         }
     }
+    finish(found, goto_files, complete)
+}
+
+/// Discover a replayed run's harnesses from the metadata documents its
+/// receipt kept, by their original paths (ADR 0189), with the same rules as
+/// [`discover`].
+///
+/// # Errors
+/// `SAIL6313` when a document is malformed, a harness has no metadata or two
+/// records, or the inventories disagree.
+pub fn discover_recorded(
+    recorded: &[(PathBuf, Vec<u8>)],
+    goto_files: &BTreeMap<String, String>,
+    complete: bool,
+) -> Result<Discovered, Error> {
+    let mut wanted = BTreeMap::new();
+    for (harness, goto) in goto_files {
+        let path = PathBuf::from(goto);
+        let directory = path
+            .parent()
+            .ok_or_else(|| discovery("GOTO path has no directory"))?;
+        let directory = directory
+            .canonicalize()
+            .unwrap_or_else(|_| directory.to_path_buf());
+        let goto = directory.join(
+            path.file_name()
+                .ok_or_else(|| discovery("GOTO path has no name"))?,
+        );
+        wanted.insert(goto, harness.as_str());
+    }
+    let mut found = Discovered::default();
+    for (path, bytes) in recorded {
+        let directory = path
+            .parent()
+            .ok_or_else(|| discovery("recorded metadata has no directory"))?;
+        let document =
+            crate::strict_json::parse(bytes).map_err(|error| discovery(error.to_string()))?;
+        admit(&mut found, &wanted, directory, path.clone(), &document)?;
+    }
+    finish(found, goto_files, complete)
+}
+
+/// Add one metadata document's harnesses when it belongs to this run.
+fn admit(
+    found: &mut Discovered,
+    wanted: &BTreeMap<PathBuf, &str>,
+    directory: &Path,
+    path: PathBuf,
+    document: &Value,
+) -> Result<(), Error> {
+    let harnesses = document["proof_harnesses"]
+        .as_array()
+        .ok_or_else(|| discovery("codegen metadata lacks proof harnesses"))?;
+    let ours = harnesses.iter().any(|harness| {
+        harness["goto_file"]
+            .as_str()
+            .is_some_and(|goto| wanted.contains_key(&directory.join(goto_name(goto))))
+    });
+    if !ours {
+        return Ok(());
+    }
+    for harness in harnesses {
+        let name = harness["pretty_name"]
+            .as_str()
+            .ok_or_else(|| discovery("codegen harness lacks its name"))?;
+        let attributes = &harness["attributes"];
+        let unwind = &attributes["unwind_value"];
+        let record = Attributes {
+            unwind: if unwind.is_null() {
+                None
+            } else {
+                Some(
+                    unwind
+                        .as_u64()
+                        .ok_or_else(|| discovery("codegen unwind value is not a count"))?,
+                )
+            },
+            solver: Some(attributes["solver"].clone()).filter(|value| !value.is_null()),
+            stubs: stubs(&attributes["stubs"])
+                .ok_or_else(|| discovery("codegen stubs are malformed"))?,
+            verified_stubs: text_list(&attributes["verified_stubs"])
+                .ok_or_else(|| discovery("codegen verified stubs are malformed"))?,
+        };
+        if found.harnesses.insert(name.to_owned(), record).is_some() {
+            return Err(discovery("a harness has two codegen records"));
+        }
+    }
+    found.files.push(path);
+    Ok(())
+}
+
+fn finish(
+    found: Discovered,
+    goto_files: &BTreeMap<String, String>,
+    complete: bool,
+) -> Result<Discovered, Error> {
     let reported: BTreeSet<&str> = goto_files.keys().map(String::as_str).collect();
     let discovered: BTreeSet<&str> = found.harnesses.keys().map(String::as_str).collect();
     if !reported.is_subset(&discovered) {

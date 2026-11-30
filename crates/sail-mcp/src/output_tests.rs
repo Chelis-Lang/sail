@@ -105,6 +105,7 @@ fn large_encoding_does_not_hold_output_and_old_lock_order_does() {
                 out: Arc::clone(&out),
                 inflight: Arc::default(),
                 workers: vec![],
+                client_bound: vec![],
                 legacy_structured: true,
             };
             server.request(&json!(2), "ping", &Map::new());
@@ -153,6 +154,7 @@ fn cancellation_during_encoding_remains_registered_and_suppresses_output() {
         out: Arc::clone(&out),
         inflight: Arc::clone(&inflight),
         workers: vec![],
+        client_bound: vec![],
         legacy_structured: true,
     };
     server.notification(

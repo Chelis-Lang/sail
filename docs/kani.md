@@ -14,11 +14,25 @@ sail engine status --backend kani
 Setup downloads the pinned Kani 0.68.0 bundle from Sail's fork,
 `Chelis-Lang/kani` release `sail-kani-0.68.0-2`, and six original Rust
 component archives. The fork writes the same checks as stock Kani 0.68.0 with
-byte-identical CBMC input across rebuilds; the one text difference is the
-description of Kani's internal "Correct CBMC vtable size" sanity check
-([ADR 0187](decisions/0187-kani-deterministic-output-fork.md)). Stock Kani is
-the conformance oracle. It checks their identities and all payload files without
-executing downloaded installers. A conflicting or corrupt installation refuses;
+byte-identical CBMC input across rebuilds. Every verdict and each check's
+status match, as do locations and descriptions apart from the two noted below.
+Its output differs from `cargo kani`
+in five ways ([ADR 0184](decisions/0184-kani-run-modes.md),
+[ADR 0187](decisions/0187-kani-deterministic-output-fork.md)):
+
+- checks come in another order, because the fork sorts the symbol table, so
+  the same check has a different `Check N:` number and export `id`, and the
+  summary lists failed checks in another order;
+- CBMC's solver-round lines (from `Running propositional reduction` to the
+  round's result and timings) differ in number and sizes;
+- the description of Kani's internal "Correct CBMC vtable size" sanity check;
+- the path of the tool stage, which appears in library check locations;
+- Cargo's build-directory hash for the harness crate.
+
+Stock Kani is the conformance oracle, and these are the only differences it
+admits ([divergences](divergences.md#kani-fork-output-differences)). Setup
+checks the payloads' identities and all their files without executing
+downloaded installers. A conflicting or corrupt installation refuses;
 setup never overwrites it. Allow approximately 2.1 GB for the original payloads,
 plus the private tool stage, one kept build target per project and each
 check's capture output.
@@ -52,7 +66,10 @@ Cargo selection and a few Kani options pass through to the driver in the
 order given, exactly as `cargo kani` takes them (ADR 0184): `-p`/`--package`,
 `--features`/`-F`, `--all-features`, `--no-default-features`, `--workspace`,
 `-Z unstable-options|stubbing|function-contracts|loop-contracts|restrict-vtable`,
-`--solver cadical|kissat|minisat` and `--harness-timeout`. Unstable features a
+`--solver cadical|kissat|minisat`, `--harness-timeout` and `--randomize-layout`. No stock
+Kani conformance entry covers `--randomize-layout`, so a default-mode run with
+it always executes the real tools: it reads and writes no closure receipt
+(`SAIL6366`) and no result-store entry. Unstable features a
 project enables under `[package.metadata.kani]` or `[workspace.metadata.kani]`
 need no option: the driver reads them itself. Any other Kani option, feature or
 solver refuses with `SAIL6330` before a run starts.
@@ -100,6 +117,53 @@ records them in a private manifest. Later checks compare file metadata and
 rehash only files whose metadata changed; any mismatch falls back to the full
 check, which refuses changed tool bytes.
 
+The private CBMC result store reuses completed, supervised runs whose exact
+GOTO bytes, arguments and SAT solver identity match. Sail still builds the
+project and runs GOTO instrumentation. A hit preserves the original CBMC
+stdout, stderr and exit status and reports local-store provenance. A missing
+entry, a corrupt entry or an entry incompatible with current limits falls
+through to supervised execution. A stored run that took more than half of
+Kani's harness timeout is not reused. The timeout counts whether it comes from
+`--harness-timeout` or from the `harness-timeout` flag in the manifest's
+`[kani.flags]`, `[package.metadata.kani.flags]` or
+`[workspace.metadata.kani.flags]`, and the shortest applies. When Sail cannot
+read the manifest or one of those values, the run does not use the store. A live run with more than 64 MiB of stderr
+is left out of the store. The default budget for retained, packed entries is 4 GiB. Use
+`--store-max SIZE` to change it or `--no-store` to disable reuse
+([ADR 0188](decisions/0188-exact-cbmc-result-store.md)). Check the `result_store`
+field for the per-run totals.
+
+## Remember a SAT solver for an unpinned harness
+
+The experimental `--solver-policy remembered-best` mode uses prior completed
+measurements to choose a pinned SAT solver for an unannotated harness
+([ADR 0192](decisions/0192-kani-remembered-best.md)). A run with this flag and
+an explicit `--solver` measures the explicit solver. Train each solver you
+want to consider, including the ordinary solver, with the same selection,
+arguments and resource limits. Run on a host with delegated memory cgroups.
+
+```sh
+sail verify --backend kani --harness proof --solver-policy remembered-best --solver cadical
+sail verify --backend kani --harness proof --solver-policy remembered-best --solver kissat
+sail verify --backend kani --harness proof --solver-policy remembered-best --output json
+```
+
+With no explicit solver, the policy uses a prior candidate only when its
+measurement took at most 90% of the ordinary solver's, the complete CBMC checks agreed and the measurements still match the current
+instrumented program, tool identities and invocation. Measurements expire
+after 30 days and can be evicted from the local result store. With missing or
+inapplicable measurements, unavailable delegation, or `--no-store`, Kani's
+ordinary choice applies. A solver annotation or a manifest solver setting is
+respected. Each harness uses
+one solver per invocation. If the selected solver times out, runs out of
+memory or crashes, the harness has no claim; Sail does not retry it with the
+ordinary solver, so a harness stock Kani verifies can end as no claim. JSON gives an actual replacement
+`solver.source = "remembered_best"` and records its measurement keys.
+Raw Kani exports retain the driver's original solver request. The policy
+uses separate CBMC result keys and runs without closure receipts.
+
+## Result records
+
 A single-harness JSON document has kind `sail-kani-bounded-result`, the
 explicit backend, harness and unwind bound (`null` when not given), the
 pass-through `arguments`, the original decoded observation, codegen
@@ -114,19 +178,20 @@ verified stubs), the `solver`, the `observation` or a `refusal`, its
 `evidence_tier` uses the values of a Verus function report's field of the same
 name: `bounded` for a supervised `bounded_success` or `counterexample`, and
 `null` for every other result, including timeouts, out-of-memory kills and
-crashes. The single-harness document carries it at the top level. Read `outcome`:
+crashes. The single-harness document carries it at the top level. The native outcomes are:
 
 | Outcome | Meaning |
 |---|---|
 | `bounded_success` | Kani reports the harness successful within its bounds; for a `should_panic` harness, it panicked as expected |
-| `counterexample` | An original non-unwinding property fails within those bounds, alone or with other failures (an assertion and an unwinding check together is a counterexample), or a `should_panic` harness failed in a way other than a panic |
+| `counterexample` | An original non-unwinding property fails within those bounds, alone or with other failures (an assertion and an unwinding check together is a counterexample, as is an assertion beside a reached unsupported construct), or a `should_panic` harness failed in a way other than a panic or a Kani limitation |
 | `bound_insufficient` | Only unwinding checks fail; no property proof or refutation follows |
 | `expected_panic_missing` | A `should_panic` harness never panicked; Kani reports it failed |
+| `unsupported` | No claim. Kani reports the harness failed only because it reached something it cannot model: an unsupported construct (for example `Instant::now`, which calls the foreign function `clock_gettime`), a function without a definition or a failed Kani self-check, with every other failure an unwinding check or an expected panic. The exit status is 1, as with `cargo kani` |
 | `null` with a `refusal` | No admitted result: Kani reported a timeout, out of memory or tool error, or its records contradict each other. Never a success |
 
 `solver` names the SAT solver CBMC ran, its version where Kani reports one,
 and what chose it: `argument` (`--solver`), `annotation`
-(`#[kani::solver]`) or `tool_default` (CaDiCaL). Kissat is the bundle's
+(`#[kani::solver]`), `tool_default` (CaDiCaL) or `remembered_best` (ADR 0192). Kissat is the bundle's
 external `bin/kissat`, recorded with its pinned sha256; CaDiCaL and MiniSat
 are built into CBMC.
 
@@ -148,17 +213,112 @@ and 2 for refusal. A batch exits 0 when every harness is a bounded success, 2
 when any harness has no admitted result or the run is refused, and 1
 otherwise.
 
+A run whose whole input closure is unchanged replays the stored results of
+the run that produced them, without building or running CBMC
+([ADR 0189](decisions/0189-kani-closure-receipts.md)). The closure includes
+compiler dependency records, each package's `Cargo.toml`, the lockfile,
+Cargo configuration and source directory listings,
+together with the tools, the supervisor, the paths, the harness selection,
+the options, the limits and the workspace's `cargo metadata`. A result is
+stored only when every harness of the run has a completed result with clean
+supervision evidence and no input changed during the run, so a timeout,
+out-of-memory, crash or any other no-claim is never stored. The replay prints
+what the stored run printed and preserves its scope cleanup observation and
+the original per-process CBMC store records. On a receipt hit,
+`result_store` reports the original run's activity.
+Its documents report `"cache_reused": true`, a
+`receipt` with `"status": "hit"` and the original capture, and each
+bounded-evidence record has provenance `receipt_local`. Otherwise `receipt`
+says whether the run's results were `stored`, or `not_stored` with the reason
+(`SAIL6361` to `SAIL6365`). Receipts live under Sail's cache
+(`kani/receipts/kani-v1/`), at most eight per request; removing them is always
+safe. Sail runs live when a custom build script or a compiler-loaded native
+plug-in such as a proc macro lacks authenticated input observations.
+Sail follows the Cargo unit graph from the observed harnesses and from every
+current unit of a workspace member, so editing a target without harnesses
+(another binary, or a member crate the harnesses do not use) also misses.
+A Cargo configuration that uses `include`, a member unit whose freshness
+Cargo does not decide by modification time (a checksummed unit, or one
+whose registry or vendored dependency looks newer), or unknown or
+incomplete unit metadata, makes the run ineligible for a receipt. If Sail cannot repair
+contradicted Cargo freshness while checking a receipt-enabled request, it
+returns `SAIL6304` before replay or live verification.
+`--no-receipts` or `SAIL_KANI_RECEIPTS=off` runs the Kani driver every time.
+The CBMC result store still applies unless `--no-store` is also selected.
+Changing the CBMC store settings starts a separate receipt key.
+A local receipt also checks the effective SAT solver in the supervision records.
+An external solver is eligible only when it resolves to the bundled Kissat.
+
+### Signed CI receipts
+
+The experimental [Kani cache action](../action/kani-cache/action.yml) carries
+a signed copy of a completed local receipt for a later check on an unchanged
+native Linux x86-64 runner. Prepare the same pinned Sail and Kani executables,
+source checkout and Cargo dependency sources on each runner. Use the same
+canonical project, Cargo home and Sail cache paths, and the same verification
+options, memory limits and CBMC store settings. No kept target is transferred.
+
+Use `sail cache keygen --out kani-ci-key` to generate a dedicated key. Keep
+the private line in a protected push workflow secret. Configure the public
+line out of band for readers. A publisher verifies trusted code and passes
+its `--output json` report to the action with `mode: save`, the configured
+`signing-key` and `public-key`, and a distinct `slot` for each check.
+Pin the action code and the Sail binary. Only a protected branch push may
+publish. The publisher's full job must run trusted code, including steps
+that execute before signing. Never supply the signing secret to a
+pull-request workflow or one that checks out and runs an untrusted ref.
+
+Before checking, a reader calls the same pinned action with `mode: restore`,
+the trusted `public-key` and the same `slot`. It supplies no signing key.
+Each publication joins the series of its protected branch. A reader restores
+from the series of its own branch, or of the base branch in a pull request:
+the publication for the workflow commit if one exists, otherwise the latest
+in the series. An ordinary pull-request run, whose checkout is GitHub's
+synthetic merge commit, therefore offers the base branch's latest trusted
+receipt to Sail. Sail reuses it only when the signature, scope, request and
+complete closure match the checked-out tree. A pull request that changes a
+closure input, or a base branch whose latest publication predates a closure
+change, verifies live. Use the same runner layout, including the action's
+transport path under `RUNNER_TEMP`. GitHub's cache version binds that path
+and its compression tool. Cache reads follow
+[GitHub's cache scope restrictions](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache).
+Entries a pull-request job saves in its own scope carry no trusted signature
+and are refused. A hosted GitHub rerun has not been measured yet, so the
+action stays experimental.
+
+Cache readers can see the original captures, so use this transport only
+where those captures can be shared.
+
+For a different transport, run `sail cache kani-pack --receipt KEY --closure
+DIGEST --scope SCOPE --key FILE --out BUNDLE` on the trusted publisher.
+Use `receipt.key` and `receipt.receipt` from a fresh run with
+`receipt.status` set to `stored`. Configure all three variables on the reader.
+
+| Variable | Value |
+| --- | --- |
+| `SAIL_KANI_CI_BUNDLE` | Path to the one signed bundle |
+| `SAIL_KANI_CI_PUBLIC_KEY` | Trusted public key in Sail keygen format, in a regular file owned by the reader with no group or other write bits, such as mode `0600` |
+| `SAIL_KANI_CI_SCOPE` | The scope used to sign the bundle |
+
+A signed hit names its `receipt.signer`, preserves the original supervision
+witness and reports `receipt_shared` on each harness. Only the pinned CBMC
+solver routes are eligible for reuse. Missing or damaged bundles, another
+signer, unsupported solver routes and any request or closure mismatch fall through
+to live verification, with the refusal in `receipt.replay_refused` if
+Sail reached signed lookup. A local hit takes precedence. Disable both
+receipt layers with `--no-receipts`; the separate CBMC store uses
+`--no-store`. See [ADR 0190](decisions/0190-kani-signed-ci-receipts.md) and
+[W8 qualification](validation/kani-signed-ci.md).
+
 These results never mean ordinary `verified`. They establish neither an
-unbounded proof nor source currentness. Source, Cargo configuration, dependencies
-and build scripts remain ordinary project inputs; a reusable authenticated input
-closure is not implemented. No proof receipt, Verus job or result-cache entry is
-created. Every invocation runs the backend; only Cargo's build is reused. Original
-request/streams/export data remain under the reported capture directory. Failed setup and interrupted
-checks can leave diagnostic partial captures, which are not successful results.
+unbounded proof nor source currentness beyond the closure above. No Verus job
+or result-cache entry is created. Original request/streams/export data remain
+under the reported capture directory. Failed setup and interrupted checks can
+leave diagnostic partial captures, which are not successful results.
 
 Kani mode requires its own explicit options and refuses Verus engine, portfolio,
 background and forwarded options. `sail verify` without `--backend kani` keeps the
-Verus workflow. There is no Kani MCP endpoint in this candidate. Generated
+Verus workflow. Generated
 harnesses (`autoharness`) and concrete playback are unsupported. Native Linux CLI/direct-pilot,
 package and extension gates pass; Mac build validation and
 release adoption remain pending.
@@ -166,3 +326,103 @@ See [the run-modes record](validation/kani-run-modes.md), [the batch record](val
 [the original-driver record](validation/kani-original-driver.md) and
 [payload preparation](validation/kani-payload-installation.md) for component
 results and their limits.
+
+
+## Recorded harness health
+
+The CLI JSON contains a `health` object on the single result or on each
+batch harness. It reports measurements supplied by the native driver and
+integrity supervisor. Use the original bounded evidence to interpret the
+result and its assumptions.
+
+| Field | Meaning |
+|---|---|
+| `native_harness_ms` and `native_harness_source` | Kani's reported batch-harness duration and its origin. Single-harness runs may only have the supervisor's CBMC time. |
+| `cbmc_ms` and `cbmc_source` | Supervised CBMC timing, excluding time spent waiting for memory admission. For a reused result, `receipt_original` or `result_store_original` identifies the original measurement. `this_run` identifies a fresh measurement. |
+| `peak_memory_bytes` and `peak_memory_source` | Observed CBMC peak, from the delegated cgroup or sampled process RSS. Sampling can miss peaks. The same `cbmc_source` identifies when it was measured. |
+| `harness_timeout_ms` and `near_harness_timeout` | Explicit per-harness Kani timeout and whether fresh measured CBMC time reached 90% of a positive limit. An explicit zero stays in the recorded limit and has no proximity indicator. Sail's process deadline and time in the MCP call are separate measurements. Reuse gives no fresh estimate. |
+| `timeout_observed` and `timeout_observed_sources` | True when the Kani export or Sail supervision reports a timeout. Sources list `kani_export`, `supervision`, or both. False indicates an admitted completion. Null indicates a refusal with no recorded timeout. |
+| `unwind`, `failed_unwind_checks` and `unwind_headroom` | Declared unwind bound and source when present, and the count of failed native unwind checks when admitted. A mixed assertion and unwind failure still reports a counterexample. `unwind_headroom` is always null: there is no near-bound indicator yet. |
+
+`null` indicates missing or inapplicable information. A successful harness
+with zero failed unwind checks does not quantify its distance from the bound.
+A batch can retain a timeout from the Kani export alongside a distinct
+supervision outcome. For example, Kani can report a timeout while Sail records
+a crash because the process evidence is incomplete. That row has no claim and
+its evidence tier remains null.
+
+## Experimental MCP tools
+
+These tools are experimental and unadvertised until the Kani release gates
+pass. `sail mcp` lists `kani_verify` and `kani_health` only on Linux x86-64,
+the one platform with a Kani backend; elsewhere they are absent from
+`tools/list` and unknown to `tools/call`. Use the native Linux x86-64 source
+candidate with its pinned Kani installation.
+These are separate from the Verus tools and share the same Kani execution path
+as the CLI. For example, pass these arguments to `kani_verify`.
+
+```json
+{"project_dir": ".", "harnesses": ["harnesses::solver_minisat"], "harness_timeout": "60s"}
+```
+
+Use exact harness names. Omitting `harnesses` selects all harnesses, and
+`jobs` requests batch execution with that parallelism. The tool also accepts
+`packages`, `features`, `unstable`, `workspace`, `all_features`,
+`no_default_features`, `unwind`, `solver`, `timeout_ms`, `memory_max`,
+`harness_memory_max`, `no_receipts` and `no_store` as typed options.
+Project paths resolve relative to the MCP server's working directory. The
+server uses its configured Cargo environment. In candidates that include
+the remembered-best solver policy, pass `"solver_policy": "remembered-best"`
+to opt in to `--solver-policy remembered-best`. Omitting it uses Kani's
+ordinary solver choice.
+
+Read `report` for the original structured CLI result, including selected
+solver, provenance, native outcomes and per-harness evidence. The outer
+`duration_ms` measures this invocation of Sail through the MCP server,
+including a receipt lookup or rerun. Use the outer `exit_code` and each
+harness result when a batch mixes an admitted result and a refusal. A harness
+that reached a construct Kani cannot model has outcome `unsupported`, no
+evidence tier and no claim; it counts under `unsupported` and the run exits 1,
+as Kani reports it failed. A setup
+error or invalid report returns `SAIL6390` with no claim. Cancellation
+signals the Kani runner to stop and clean up its own scope.
+
+A Kani run does not outlive its server. At end of input, `sail mcp` cancels
+its Kani runs in flight (they get no reply) before waiting for other calls.
+Each run's stdin is a pipe whose only write end the server holds, and the
+server sets `SAIL_KANI_STOP_ON_STDIN_EOF=1` for it, which makes
+`sail verify --backend kani` cancel itself, as on SIGINT, when its stdin ends.
+If the server exits or is killed, the run stops and releases its project's
+Kani target. Set the variable only when holding the run's stdin open.
+
+Pass the returned `capture` to `kani_health`. It reads the recorded
+per-harness measurements and provenance without running a verifier or
+checking currentness. The server retains up to 32 captures and 2 MiB of
+encoded health records during its lifetime. `health_retained` describes
+retention at the time of the `kani_verify` reply. A missing, evicted or
+oversized capture returns `SAIL6391` from `kani_health`. The tool does not
+read files from a supplied path.
+
+### Native agent-loop qualification
+
+After installing the pinned Kani runtime using the instructions above,
+build `sail` and `sail-kani-supervise` side by side on a native performance
+host. With receipts enabled, run the MCP edit loop.
+
+```sh
+python3 scripts/kani-mcp-agent-loop.py --sail target/release/sail \
+  --instance "$INSTANCE" --instance-type "$INSTANCE_TYPE" --region "$REGION" \
+  --rounds 3 --out "$EVIDENCE_DIR"
+```
+
+Use a new evidence directory outside the checkout. Each round uses a copy
+of the in-tree run-modes project. The client calls MCP over stdio through
+a bounded success, an unchanged receipt hit, an edit that introduces a
+counterexample, and a revert to the original receipt. It compares the
+bounded claim on both source states with direct Sail execution with reuse
+disabled, checks the mixed assertion/unwind and unwind-only controls, and
+requires an unknown harness and an unrelated health lookup to refuse.
+The runner records every response, the binary digests and timings of completed
+calls. The cold step starts a new project workspace. The installed tool stage
+and exact CBMC store can be shared across rounds.
+The release qualification state is tracked in the [roadmap](ROADMAP.md).

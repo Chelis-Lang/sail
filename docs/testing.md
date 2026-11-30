@@ -362,8 +362,9 @@ options. Parity and the named variance set are in
 [ADR 0181](decisions/0181-kani-parity-and-outcomes.md), the harness, fault arm
 and tiers in [ADR 0183](decisions/0183-kani-conformance-harness.md), and the
 results in the [validation record](validation/kani-conformance.md). Stock
-against the fork, the stage path, Cargo's build-directory hash, check order and
-the vtable-size description are mapped, and Sail's warm kept target may omit
+against the fork, the stage path, Cargo's build-directory hash, check order
+(with `Check N:` numbers and failed-check order), CBMC's solver rounds and the
+vtable-size description are mapped, and Sail's warm kept target may omit
 build output; see [ADR 0184](decisions/0184-kani-run-modes.md) and the
 [run-modes record](validation/kani-run-modes.md). Sail's integrity
 supervisor's three driver-environment entries are mapped too
@@ -394,8 +395,14 @@ commit has no tracked or corpus lock, the pinned Cargo generates one
 before either arm runs. To reuse recorded inputs, set `--history-locks
 DIR` with a `DIR/<commit>/Cargo.lock` for each untracked revision. Use
 `--stock-runtime PATH` to select an existing copy of the pinned stock runtime.
-The `ci-rerun` stock arm measures a fresh checkout and target. Its Sail
-row awaits the signed CI tier.
+The `ci-rerun` stock arm measures a fresh target. Its Sail row reports
+`not-configured` until you provide the three [signed Kani CI inputs](kani.md#signed-ci-receipts)
+and `--ci-cargo-home PATH`. With those inputs, the corpus checkout under
+`--cache`, Sail cache and prepared Cargo home must use the writer's canonical
+paths. Use `--ci-memory-max SIZE` for the writer's explicit memory budget.
+The signed row requires a signer and passes `--no-store`. Any
+fallback or check disagreement fails the row and retains both samples.
+Native qualification uses [the W8 runner](validation/kani-signed-ci.md).
 
 Both arms pass the project's recorded CI flags. Kani applies harness-specific
 unwind attributes and its ordinary batch defaults.

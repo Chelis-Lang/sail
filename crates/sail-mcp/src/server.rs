@@ -13,7 +13,9 @@
 //! thread, so `ping` and `notifications/cancelled` are served while a
 //! verification runs. A cancelled call's process group is killed and the
 //! call gets no response, as the specification asks. At end of input the
-//! server waits for calls in flight, then returns.
+//! server cancels Kani runs in flight (no client remains to receive them,
+//! and they can hold a project's Kani target for hours), waits for every
+//! call in flight, then returns.
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -94,6 +96,8 @@ struct Server {
     out: Out,
     inflight: Arc<Mutex<HashMap<String, Arc<Cancel>>>>,
     workers: Vec<std::thread::JoinHandle<()>>,
+    /// Calls that end with the client: Kani runs, cancelled at end of input.
+    client_bound: Vec<Arc<Cancel>>,
     /// Whether the legacy revision this process negotiated has
     /// `structuredContent` (2025-06-18 and later). Modern requests always do.
     legacy_structured: bool,
@@ -220,6 +224,12 @@ impl Server {
         }
         let key = id.to_string();
         let cancel = Arc::new(Cancel::default());
+        if name == "kani_verify" {
+            // Pruned once the worker drops its handle.
+            self.client_bound
+                .retain(|bound| Arc::strong_count(bound) > 1);
+            self.client_bound.push(Arc::clone(&cancel));
+        }
         if let Ok(mut inflight) = self.inflight.lock() {
             inflight.insert(key.clone(), Arc::clone(&cancel));
         }
@@ -261,8 +271,8 @@ impl Server {
     }
 }
 
-/// Serves MCP on `input`/`output` until `input` ends, then waits for the
-/// tool calls in flight and returns.
+/// Serves MCP on `input`/`output` until `input` ends, then cancels Kani runs
+/// in flight, waits for the tool calls in flight and returns.
 ///
 /// # Errors
 ///
@@ -298,6 +308,7 @@ fn serve_context(
         out: Arc::new(Mutex::new(Box::new(output))),
         inflight: Arc::new(Mutex::new(HashMap::new())),
         workers: Vec::new(),
+        client_bound: Vec::new(),
         legacy_structured: true,
     };
     let mut line = Vec::new();
@@ -316,6 +327,9 @@ fn serve_context(
             Ok(Message::Notification { method, params }) => server.notification(&method, &params),
             Ok(Message::Request { id, method, params }) => server.request(&id, &method, &params),
         }
+    }
+    for cancel in server.client_bound.drain(..) {
+        cancel.cancel();
     }
     for worker in server.workers.drain(..) {
         let _ = worker.join();
@@ -455,6 +469,60 @@ mod tests {
         assert!(std::fs::remove_file(socket).is_ok());
     }
 
+    /// A client that goes away must not leave a Kani run holding its project
+    /// for up to `timeout_ms`: end of input cancels it (SIGINT at the CLI).
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn end_of_input_cancels_a_kani_run_in_flight() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::time::{Duration, Instant};
+        let root = std::env::temp_dir().join(format!(
+            "sail-mcp-kani-eof-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(std::fs::create_dir_all(&root).is_ok());
+        let (started, stopped) = (root.join("started"), root.join("stopped"));
+        let sail = root.join("sail");
+        // Stands in for `sail verify --backend kani`: runs for 30 s unless
+        // interrupted.
+        let script = format!(
+            "#!/bin/sh\ntrap 'touch \"{stopped}\"; exit 130' INT\ntouch \"{started}\"\n\
+             n=0; while [ \"$n\" -lt 600 ]; do sleep .05; n=$((n + 1)); done\n",
+            stopped = stopped.display(),
+            started = started.display()
+        );
+        assert!(std::fs::write(&sail, script).is_ok());
+        assert!(std::fs::set_permissions(&sail, std::fs::Permissions::from_mode(0o755)).is_ok());
+        let (mut caller, input) =
+            std::os::unix::net::UnixStream::pair().unwrap_or_else(|error| unreachable!("{error}"));
+        let config = Config {
+            sail,
+            store_dir: None,
+            cwd: root.clone(),
+        };
+        let server = std::thread::spawn(move || {
+            serve(config, std::io::BufReader::new(input), Shared::default())
+        });
+        assert!(writeln!(caller, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kani_verify","arguments":{}}})).is_ok());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !started.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(started.exists(), "the Kani run never started");
+        let closed = Instant::now();
+        assert!(caller.shutdown(std::net::Shutdown::Write).is_ok());
+        let outcome = server.join().ok();
+        assert!(outcome.is_some_and(|result| result.is_ok()));
+        assert!(
+            closed.elapsed() < Duration::from_secs(10),
+            "the server waited for the Kani run instead of cancelling it"
+        );
+        assert!(stopped.exists(), "the Kani run was not interrupted");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn legacy_handshake_and_tools_list() {
         let r = exchange(concat!(
@@ -504,7 +572,11 @@ mod tests {
                 #[cfg(unix)]
                 "runtime_capabilities",
                 #[cfg(unix)]
-                "runtime_execute"
+                "runtime_execute",
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                "kani_verify",
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                "kani_health",
             ]
         );
         assert!(by_id(&r, 3)["result"].is_object());

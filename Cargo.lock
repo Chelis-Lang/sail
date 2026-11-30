@@ -1761,11 +1761,15 @@ dependencies = [
 name = "sail-kani"
 version = "0.3.1"
 dependencies = [
+ "curve25519-dalek",
+ "ed25519-dalek",
+ "lz4_flex",
  "rustix",
  "sail-api",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "toml",
 ]
 
 [[package]]

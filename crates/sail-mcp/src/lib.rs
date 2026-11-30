@@ -20,6 +20,9 @@
 //!   events, recorded failure details and comparisons (ADR 0027).
 //! - `save_baseline`, `list_baselines` and `get_baseline`: immutable named
 //!   historical evidence, independent of rolling job retention.
+//! - `kani_verify` and `kani_health`: experimental, unadvertised bounded Kani
+//!   results and recorded per-harness costs, listed only on Linux x86-64,
+//!   the one platform with a Kani backend.
 //! - `runtime_capabilities` and `runtime_execute`: exact raw SMT requests
 //!   through the daemon's separate versioned runtime endpoint.
 //!
@@ -37,6 +40,8 @@ mod compact;
 mod job_clients;
 mod job_tools;
 pub mod jsonrpc;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod kani_tools;
 mod proof_tools;
 mod run;
 #[cfg(unix)]
@@ -48,5 +53,7 @@ mod summary;
 mod test_io;
 pub mod tools;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use run::KANI_STOP_ON_STDIN_EOF;
 pub use server::{serve, serve_with_job_clients};
 pub use tools::Config;

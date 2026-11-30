@@ -144,8 +144,14 @@ pub struct Row {
     /// Sail's message.
     pub sail_detail: String,
     /// Entries Sail left in its Kani state directory other than attempt
-    /// captures (a cache entry would appear here).
+    /// captures, the stage, kept targets and the two cache directories.
     pub new_state_entries: Vec<String>,
+    /// Receipts (ADR 0189) Sail stored during the row. Only the control row
+    /// may store one: no fault is ever receipted.
+    pub new_receipts: Vec<String>,
+    /// CBMC result entries published during the row. Only the clean control
+    /// may publish one.
+    pub new_cbmc_entries: Vec<String>,
     /// Supervision records of Sail's attempt that show the faulty `cbmc` ran.
     pub substituted: usize,
     /// The rule: no state entry, and Sail made no claim under a fault (in the
@@ -275,9 +281,64 @@ fn new_entries(root: &Path, before: &BTreeSet<String>) -> Vec<String> {
                 && **e != stage_name
                 && **e != manifest_name
                 && *e != "targets"
+                && *e != "receipts"
+                && *e != "cbmc-store"
         })
         .cloned()
         .collect()
+}
+
+/// Every stored receipt under Sail's state directory `root`, as
+/// `key/receipt` (ADR 0189's `receipts/kani-v1/<key>/<receipt>` layout).
+fn receipts(root: &Path) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let store = root.join("receipts/kani-v1");
+    for key in entries(&store) {
+        for receipt in entries(&store.join(&key)) {
+            if !receipt.starts_with('.') {
+                found.insert(format!("{key}/{receipt}"));
+            }
+        }
+    }
+    found
+}
+
+/// Packed result-store entries by shard and key (ADR 0188).
+fn cbmc_entries(root: &Path) -> BTreeSet<String> {
+    let store = root
+        .join("cbmc-store")
+        .join(format!("v{}", sail_kani::supervise::store::VERSION));
+    entries(&store)
+        .into_iter()
+        .flat_map(|shard| {
+            entries(&store.join(&shard))
+                .into_iter()
+                .filter(|key| !key.starts_with('.'))
+                .map(move |key| format!("{shard}/{key}"))
+        })
+        .collect()
+}
+
+struct ReuseEntries {
+    receipts: BTreeSet<String>,
+    cbmc: BTreeSet<String>,
+}
+
+impl ReuseEntries {
+    fn read(root: &Path) -> Self {
+        Self {
+            receipts: receipts(root),
+            cbmc: cbmc_entries(root),
+        }
+    }
+
+    fn published_since(&self, root: &Path) -> (Vec<String>, Vec<String>) {
+        let after = Self::read(root);
+        (
+            after.receipts.difference(&self.receipts).cloned().collect(),
+            after.cbmc.difference(&self.cbmc).cloned().collect(),
+        )
+    }
 }
 
 /// Whether `sudo systemd-run --scope` works here (not in a container).
@@ -325,6 +386,7 @@ pub fn run(setup: &Setup<'_>, small: &Harness, hog: &Harness) -> Result<Vec<Row>
             continue;
         }
         let capture = scratch.join(format!("case-{index}"));
+        let reuse_before = ReuseEntries::read(&sail.kani_root);
         let harness = if matches!(fault, Fault::MemoryCap | Fault::SailDeadline) {
             hog
         } else {
@@ -376,9 +438,11 @@ pub fn run(setup: &Setup<'_>, small: &Harness, hog: &Harness) -> Result<Vec<Row>
             }
         };
         let new_state_entries = new_entries(&state_dir.0, &state_dir.1);
+        let (new_receipts, new_cbmc_entries) = reuse_before.published_since(&state_dir.0);
         let substituted = substituted(&sail);
-        let passed =
-            new_state_entries.is_empty() && passes(fault, direct.as_ref(), &sail, substituted);
+        let passed = new_state_entries.is_empty()
+            && (fault == Fault::None || (new_receipts.is_empty() && new_cbmc_entries.is_empty()))
+            && passes(fault, direct.as_ref(), &sail, substituted);
         rows.push(Row {
             fault,
             harness: harness.name.clone(),
@@ -391,6 +455,8 @@ pub fn run(setup: &Setup<'_>, small: &Harness, hog: &Harness) -> Result<Vec<Row>
                 .clone()
                 .unwrap_or_else(|| format!("exit {:?}", sail.sail_exit)),
             new_state_entries,
+            new_receipts,
+            new_cbmc_entries,
             substituted,
             passed,
         });

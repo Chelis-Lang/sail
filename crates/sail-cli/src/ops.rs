@@ -501,6 +501,9 @@ pub fn cache(
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> ExitCode {
+    if args.first().is_some_and(|a| a == "kani-pack") {
+        return crate::kani_cache::run(&args[1..], out, err);
+    }
     if args.first().is_some_and(|a| a == "projects") {
         return crate::projects_cli::run(&args[1..], out, err);
     }

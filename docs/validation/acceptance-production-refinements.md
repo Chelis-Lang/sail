@@ -10,6 +10,16 @@ the combined revision-only input projection is recorded below.
 This record owns the scope of the
 [production refinements](../design/acceptance-production-refinements.md).
 
+## Kani remembered-best dependency binding, 2026-11-29
+
+[ADR 0192](../decisions/0192-kani-remembered-best.md) reuses Kani's manifest
+option checker. The composed W7 and signed-receipt base already enables
+the workspace TOML parser for that checker. The composed candidate
+retains the complete base lock
+`3955f560425127458bd975ee3683e0c8b45c1def688a137582e6455ebbae226d`
+and its strict refinement binding. The standalone D2 branch required a
+separate lock binding because that branch introduced the Kani TOML edge.
+
 ## Dependency-lock source review, 2026-11-11
 
 The #714 candidate updates `rustix` from 1.1.5 to 1.1.6 in the main and

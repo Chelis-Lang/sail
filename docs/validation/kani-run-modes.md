@@ -53,6 +53,17 @@ refuse: a should_panic reason that contradicts the export, a missing reason,
 `should_panic` cleared, an unadmitted solver, an unknown harness kind, a
 cover status on an ordinary check and an ordinary status on a cover.
 
+Kani's limits have their own fixture, `corpus/kani/limitations`, recorded
+with stock Kani 0.68.0 on 2026-11-30 and read by the decoder's unit tests.
+It is not in the conformance corpus.
+
+| Harness | Kani verdict | Failed categories | Sail outcome |
+|---|---|---|---|
+| `reaches_clock` | FAILED | unsupported_construct (`clock_gettime`) | `unsupported` |
+| `expected_panic_and_clock` | FAILED (encountered failures other than panics, which were unexpected) | assertion (the expected panic), unsupported_construct | `unsupported` |
+| `missing_definition` (`-Z c-ffi`) | FAILED | assertion (``Function `no_definition_anywhere` with missing definition is unreachable``) | `unsupported` |
+| `clock_and_real_failure` | FAILED | assertion, unsupported_construct | `counterexample` |
+
 **Kani does not check loop termination.** `loop_wrong_decreases` declares
 `#[kani::loop_decreases(x)]` on a loop whose `x` climbs to 100 and stays there,
 so the loop never ends. Kani 0.68.0 reports it SUCCESSFUL with 55 checks and

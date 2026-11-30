@@ -295,6 +295,7 @@ pub fn sail_claim(exit: Option<i32>, stdout: &str, stderr: &str, driver_stderr: 
         Some("counterexample") => Claim::Counterexample,
         Some("bound_insufficient") => Claim::BoundInsufficient,
         Some("expected_panic_missing") => Claim::ExpectedPanicMissing,
+        Some("unsupported") => Claim::NoClaim(NoClaim::Unsupported),
         _ => Claim::NoClaim(NoClaim::Refused),
     }
 }
@@ -887,7 +888,10 @@ pub fn rejudge(options: &Options) -> Result<Report, Error> {
     Ok(report)
 }
 
-/// Runs every (round, harness) over the slots in parallel.
+/// Runs every (round, harness) over the slots in parallel. Each harness keeps
+/// one slot, and so one Cargo home, in every round: Cargo home paths appear
+/// in Kani's output and key Sail's receipts (ADR 0189), so a warm round must
+/// see the paths its first round saw.
 fn execute(
     options: &Options,
     out: &Path,
@@ -896,15 +900,26 @@ fn execute(
     slots: &[Slot],
     harnesses: &[Harness],
 ) -> Result<Vec<(usize, HarnessResult)>, Error> {
-    let queue: Mutex<VecDeque<(usize, &Harness)>> = Mutex::new(
-        (1..=options.rounds)
-            .flat_map(|round| harnesses.iter().map(move |h| (round, h)))
-            .collect(),
-    );
+    let count = slots.len().max(1);
+    let queues: Vec<Mutex<VecDeque<(usize, &Harness)>>> = (0..count)
+        .map(|index| {
+            Mutex::new(
+                (1..=options.rounds)
+                    .flat_map(|round| {
+                        harnesses
+                            .iter()
+                            .enumerate()
+                            .filter(move |(at, _)| at % count == index)
+                            .map(move |(_, h)| (round, h))
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
     let results: Mutex<Vec<(usize, HarnessResult)>> = Mutex::new(Vec::new());
     let failure: Mutex<Option<Error>> = Mutex::new(None);
     std::thread::scope(|scope| {
-        for slot in slots {
+        for (slot, queue) in slots.iter().zip(&queues) {
             scope.spawn(|| {
                 loop {
                     let next = queue.lock().ok().and_then(|mut q| q.pop_front());

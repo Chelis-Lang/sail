@@ -38,12 +38,15 @@ fn inspect() -> Result<(), Box<dyn std::error::Error>> {
         unwind: Some(unwind.parse()?),
         jobs: None,
         arguments: &[],
+        solver_policy: sail_kani::SolverPolicy::Original,
         process_limit: Duration::from_secs(seconds.parse()?),
         supervisor: sail_kani::execution::Supervisor {
             binary: Path::new(supervisor),
             budget: None,
             harness_memory_max: None,
+            store: None,
         },
+        receipts: None,
     };
     let cancel = AtomicBool::new(false);
     // The kept target lives beside the new output, under the same private parent.

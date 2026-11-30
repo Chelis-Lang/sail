@@ -22,6 +22,8 @@ inotify = { version = "=0.11.5", default-features = false }
 rustix = { version = "=1.1.6", default-features = false, features = ["std", "event", "fs", "process"] }
 # The native temporal worker's allocator, as the D.I.V.E. CLI uses (#765).
 mimalloc = { version = "=0.1.52", default-features = false }
+# Bounded block compression for exact CBMC result spools (ADR 0188).
+lz4_flex = { version = "=0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 sail-smtlib = { path = "crates/sail-smtlib", version = "=0.3.1" }
 sail-session = { path = "crates/sail-session", version = "=0.3.1" }
 sail-key = { path = "crates/sail-key", version = "=0.3.1" }

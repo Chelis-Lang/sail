@@ -14,6 +14,7 @@ const SUCCESS: &str = "bounded_success";
 const COUNTEREXAMPLE: &str = "counterexample";
 const INSUFFICIENT: &str = "bound_insufficient";
 const EXPECTED_PANIC_MISSING: &str = "expected_panic_missing";
+const UNSUPPORTED: &str = "unsupported";
 
 /// Location and process status of one benchmark arm.
 pub struct BatchSide<'a> {
@@ -185,6 +186,8 @@ fn bounded_outcome(
     Ok(
         if failures.clone().all(|check| check["category"] == "unwind") {
             INSUFFICIENT
+        } else if super::record::only_limitations(failures.clone(), should_panic) {
+            UNSUPPORTED
         } else {
             COUNTEREXAMPLE
         },
@@ -405,6 +408,7 @@ fn compare_exports(
             COUNTEREXAMPLE,
             INSUFFICIENT,
             EXPECTED_PANIC_MISSING,
+            UNSUPPORTED,
         ]
         .iter()
         .any(|label| counts[label] != outcomes.values().filter(|outcome| outcome == label).count())

@@ -249,8 +249,24 @@ exit 1
             "start_repair_validation",
             "runtime_capabilities",
             "runtime_execute",
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            "kani_verify",
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            "kani_health",
         ]
     );
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        let invalid_kani = c.tool("kani_verify", &json!({"unknown": true}));
+        assert_eq!(invalid_kani["isError"], true, "{invalid_kani}");
+        assert_eq!(invalid_kani["structuredContent"]["code"], "SAIL6390");
+        assert!(invalid_kani["structuredContent"]["claim"].is_null());
+        let missing_health = c.tool("kani_health", &json!({"capture": "never-recorded"}));
+        assert_eq!(missing_health["isError"], true, "{missing_health}");
+        assert_eq!(missing_health["structuredContent"]["code"], "SAIL6391");
+        assert!(missing_health["structuredContent"]["claim"].is_null());
+    }
 
     // verify (the project defaults to the server's working directory).
     let v = c.tool("verify", &json!({}));

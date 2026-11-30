@@ -1,5 +1,6 @@
 //! Native batch benchmark samples and their retained evidence.
 
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt as _, symlink};
 use std::path::{Path, PathBuf};
@@ -144,6 +145,15 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     fn stock(&self, package: &Path, directory: &Path) -> Result<Capture, String> {
+        self.stock_with_home(package, directory, &self.setup.slot.cargo_home)
+    }
+
+    fn stock_with_home(
+        &self,
+        package: &Path,
+        directory: &Path,
+        cargo_home: &Path,
+    ) -> Result<Capture, String> {
         for path in [
             directory.join("home"),
             directory.join("tmp"),
@@ -169,11 +179,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             .arg(directory.join("export.json"))
             .current_dir(package)
             .env_clear()
-            .envs(
-                self.setup
-                    .direct
-                    .environment(directory, &self.setup.slot.cargo_home),
-            );
+            .envs(self.setup.direct.environment(directory, cargo_home));
         execute(&mut command, directory, self.setup.direct.deadline)
     }
 
@@ -448,7 +454,7 @@ fn generate_lock(runner: &Runner<'_, '_>, package: &Path, evidence: &Path) -> Re
     }
 }
 
-fn ci_rerun(runner: &Runner<'_, '_>, direct: &mut Row) -> Result<(), String> {
+fn unsigned_ci_rerun(runner: &Runner<'_, '_>, direct: &mut Row) -> Result<(), String> {
     let setup = runner.setup;
     direct.note = "a fresh checkout and target, with registry already prepared".into();
     for round in 0..setup.rounds {
@@ -475,6 +481,96 @@ fn ci_rerun(runner: &Runner<'_, '_>, direct: &mut Row) -> Result<(), String> {
     Ok(())
 }
 
+const CI_ENV: [&str; 3] = [
+    "SAIL_KANI_CI_BUNDLE",
+    "SAIL_KANI_CI_PUBLIC_KEY",
+    "SAIL_KANI_CI_SCOPE",
+];
+
+fn ci_rerun(mut runner: Runner<'_, '_>, direct: &mut Row, sail: &mut Row) -> Result<(), String> {
+    let environment: Vec<(&str, OsString)> = CI_ENV
+        .into_iter()
+        .filter_map(|key| std::env::var_os(key).map(|value| (key, value)))
+        .collect();
+    let Some(cargo_home) = runner
+        .setup
+        .ci_cargo_home
+        .filter(|_| environment.len() == CI_ENV.len())
+    else {
+        sail.status = "not-configured";
+        sail.note = "set SAIL_KANI_CI_BUNDLE, SAIL_KANI_CI_PUBLIC_KEY, SAIL_KANI_CI_SCOPE and --ci-cargo-home for the fixed writer layout".into();
+        return unsigned_ci_rerun(&runner, direct);
+    };
+    runner.cache = runner
+        .setup
+        .sail
+        .kani_root
+        .parent()
+        .ok_or("missing fixed Sail cache")?
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    direct.note = "unchanged fixed-path checkout with a fresh stock target each round".into();
+    sail.note = "configured signed receipt at the writer's fixed paths, CBMC store disabled".into();
+    for round in 0..runner.setup.rounds {
+        signed_ci_sample(&runner, cargo_home, &environment, round, direct, sail)?;
+    }
+    Ok(())
+}
+
+fn signed_ci_sample(
+    runner: &Runner<'_, '_>,
+    cargo_home: &Path,
+    environment: &[(&str, OsString)],
+    round: usize,
+    direct_row: &mut Row,
+    sail_row: &mut Row,
+) -> Result<(), String> {
+    let setup = runner.setup;
+    let label = format!("round-{round}");
+    let directory = setup.scratch.join("samples").join(&label);
+    let stock_evidence = directory.join("direct");
+    let package = setup.package;
+    let mut command = runner.sail_command(package, cargo_home, setup.jobs);
+    command.args(&setup.project.ci_args).arg("--no-store");
+    if let Some(memory_max) = setup.ci_memory_max {
+        command.args(["--memory-max", memory_max]);
+    }
+    command.envs(environment.iter().map(|(key, value)| (*key, value)));
+    let limit = Duration::from_millis(setup.sail.timeout_ms) + Duration::from_secs(30);
+    let sail = execute(&mut command, &directory.join("sail"), limit)?;
+    let stock = Runner {
+        direct_target: directory.join("stock-target"),
+        setup,
+        cache: runner.cache.clone(),
+    };
+    let direct = stock.stock_with_home(package, &stock_evidence, cargo_home)?;
+    let parity = runner.parity(package, &stock_evidence, &direct, &sail);
+    let receipt = serde_json::from_str::<serde_json::Value>(&sail.stdout)
+        .ok()
+        .map(|report| report["receipt"].clone())
+        .unwrap_or_default();
+    let signed = receipt["status"] == "hit" && receipt["signer"].as_str().is_some();
+    let outcome = match &parity {
+        Ok(outcome) => outcome.clone(),
+        Err(error) => error.clone(),
+    };
+    let signed_outcome = if signed {
+        format!("{outcome}, CI signer: {}", receipt["signer"])
+    } else {
+        format!("{outcome}; signed CI receipt was not used: {receipt}")
+    };
+    fs::write(directory.join("parity"), &signed_outcome).map_err(|error| error.to_string())?;
+    sample(direct_row, &label, direct.wall, outcome, parity.is_ok());
+    sample(
+        sail_row,
+        &label,
+        sail.wall,
+        signed_outcome,
+        parity.is_ok() && signed,
+    );
+    Ok(())
+}
+
 pub(super) fn run(
     arm: Arm,
     setup: &Setup<'_>,
@@ -483,7 +579,7 @@ pub(super) fn run(
 ) -> Result<(), String> {
     let runner = Runner::new(setup);
     if arm == Arm::CiRerun {
-        return ci_rerun(&runner, direct);
+        return ci_rerun(runner, direct, sail);
     }
     runner.prepare_sail()?;
     let description = match arm {

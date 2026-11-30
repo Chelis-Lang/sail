@@ -22,6 +22,12 @@ fn fixture(checks: &[Value], exit: i32, should_panic: bool) -> (Value, Value) {
         (0, _, _) => SUCCESS,
         (_, true, false) => EXPECTED_PANIC_MISSING,
         _ if checks.iter().all(|r| r["category"] == "unwind") => INSUFFICIENT,
+        _ if checks
+            .iter()
+            .all(|r| r["category"] == "unsupported_construct") =>
+        {
+            UNSUPPORTED
+        }
         _ => COUNTEREXAMPLE,
     };
     let export = json!({
@@ -49,7 +55,8 @@ fn fixture(checks: &[Value], exit: i32, should_panic: bool) -> (Value, Value) {
             "bounded_success": usize::from(outcome == SUCCESS),
             "counterexample": usize::from(outcome == COUNTEREXAMPLE),
             "bound_insufficient": usize::from(outcome == INSUFFICIENT),
-            "expected_panic_missing": usize::from(outcome == EXPECTED_PANIC_MISSING)
+            "expected_panic_missing": usize::from(outcome == EXPECTED_PANIC_MISSING),
+            "unsupported": usize::from(outcome == UNSUPPORTED)
         },
         "harnesses": [{
             "harness": "proof", "outcome": outcome, "native_status": native,
@@ -78,6 +85,12 @@ fn equal_bounded_negative_results_are_measurable() -> Result<(), String> {
             check(1, "assertion", "Success"),
             true,
             EXPECTED_PANIC_MISSING,
+        ),
+        // A reached unsupported construct is Kani's limit, not a refutation.
+        (
+            check(1, "unsupported_construct", "Failure"),
+            false,
+            UNSUPPORTED,
         ),
     ] {
         let (export, claim) = fixture(&[check], 1, should_panic);

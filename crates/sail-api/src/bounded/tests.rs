@@ -86,6 +86,12 @@ fn kani_outcomes_map_and_round_trip() -> Result<(), String> {
             Some(Strength::Bounded),
             Sufficiency::NotEstablished,
         ),
+        (
+            KaniOutcome::Unsupported,
+            Outcome::Unsupported,
+            None,
+            Sufficiency::NotEstablished,
+        ),
     ];
     for (native, outcome, strength, sufficiency) in table {
         let claim = kani_claim(native);
@@ -260,7 +266,11 @@ fn no_claim_outcomes_have_no_tier_and_are_never_replayed() -> Result<(), String>
         let fresh = parts(harness(), Claim::untiered(outcome));
         let text = round_trip(fresh.clone())?;
         assert!(text.contains(r#""tier":null"#), "{text}");
-        for provenance in [Provenance::ReceiptLocal, Provenance::ReceiptShared] {
+        for provenance in [
+            Provenance::ReceiptLocal,
+            Provenance::ReceiptShared,
+            Provenance::StoreLocal,
+        ] {
             let mut replayed = fresh.clone();
             replayed.provenance = provenance;
             assert!(Evidence::new(replayed).is_err(), "{outcome:?}");

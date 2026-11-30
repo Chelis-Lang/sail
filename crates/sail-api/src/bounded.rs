@@ -292,6 +292,10 @@ pub enum Provenance {
     ReceiptLocal,
     /// Replayed from a signed receipt in a shared store.
     ReceiptShared,
+    /// Its solver step replayed from this machine's exact-bytes result store
+    /// at the tool boundary; the rest of the run executed now (Kani's CBMC
+    /// boundary, ADR 0188).
+    StoreLocal,
 }
 
 /// Measured cost of the original run; absent values were not measured.
@@ -440,6 +444,9 @@ pub enum KaniOutcome {
     /// failure with no failed check. It refutes the expectation, with no
     /// execution to show.
     ExpectedPanicMissing,
+    /// Kani reached something it cannot model (an unsupported construct, a
+    /// function without a definition) and refuted nothing else. No claim.
+    Unsupported,
 }
 
 /// Maps a decoded Kani outcome. The decoder does not see whether unwinding
@@ -462,6 +469,7 @@ pub const fn kani_claim(native: KaniOutcome) -> Claim {
             strength: None,
             sufficiency: Sufficiency::Insufficient,
         },
+        KaniOutcome::Unsupported => Claim::untiered(Outcome::Unsupported),
     }
 }
 

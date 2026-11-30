@@ -55,6 +55,36 @@ pub enum Claim {
     NoClaim(NoClaim),
 }
 
+/// Whether a failed check records a limit of Kani itself rather than a
+/// refuted property: a reached unsupported construct, a reached function
+/// without a definition or a failed self-check of Kani's code generation.
+/// Kani's driver recognizes the first two by this same text.
+#[must_use]
+pub fn kani_limitation(check: &Value) -> bool {
+    let description = check["description"].as_str().unwrap_or_default();
+    check["category"] == "unsupported_construct"
+        || check["category"] == "sanity_check"
+        || description.contains("is not currently supported by Kani")
+        || (description.starts_with("Function `")
+            && description.ends_with("` with missing definition is unreachable"))
+}
+
+/// Whether failed checks show only Kani's limits: at least one limitation,
+/// and every other failure an unwinding check or, for a `should_panic`
+/// harness, a panic. Such a run refutes nothing; it makes no claim.
+#[must_use]
+pub fn only_limitations<'a>(
+    mut failed: impl Iterator<Item = &'a Value> + Clone,
+    should_panic: bool,
+) -> bool {
+    failed.clone().any(kani_limitation)
+        && failed.all(|check| {
+            kani_limitation(check)
+                || check["category"] == "unwind"
+                || (should_panic && check["category"] == "assertion")
+        })
+}
+
 /// A verdict line's head and the reason Kani appends for `should_panic`.
 fn reason(text: &str) -> Option<(&str, Option<&str>)> {
     Some(match text.split_once(" (") {
@@ -113,9 +143,12 @@ impl Claim {
                 Some(("FAILED", Some("encountered no panics, but at least one was expected"))),
                 Some("Failure"),
             ) if failed.is_empty() => Self::ExpectedPanicMissing,
-            (Some(1), Some(("FAILED", _)), Some("Failure")) if !failed.is_empty() => {
+            (Some(1), Some(("FAILED", should_panic)), Some("Failure")) if !failed.is_empty() => {
                 if failed.iter().all(|c| c["category"] == "unwind") {
                     Self::BoundInsufficient
+                } else if only_limitations(failed.iter().copied(), should_panic.is_some()) {
+                    // Kani reached what it cannot model and refuted nothing.
+                    Self::NoClaim(NoClaim::Unsupported)
                 } else {
                     Self::Counterexample
                 }
@@ -267,6 +300,41 @@ mod tests {
                 &unwind
             ))
             .is_claim()
+        );
+        // A reached unsupported construct or a function with no definition
+        // refutes nothing, alone, with an unwinding failure or beside a
+        // should_panic harness's expected panic. Beside an ordinary failed
+        // assertion the refutation stands.
+        let clock = json!({"id":1,"status":"Failure","category":"unsupported_construct",
+            "description":"call to foreign \"C\" function `clock_gettime` is not currently supported by Kani"});
+        let undefined = json!({"id":1,"status":"Failure","category":"assertion",
+            "description":"Function `f` with missing definition is unreachable"});
+        let assertion = json!({"id":2,"status":"Failure","category":"assertion","description":"x"});
+        let unwinding = json!({"id":2,"status":"Failure","category":"unwind"});
+        let unsupported = Claim::NoClaim(NoClaim::Unsupported);
+        for checks in [
+            json!([clock.clone()]),
+            json!([undefined]),
+            json!([clock.clone(), unwinding]),
+        ] {
+            assert_eq!(
+                Claim::of_direct(&record(1, "FAILED", "Failure", &checks)),
+                unsupported
+            );
+        }
+        let with_panic = json!([clock.clone(), assertion.clone()]);
+        assert_eq!(
+            Claim::of_direct(&record(
+                1,
+                "FAILED (encountered failures other than panics, which were unexpected)",
+                "Failure",
+                &with_panic
+            )),
+            unsupported
+        );
+        assert_eq!(
+            Claim::of_direct(&record(1, "FAILED", "Failure", &with_panic)),
+            Claim::Counterexample
         );
         let mut killed = record(0, "SUCCESSFUL", "Success", &ok);
         killed.signal = Some(9);

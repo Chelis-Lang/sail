@@ -45,6 +45,8 @@ pub struct Context {
     /// One lock per project: runs in one project are serialised.
     locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     pub(super) jobs: Option<crate::job_clients::ReadClients>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(super) kani_history: crate::kani_tools::History,
 }
 
 impl Context {
@@ -56,6 +58,8 @@ impl Context {
             config,
             locks: Mutex::new(HashMap::new()),
             jobs: None,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            kani_history: crate::kani_tools::History::default(),
         }
     }
 
@@ -263,6 +267,9 @@ pub fn definitions() -> Value {
         list.extend(crate::proof_tools::definitions());
         #[cfg(unix)]
         list.extend(crate::runtime_tools::definitions());
+        // Kani tools exist only where the Kani backend does.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        list.extend(crate::kani_tools::definitions());
         crate::compact::add_schema(list);
     }
     definitions
@@ -276,6 +283,12 @@ pub fn call(
     args: &Map<String, Value>,
     cancel: &Cancel,
 ) -> Option<ToolResult> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    match name {
+        "kani_verify" => return Some(crate::kani_tools::verify(ctx, args, cancel)),
+        "kani_health" => return Some(crate::kani_tools::health(ctx, args)),
+        _ => {}
+    }
     let mut args = args.clone();
     let detail = match crate::compact::take_detail(name, &mut args) {
         Ok(detail) => detail,
@@ -996,7 +1009,7 @@ mod tests {
     /// ones never mention it.
     #[test]
     fn descriptions_mark_exactly_the_experimental_tools_and_options() {
-        let experimental_tools = ["fragility"];
+        let experimental_tools = ["fragility", "kani_verify", "kani_health"];
         let experimental_options = ["measure_fragility", "portfolio"];
         let definitions = definitions();
         let tools = definitions.as_array().cloned().unwrap_or_default();

@@ -39,7 +39,7 @@ The pilot number (18.5 s cold, 0.11 s warm on `arrayvec`) is weaker evidence tha
 |---|---|---|---|---|
 | **B0. Batch executor** | none | nothing | prerequisite: one shared build, then per-harness runs | parity with `cargo kani -j N` |
 | **L1. Closure receipts** | authenticated source closure of the harness's package, lockfile, config, tool payloads, argv, bounds | everything, including the build | unchanged reruns, reverts, untouched workspace crates, CI on docs-only PRs | 10–100× on those; 1.0× on an edit inside a single crate |
-| **L2. CBMC-boundary shim** | exact bytes of the GOTO file CBMC reads, argv, CBMC and solver binary identity | `goto-instrument` and CBMC | an edit in a crate where most harnesses do not reach the changed code; mutation campaigns | 2–5× on CBMC-bound projects; ≤1.5× where the build dominates |
+| **L2. CBMC-boundary shim** | exact bytes of the GOTO file CBMC reads, argv, CBMC and solver binary identity | CBMC | an edit in a crate where most harnesses do not reach the changed code; mutation campaigns | 2–5× on CBMC-bound projects; ≤1.5× where the build dominates |
 | **Signed CI tier** | L1 and L2 entries, ed25519-signed (ADR 0017) | as above, across machines | PR CI | CI reruns in seconds; PRs pay only for what they touch |
 | **Supervision and scheduling** | n/a | n/a | large suites on memory-bound runners | about 20% makespan (largest-first, #5043) and zero load-dependent flips |
 
@@ -128,11 +128,18 @@ Each runs in its own worktree under `.claude/worktrees/`, lands by PR, and ships
 | W3 | Kani corpus (`corpus/kani-corpus.toml`), `KaniRunRecord`, per-harness and per-check conformance beside `crates/sail-conformance`, fault-injection arm with fake `cbmc`, `sail-bench` cold, warm, edit, history-replay and CI-rerun arms | W0 | Fast tier Same over three rounds |
 | W4 | Batch execution on a shared target, `kani list` discovery, harness kinds as run modes, supervision and scheduler | W0, S1, S5, S6 | S1 threshold in product; injected OOM and timeout never yield success |
 | W5 | Kani fork with deterministic allocation names in a repository the owner creates for it; pinned fork runtime as a release asset like the Verus engine | S3 | Stock-versus-fork conformance on the corpus; determinism record |
-| W6 | L2 CBMC-boundary shim and exact-bytes store | W3, W4, W5 | S4's projection reproduced by product code on two projects, zero differences |
-| W7 | L1 input-closure authentication and `kani-v1` receipts (reusing `sail-verus/src/managed/` closure code and the ADR 0175 receipt store) | W3, W4 | Warm unchanged ≤1 s; a miss costs ≤5% |
-| W8 | Signed CI tier and GitHub Action for Kani | W6, W7 | Unchanged-PR rerun ≥20× on a fresh runner; tampered entry refused |
+| W6 | L2 CBMC-boundary shim and [exact CBMC result store](../decisions/0188-exact-cbmc-result-store.md) ([product replay](../validation/kani-result-store.md)) | W3, W4, W5 | S4's projection reproduced by product code on two projects, zero differences |
+| W7 | L1 input-closure authentication and [`kani-v1` receipts](../decisions/0189-kani-closure-receipts.md) ([native evidence](../validation/kani-receipts.md)) | W3, W4 | Warm unchanged ≤1 s; a miss costs ≤5% |
+| W8 | [Signed CI tier and GitHub Action for Kani](../decisions/0190-kani-signed-ci-receipts.md) ([qualification](../validation/kani-signed-ci.md)) | W6, W7 | Unchanged-PR rerun ≥20× on a fresh runner; tampered entry refused |
 | W9 | MCP tools, health for Kani (cost, peak memory, near-timeout, near-bound), consumer skill, `docs/kani.md` | W4 | Agent-loop bench row |
 | W10 | Release: performance matrix on the quiet pool, roadmap rewrite, changelog, known issues, Mac pins or a Linux-only statement | all | No row slower than stock unless listed as a failed gate |
+
+W9 status: unmet. The experimental `kani_verify` and `kani_health` tools,
+cost, peak-memory and near-timeout observations and the [Kani guide](../kani.md)
+are built, and a [native MCP edit loop](../validation/kani-mcp-health.md) passed.
+The near-bound indicator is not implemented (`unwind_headroom` is always null),
+no agent-loop row exists under `bench/` or in `docs/benchmarks.md`, and the
+consumer skill does not describe Kani while it is unadvertised.
 
 Corpus: fast tier `arrayvec`, `x86_64`, lading, zerocopy; standard s2n-quic, Firecracker (pins Kani 0.67, so a secondary pin), Hifitime; deep a verify-rust-std partition and gale (the one project with both Verus and Kani proofs).
 
@@ -148,7 +155,7 @@ Corpus: fast tier `arrayvec`, `x86_64`, lading, zerocopy; standard s2n-quic, Fir
 
 **After Kani, in order:**
 
-1. **SAT solver identity** (Kissat, CaDiCaL, MiniSat) inside the Kani key, with remembered-best and opt-in racing if S7 passes.
+1. **SAT solver identity** (Kissat, CaDiCaL, MiniSat) inside the exact CBMC key. The opt-in [remembered-best policy](../decisions/0192-kani-remembered-best.md) matched all 96 cases in the [native S7 gate](../validation/kani-solver-selection.md), with 18 alternative selections, all MiniSat; the Kissat replacement route has not run natively.
 2. **Bitwuzla, then cvc5, through CBMC's SMT path.** Needed for quantified harnesses with symbolic bounds; each is its own named backend with its own conformance. This is where cvc5 gets a real consumer, and it reuses the cvc5 runtime work already merged.
 3. **Concurrency: Loom.** Not the next backend; a spike-gated client of the Kani executor. See [Loom after Kani](loom-after-kani.md).
 4. **Creusot.** After cvc5 is a qualified multi-solver backend, driven through `why3find` first. See [Creusot after Kani](creusot-after-kani.md).
@@ -181,7 +188,7 @@ ADR numbers 0152–0156 are taken by the branch stack; new ones start at 0180.
 | 0187 | Kani fork for deterministic output, under ADR 0039's rules |
 | 0188 | CBMC-boundary shim and exact-bytes store |
 | 0189 | Input-closure authentication and `kani-v1` receipts |
-| 0190 | Signed shared and CI tier for Kani entries |
+| 0190 | [Signed Kani CI receipts](../decisions/0190-kani-signed-ci-receipts.md) for authenticated exact requests and closures |
 | 0191 | Fleet measurement method for Kani |
 | later | Opt-in solver race; SMT-through-CBMC backends; Loom ([record](loom-after-kani.md)); Creusot ([record](creusot-after-kani.md)) |
 

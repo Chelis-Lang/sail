@@ -12,7 +12,7 @@
 //! the harness no-claim. Once the real binary runs, the forwarding loop is
 //! plain reads and writes on the main thread; evidence is gathered beside it.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read as _, Seek as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::process::CommandExt as _;
@@ -22,9 +22,10 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256};
 
+use super::store::{self, Entry, Store};
 use super::{
-    Cgroup, Config, ENV_DIRECTORY, ENV_REAL_BIN, Memory, Output, RECORD_KIND, Record, records,
-    replace, unix_ms,
+    Cgroup, Config, ENV_DIRECTORY, ENV_REAL_BIN, Memory, Output, RECORD_KIND, Record, SolverPolicy,
+    StoreOutcome, StoreUse, records, replace, selection, unix_ms,
 };
 
 pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
@@ -36,18 +37,17 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
         return ExitCode::from(127);
     };
     let real = Path::new(&bin).join(tool);
-    let goto = args
-        .iter()
-        .filter_map(|arg| arg.to_str())
-        .find(|arg| {
-            #[allow(
-                clippy::case_sensitive_file_extension_comparisons,
-                reason = "Kani names every GOTO file with exactly `.out`"
-            )]
-            let goto = arg.ends_with(".out");
-            goto && std::fs::symlink_metadata(arg).is_ok_and(|metadata| metadata.is_file())
-        })
-        .map(PathBuf::from);
+    let regular =
+        |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file());
+    let goto = match (tool, store::argument_goto(args)) {
+        ("cbmc", Ok(goto)) => goto.filter(|path| regular(path)).map(Path::to_path_buf),
+        _ => args
+            .iter()
+            .filter_map(|arg| arg.to_str())
+            .map(Path::new)
+            .find(|path| path.extension() == Some(std::ffi::OsStr::new("out")) && regular(path))
+            .map(Path::to_path_buf),
+    };
     let (Some(goto), Some(directory)) = (goto, std::env::var_os(ENV_DIRECTORY)) else {
         return exec(&real, tool, args);
     };
@@ -57,10 +57,7 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
         version: 1,
         tool: tool.into(),
         pid: std::process::id(),
-        argv: args
-            .iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect(),
+        argv: copy_argv(args),
         goto_file: goto
             .canonicalize()
             .unwrap_or_else(|_| goto.clone())
@@ -70,12 +67,7 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
         supervised: true,
         ..Record::default()
     };
-    let mut digest = Sha256::new();
-    for arg in args {
-        digest.update(arg.as_encoded_bytes());
-        digest.update([0]);
-    }
-    record.argv_sha256 = format!("{:x}", digest.finalize());
+    record.argv_sha256 = argv_sha256(args);
     let path = records(&directory).join(format!("{tool}-{}.json", record.pid));
     match Session::prepare(tool, real.clone(), args, &directory, &path, record.clone()) {
         Ok(session) => session.run(),
@@ -89,6 +81,21 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
             exec(&real, tool, args)
         }
     }
+}
+
+fn copy_argv(args: &[OsString]) -> Vec<String> {
+    args.iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn argv_sha256(args: &[OsString]) -> String {
+    let mut digest = Sha256::new();
+    for arg in args {
+        digest.update(arg.as_encoded_bytes());
+        digest.update([0]);
+    }
+    format!("{:x}", digest.finalize())
 }
 
 fn exec(real: &Path, tool: &str, args: &[OsString]) -> ExitCode {
@@ -106,6 +113,7 @@ struct Session<'a> {
     program: PathBuf,
     real: PathBuf,
     args: &'a [OsString],
+    selected_args: Option<Vec<OsString>>,
     path: PathBuf,
     record: Record,
     config: Config,
@@ -115,6 +123,204 @@ struct Session<'a> {
     #[cfg(target_os = "linux")]
     home: Option<PathBuf>,
     ticket: Option<super::admission::Ticket>,
+    plan: Plan,
+}
+
+/// What the result store does for one process (ADR 0188).
+enum Plan {
+    /// Not used: anything but `cbmc`, no store in the run, or a reason.
+    Off(String),
+    /// Run the real `cbmc`, and store its run if it is clean and completed.
+    Miss {
+        store: Store,
+        key: String,
+        reason: Option<String>,
+    },
+    /// Replay a stored run instead of running `cbmc`.
+    Hit {
+        key: String,
+        entry: Box<Entry>,
+        output: Box<Output>,
+    },
+}
+
+/// Whether this process's standard output and error are the same file, so
+/// that their relative order would be observable.
+fn one_stream() -> bool {
+    match (
+        rustix::fs::fstat(std::io::stdout()),
+        rustix::fs::fstat(std::io::stderr()),
+    ) {
+        (Ok(out), Ok(err)) => out.st_dev == err.st_dev && out.st_ino == err.st_ino,
+        _ => true,
+    }
+}
+
+/// The store's plan for a `cbmc` process: a key, then a hit that fits this
+/// run's limits, or a miss. Any problem leaves the store out of this
+/// process, and the real binary runs as without a store.
+fn plan(
+    config: &Config,
+    args: &[OsString],
+    record: &Record,
+    deadline: Instant,
+    memory_delegated: bool,
+) -> Plan {
+    let Some(settings) = &config.store else {
+        return Plan::Off("the run does not use the store".into());
+    };
+    if record.fault_substituted {
+        return Plan::Off("fault injection".into());
+    }
+    if !memory_delegated {
+        return Plan::Off("memory delegation unavailable".into());
+    }
+    let Some(goto) = &record.goto_sha256 else {
+        return Plan::Off("the GOTO input could not be hashed".into());
+    };
+    if one_stream() {
+        return Plan::Off("standard output and standard error are one stream".into());
+    }
+    let path = std::env::var_os("PATH");
+    let solver = match store::solver(args, path.as_deref()) {
+        Ok(solver) => solver,
+        Err(reason) => return Plan::Off(reason),
+    };
+    if solver.starts_with("external-unique:") {
+        let Some(bin) = std::env::var_os(ENV_REAL_BIN) else {
+            return Plan::Off("the staged tool directory could not be established".into());
+        };
+        if !store::bundle_kissat(Path::new(&bin), path.as_deref())
+            .is_ok_and(|identity| identity == solver)
+        {
+            return Plan::Off(
+                "CBMC used an external solver outside the authenticated bundle".into(),
+            );
+        }
+    }
+    if let Some(choice) = &record.solver_choice
+        && choice.identity != solver
+    {
+        return Plan::Off("the selected solver identity changed before the run".into());
+    }
+    let key = store::key(settings, args, goto, &solver);
+    let store = match Store::open(settings) {
+        Ok(store) => store,
+        Err(reason) => return Plan::Off(format!("store unavailable: {reason}")),
+    };
+    let fits = |header: &store::Header| {
+        if config.solver_policy == Some(SolverPolicy::Measure)
+            && !selection::fresh(header, unix_ms())
+        {
+            return Err("the measurement is missing or too old".into());
+        }
+        if let Some(choice) = &record.solver_choice
+            && header.checks_sha256.as_deref() != Some(&choice.checks_sha256)
+        {
+            return Err("stored checks differ from the measured checks".into());
+        }
+        let remaining = u64::try_from(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
+        store::fits(
+            header,
+            config.harness_memory_max.min(config.budget),
+            remaining,
+            settings.harness_timeout_ms,
+        )
+    };
+    let Some(mut entry) = store.get(&key, deadline, |header| fits(header).is_ok()) else {
+        return Plan::Miss {
+            store,
+            key,
+            reason: None,
+        };
+    };
+    let candidate = cached_output(&mut entry, deadline, config.solver_policy.is_some())
+        .and_then(|output| fits(&entry.header).map(|()| output));
+    match candidate {
+        Ok(output) => Plan::Hit {
+            key,
+            entry: Box::new(entry),
+            output: Box::new(output),
+        },
+        Err(reason) => Plan::Miss {
+            store,
+            key,
+            reason: Some(reason),
+        },
+    }
+}
+
+/// Validate the already authenticated bytes without risking the forwarder.
+fn cached_output(entry: &mut Entry, deadline: Instant, detailed: bool) -> Result<Output, String> {
+    let input = entry
+        .stdout
+        .try_clone()
+        .map_err(|error| error.to_string())?;
+    let mut output = super::output::isolated(input, deadline, detailed)?;
+    entry.stdout.rewind().map_err(|error| error.to_string())?;
+    if !output.complete
+        || !matches!(
+            (output.cprover_status.as_deref(), entry.header.exit_code),
+            (Some("success"), 0) | (Some("failure"), 10)
+        )
+    {
+        return Err("stored CBMC output and exit do not agree".into());
+    }
+    if detailed && output.checks_sha256 != entry.header.checks_sha256 {
+        return Err("stored per-check fingerprint does not match the bytes".into());
+    }
+    output.bytes = entry.header.stdout_bytes;
+    output.sha256.clone_from(&entry.header.stdout_sha256);
+    Ok(output)
+}
+
+/// Why a finished real run may not be stored, if it may not: every clause of
+/// ADR 0182's clean evidence the stand-in can see, a completed CBMC status,
+/// and a GOTO input unchanged since the key was made.
+fn storable(record: &Record, goto_now: Option<&str>) -> Result<(), String> {
+    if !record.supervised || !record.unsupervised.is_empty() {
+        return Err("supervision was incomplete".into());
+    }
+    if record.fault_substituted {
+        return Err("fault injection".into());
+    }
+    if record.deadline_fired {
+        return Err("Sail's deadline fired".into());
+    }
+    if let Some(signal) = record.signal {
+        return Err(format!("terminated by signal {signal}"));
+    }
+    let code = record.exit_code.ok_or("exit status not observed")?;
+    if record.memory == Some(Memory::Cgroup)
+        && (record.oom_events != Some(0) || record.oom_kill_events != Some(0))
+    {
+        return Err("memory events not clean".into());
+    }
+    if record.leftover_processes != Some(0) {
+        return Err("processes were left behind or not observed".into());
+    }
+    let output = record.output.as_ref().ok_or("output not observed")?;
+    if !output.complete {
+        return Err("output incomplete".into());
+    }
+    if !matches!(
+        (output.cprover_status.as_deref(), code),
+        (Some("success"), 0) | (Some("failure"), 10)
+    ) {
+        return Err("CBMC status and exit do not agree".into());
+    }
+    if record.memory != Some(Memory::Cgroup) || record.memory_peak_bytes.is_none() {
+        return Err("peak memory not observed".into());
+    }
+    if goto_now.is_none() || goto_now != record.goto_sha256.as_deref() {
+        return Err("the GOTO input changed during the run".into());
+    }
+    Ok(())
 }
 
 fn store(path: &Path, record: &Record) -> Result<(), String> {
@@ -140,6 +346,86 @@ fn hash(path: &Path) -> Option<String> {
 fn instant_of(unix: u64) -> Instant {
     let now = unix_ms();
     Instant::now() + Duration::from_millis(unix.saturating_sub(now))
+}
+
+fn original_arguments(record: &mut Record, args: &[OsString]) {
+    if record.solver_choice.take().is_some() {
+        record.argv = copy_argv(args);
+        record.argv_sha256 = argv_sha256(args);
+    }
+}
+
+fn plan_solver(
+    args: &[OsString],
+    record: &mut Record,
+    choice: Option<(Vec<OsString>, super::SolverChoice)>,
+    mut plan: impl FnMut(&[OsString], &Record) -> Plan,
+) -> (Option<Vec<OsString>>, Plan) {
+    if let Some((chosen, choice)) = choice {
+        record.argv = copy_argv(&chosen);
+        record.argv_sha256 = argv_sha256(&chosen);
+        record.solver_choice = Some(choice);
+        let selected_plan = plan(&chosen, record);
+        if !matches!(selected_plan, Plan::Off(_)) {
+            return (Some(chosen), selected_plan);
+        }
+        original_arguments(record, args);
+    }
+    (None, plan(args, record))
+}
+
+fn plan_cbmc(
+    config: &Config,
+    args: &[OsString],
+    record: &mut Record,
+    real: &Path,
+    deadline: Instant,
+    memory_delegated: bool,
+) -> (Option<Vec<OsString>>, Plan) {
+    if memory_delegated && config.solver_policy == Some(SolverPolicy::Select) {
+        let choice = real
+            .parent()
+            .and_then(|bin| selection::choose(config, args, record, bin, deadline));
+        return plan_solver(args, record, choice, |args, record| {
+            plan(config, args, record, deadline, memory_delegated)
+        });
+    }
+    (None, plan(config, args, record, deadline, memory_delegated))
+}
+
+fn check_selected_binding(
+    record: &mut Record,
+    args: &[OsString],
+    real: &Path,
+    path: Option<&OsStr>,
+) {
+    let Some(choice) = record.solver_choice.as_ref() else {
+        return;
+    };
+    let solver = real
+        .parent()
+        .and_then(|bin| selection::pinned_solver(&choice.name, args, bin, path));
+    let error = if solver.as_deref() != Some(choice.identity.as_str())
+        || record.argv_sha256 != argv_sha256(args)
+    {
+        "the selected solver identity or argv changed during the run"
+    } else {
+        let digest = store::argument_goto(args)
+            .ok()
+            .flatten()
+            .filter(|input| {
+                std::fs::symlink_metadata(input).is_ok_and(|metadata| metadata.is_file())
+            })
+            .and_then(|input| input.canonicalize().ok())
+            .filter(|input| input == Path::new(&record.goto_file))
+            .and_then(|input| hash(&input));
+        if digest.is_some() && digest == record.goto_sha256 {
+            return;
+        }
+        "the selected solver's positional GOTO input changed during the run"
+    };
+    record.supervised = false;
+    record.unsupervised.push(format!("SAIL6381: {error}"));
 }
 
 impl<'a> Session<'a> {
@@ -169,6 +455,40 @@ impl<'a> Session<'a> {
             program = PathBuf::from(substitute);
             record.fault_substituted = true;
         }
+        let memory_delegated = matches!(cgroup, Cgroup::Delegated { .. });
+        let (selected_args, plan) = if tool == "cbmc" {
+            plan_cbmc(
+                &config,
+                args,
+                &mut record,
+                &real,
+                deadline,
+                memory_delegated,
+            )
+        } else {
+            (None, Plan::Off(String::new()))
+        };
+        if let Plan::Hit { entry, .. } = &plan {
+            // A replay starts no process: no leaf and no memory admission.
+            record.memory = Some(entry.header.memory);
+            return Ok(Self {
+                tool,
+                program,
+                real,
+                args,
+                selected_args,
+                path: path.to_path_buf(),
+                record,
+                config,
+                deadline,
+                #[cfg(target_os = "linux")]
+                leaf: None,
+                #[cfg(target_os = "linux")]
+                home: None,
+                ticket: None,
+                plan,
+            });
+        }
         #[cfg(target_os = "linux")]
         let (leaf, home) = match &cgroup {
             Cgroup::Delegated { root } => {
@@ -196,6 +516,7 @@ impl<'a> Session<'a> {
             program,
             real,
             args,
+            selected_args,
             path: path.to_path_buf(),
             record,
             config,
@@ -205,6 +526,7 @@ impl<'a> Session<'a> {
             #[cfg(target_os = "linux")]
             home,
             ticket: None,
+            plan,
         };
         if tool == "cbmc" {
             session.admit(directory)?;
@@ -233,13 +555,17 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    fn command(&self) -> Command {
+    fn actual_args(&self) -> &[OsString] {
+        self.selected_args.as_deref().unwrap_or(self.args)
+    }
+
+    fn command(&self, stderr: Stdio) -> Command {
         let mut command = Command::new(&self.program);
         command
             .arg0(self.tool)
-            .args(self.args)
+            .args(self.actual_args())
             .stdin(Stdio::inherit())
-            .stderr(Stdio::inherit())
+            .stderr(stderr)
             .stdout(if self.tool == "cbmc" {
                 Stdio::piped()
             } else {
@@ -253,11 +579,11 @@ impl<'a> Session<'a> {
 
     /// Start the real binary inside its leaf. The stand-in enters the leaf,
     /// spawns, and leaves it again, so the leaf holds only the tool.
-    fn spawn(&mut self) -> std::io::Result<Child> {
+    fn spawn(&mut self, stderr: Stdio) -> std::io::Result<Child> {
         #[cfg(target_os = "linux")]
         if let (Some(leaf), Some(home)) = (&self.leaf, &self.home) {
             super::cgroup::enter(&leaf.path, 0)?;
-            let child = self.command().spawn();
+            let child = self.command(stderr).spawn();
             if let Err(error) = super::cgroup::enter(home, 0) {
                 self.record.supervised = false;
                 self.record.unsupervised.push(format!(
@@ -284,19 +610,32 @@ impl<'a> Session<'a> {
                 },
             );
         }
-        self.command().spawn()
+        self.command(stderr).spawn()
     }
 
     fn run(mut self) -> ExitCode {
+        if matches!(self.plan, Plan::Hit { .. }) {
+            return self.replay();
+        }
         if Instant::now() >= self.deadline || self.ticket.is_none() && self.tool == "cbmc" {
             // The deadline passed before the process could start.
             self.record.deadline_fired = true;
-            return self.finish(None);
+            return self.finish(None, None);
         }
-        let mut child = match self.spawn() {
+        // Only interpose on stderr after establishing a reader. A failed
+        // optional cache relay leaves the real tool's stderr inherited.
+        let collect = matches!(self.plan, Plan::Miss { .. });
+        let capture = collect.then(stderr_capture).flatten();
+        let (stderr, errors) = capture.map_or_else(
+            || (Stdio::inherit(), None),
+            |(writer, relay)| (Stdio::from(writer), Some(relay)),
+        );
+        let started = Instant::now();
+        let mut child = match self.spawn(stderr) {
             Ok(child) => child,
             Err(error) => {
                 self.record.supervised = false;
+                original_arguments(&mut self.record, self.args);
                 self.record
                     .unsupervised
                     .push(format!("cannot start {}: {error}", self.program.display()));
@@ -317,24 +656,170 @@ impl<'a> Session<'a> {
         };
         let monitor = std::thread::Builder::new()
             .name("watch".into())
-            .spawn(move || observer.watch(child));
+            .spawn(move || (observer.watch(child), started.elapsed()));
         let forwarded = stdout.map(|stdout| forward(stdout, &self.path.with_extension("stdout")));
         let joined = match monitor {
             Ok(handle) => handle.join().ok(),
             Err(_) => None,
         };
-        let Some(watched) = joined else {
+        let Some((watched, elapsed)) = joined else {
             self.record.supervised = false;
             self.record
                 .unsupervised
                 .push("the process could not be watched".into());
-            return self.finish(None);
+            return self.finish(None, None);
         };
+        if self.tool == "cbmc" && self.config.solver_policy.is_some() {
+            self.record.measured_cbmc_ms = u64::try_from(elapsed.as_millis()).ok();
+        }
         self.record.deadline_fired = watched.deadline_fired;
         self.record.leftover_processes = watched.leftovers;
         self.record.memory_peak_bytes = watched.peak;
-        self.record.output = forwarded.map(|forwarded| forwarded.analyse(self.deadline));
-        self.finish(watched.status)
+        let (output, captured) = forwarded.map_or((None, None), |forwarded| {
+            let detailed = self.config.capture_checks || self.config.solver_policy.is_some();
+            let (output, captured) = forwarded.analyse(self.deadline, collect, detailed);
+            (Some(output), captured)
+        });
+        let errors = errors.and_then(|relay| relay.join().ok().flatten());
+        self.record.output = output;
+        self.finish(watched.status, captured.zip(errors))
+    }
+
+    fn check_selected_binding(&mut self) {
+        if let Some(args) = &self.selected_args {
+            check_selected_binding(
+                &mut self.record,
+                args,
+                &self.real,
+                std::env::var_os("PATH").as_deref(),
+            );
+        }
+    }
+
+    /// Replay a stored run: its exact standard output and error bytes and
+    /// its exit status. The record says so, and is judged by the same rule
+    /// as a real run's, from the replayed bytes.
+    fn replay(mut self) -> ExitCode {
+        let Plan::Hit {
+            key,
+            mut entry,
+            output,
+        } = std::mem::replace(&mut self.plan, Plan::Off(String::new()))
+        else {
+            return self.finish(None, None);
+        };
+        let mut output = *output;
+        {
+            let mut sink = std::io::stdout().lock();
+            let forwarded = std::io::copy(&mut entry.stdout, &mut sink)
+                .and_then(|bytes| sink.flush().map(|()| bytes));
+            output.forwarded = forwarded.ok() == Some(entry.header.stdout_bytes);
+        }
+        let errors = {
+            let mut sink = std::io::stderr().lock();
+            std::io::copy(&mut entry.stderr, &mut sink)
+                .and_then(|bytes| sink.flush().map(|()| bytes))
+        };
+        output.complete &= output.forwarded;
+        if errors.ok() != Some(entry.header.stderr_bytes) {
+            output.complete = false;
+            output
+                .problems
+                .push("the stored standard error could not be written".into());
+        }
+        let header = &entry.header;
+        let record = &mut self.record;
+        record.output = Some(output);
+        record.memory = Some(header.memory);
+        if header.memory == Memory::Cgroup {
+            record.oom_events = Some(0);
+            record.oom_kill_events = Some(0);
+        }
+        record.memory_peak_bytes = Some(header.peak_bytes);
+        record.leftover_processes = Some(0);
+        record.exit_code = Some(header.exit_code);
+        record.ended_unix_ms = Some(unix_ms());
+        record.store = Some(StoreUse {
+            key: Some(key),
+            outcome: StoreOutcome::Replayed,
+            reason: None,
+            stored_unix_ms: Some(header.created_unix_ms),
+            stored_cbmc_ms: Some(header.cbmc_ms),
+        });
+        self.check_selected_binding();
+        let _ = store(&self.path, &finished(self.record.clone()));
+        ExitCode::from(u8::try_from(header.exit_code & 0xff).unwrap_or(1))
+    }
+
+    /// The store's part once the real run's record is final: store a clean,
+    /// completed run; record why not otherwise.
+    fn keep(&mut self, captured: Option<(std::fs::File, Vec<u8>)>) {
+        let plan = std::mem::replace(&mut self.plan, Plan::Off(String::new()));
+        let use_of = |key, outcome, reason| StoreUse {
+            key,
+            outcome,
+            reason,
+            stored_unix_ms: None,
+            stored_cbmc_ms: None,
+        };
+        self.record.store = match plan {
+            Plan::Off(reason) if self.tool == "cbmc" => {
+                Some(use_of(None, StoreOutcome::Off, Some(reason)))
+            }
+            Plan::Off(_) | Plan::Hit { .. } => None,
+            Plan::Miss { store, key, reason } => {
+                let kept = captured
+                    .ok_or_else(|| "the output was not captured whole".to_owned())
+                    .and_then(|(stdout, stderr)| {
+                        if !selection::checks_agree(&self.record) {
+                            return Err(
+                                "actual CBMC checks differ from the prior measurement".into()
+                            );
+                        }
+                        // Selected bindings were rechecked independently of capture.
+                        let goto_now = if self.record.solver_choice.is_some() {
+                            self.record.goto_sha256.clone()
+                        } else {
+                            hash(Path::new(&self.record.goto_file))
+                        };
+                        storable(&self.record, goto_now.as_deref())?;
+                        let settings =
+                            self.config.store.as_ref().ok_or("store settings missing")?;
+                        let args = self.actual_args();
+                        let solver = self.record.solver_choice.as_ref().map_or_else(
+                            || store::solver(args, std::env::var_os("PATH").as_deref()),
+                            |choice| Ok(choice.identity.clone()),
+                        )?;
+                        if store::key(
+                            settings,
+                            args,
+                            goto_now.as_deref().unwrap_or_default(),
+                            &solver,
+                        ) != key
+                        {
+                            return Err("the solver identity changed during the run".into());
+                        }
+                        let header = store::Header::completed(key.clone(), &self.record, &stderr)
+                            .ok_or("stored process observation was incomplete")?;
+                        if self.config.solver_policy == Some(SolverPolicy::Measure)
+                            && !selection::fresh(&header, unix_ms())
+                        {
+                            return Err(
+                                "a complete nonzero CBMC measurement was not observed".into()
+                            );
+                        }
+                        store.put(&header, stdout, stderr.as_slice(), self.deadline)
+                    });
+                Some(match kept {
+                    Ok(()) => use_of(Some(key), StoreOutcome::Stored, reason),
+                    Err(why) => use_of(
+                        Some(key),
+                        StoreOutcome::NotStored,
+                        Some(reason.map_or(why.clone(), |reason| format!("{reason}; {why}"))),
+                    ),
+                })
+            }
+        };
     }
 
     #[cfg(target_os = "linux")]
@@ -345,7 +830,11 @@ impl<'a> Session<'a> {
         }
     }
 
-    fn finish(mut self, status: Option<ExitStatus>) -> ExitCode {
+    fn finish(
+        mut self,
+        status: Option<ExitStatus>,
+        captured: Option<(std::fs::File, Vec<u8>)>,
+    ) -> ExitCode {
         use std::os::unix::process::ExitStatusExt as _;
         #[cfg(target_os = "linux")]
         if let Some(leaf) = &self.leaf {
@@ -361,6 +850,10 @@ impl<'a> Session<'a> {
         self.record.exit_code = status.and_then(|status| status.code());
         self.record.signal = status.and_then(|status| status.signal());
         self.record.ended_unix_ms = Some(unix_ms());
+        if status.is_some() {
+            self.check_selected_binding();
+        }
+        self.keep(captured);
         let _ = store(&self.path, &finished(self.record.clone()));
         match (self.record.exit_code, self.record.signal) {
             (Some(code), _) => ExitCode::from(u8::try_from(code & 0xff).unwrap_or(1)),
@@ -442,16 +935,36 @@ fn forward(mut stdout: std::process::ChildStdout, path: &Path) -> Forwarded {
 impl Forwarded {
     /// Start the parser only after the observer has reaped the tool and
     /// cleaned up its descendants.
-    fn analyse(self, deadline: Instant) -> Output {
+    fn analyse(
+        self,
+        deadline: Instant,
+        collect: bool,
+        detailed: bool,
+    ) -> (Output, Option<std::fs::File>) {
         let Self { mut output, copy } = self;
-        let evidence = if let Some(mut copy) = copy {
-            copy.rewind()
+        let (evidence, kept) = if let Some(mut copy) = copy {
+            let evidence = copy
+                .rewind()
+                .and_then(|()| copy.try_clone())
                 .map_err(|error| format!("cannot read the private output copy: {error}"))
-                .and_then(|()| super::output::isolated(copy, deadline))
+                .and_then(|file| super::output::isolated(file, deadline, detailed));
+            let kept =
+                if collect && output.ended && evidence.as_ref().is_ok_and(|parsed| parsed.complete)
+                {
+                    // The same unlinked spool used by the parser. A cache
+                    // allocation or read failure cannot change the stream.
+                    copy.rewind().ok().map(|()| copy)
+                } else {
+                    None
+                };
+            (evidence, kept)
         } else {
-            Err("the private output copy could not be written".to_owned())
+            (
+                Err("the private output copy could not be written".to_owned()),
+                None,
+            )
         };
-        match evidence {
+        let output = match evidence {
             Ok(parsed) => Output {
                 bytes: output.bytes,
                 sha256: output.sha256,
@@ -464,8 +977,59 @@ impl Forwarded {
                 output.problems.push(problem);
                 output
             }
+        };
+        (output, kept)
+    }
+}
+
+/// Keep cache capture allocation optional. Exhausting the capture budget or
+/// memory does not stop forwarding the live stream.
+fn retain_bytes(kept: &mut Option<Vec<u8>>, bytes: &[u8]) {
+    if let Some(buffer) = kept.as_mut() {
+        if (buffer.len() as u64).saturating_add(bytes.len() as u64) > 64 << 20
+            || buffer.try_reserve(bytes.len()).is_err()
+        {
+            *kept = None;
+        } else {
+            buffer.extend_from_slice(bytes);
         }
     }
+}
+
+/// Start optional stderr capture before starting the real tool.
+fn stderr_capture() -> Option<(
+    std::io::PipeWriter,
+    std::thread::JoinHandle<Option<Vec<u8>>>,
+)> {
+    let (reader, writer) = std::io::pipe().ok()?;
+    let handle = std::thread::Builder::new()
+        .name("stderr".into())
+        .spawn(move || relay(reader))
+        .ok()?;
+    Some((writer, handle))
+}
+
+/// Copy the tool's standard error to the driver unchanged and keep it for
+/// the store. `None` when a write failed or it exceeded the entry bound; the
+/// stream is still drained, so the tool never blocks on it.
+fn relay(mut stderr: std::io::PipeReader) -> Option<Vec<u8>> {
+    let mut kept = Some(Vec::new());
+    let mut sink = std::io::stderr();
+    let mut buffer = vec![0_u8; 1 << 16];
+    loop {
+        let count = match stderr.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        let bytes = &buffer[..count];
+        if sink.write_all(bytes).is_err() {
+            kept = None;
+        }
+        retain_bytes(&mut kept, bytes);
+    }
+    kept
 }
 
 /// How often the observer samples a process's resident size.
@@ -667,5 +1231,213 @@ mod tests {
         let watched = observer.watch(child);
         assert!(watched.deadline_fired);
         Ok(())
+    }
+
+    type Change = Box<dyn Fn(&mut Record)>;
+
+    fn clean_run() -> Record {
+        Record {
+            tool: "cbmc".into(),
+            supervised: true,
+            memory: Some(Memory::Cgroup),
+            exit_code: Some(10),
+            oom_events: Some(0),
+            oom_kill_events: Some(0),
+            memory_peak_bytes: Some(1 << 20),
+            leftover_processes: Some(0),
+            goto_sha256: Some("g".into()),
+            output: Some(Output {
+                complete: true,
+                cprover_status: Some("failure".into()),
+                ..Output::default()
+            }),
+            ..Record::default()
+        }
+    }
+
+    fn minisat_choice() -> super::super::SolverChoice {
+        super::super::SolverChoice {
+            name: "minisat".into(),
+            identity: "builtin:default".into(),
+            measurement_key: "candidate".into(),
+            baseline_key: "baseline".into(),
+            checks_sha256: "checks".into(),
+        }
+    }
+
+    #[test]
+    fn a_refused_selection_replans_and_restores_the_ordinary_invocation() {
+        let original = ["--sat-solver", "cadical", "harness.out"].map(OsString::from);
+        let selected = vec![OsString::from("harness.out")];
+        let mut record = clean_run();
+        record.argv = copy_argv(&original);
+        record.argv_sha256 = argv_sha256(&original);
+        let mut tried = Vec::new();
+        let (chosen, plan) = plan_solver(
+            &original,
+            &mut record,
+            Some((selected.clone(), minisat_choice())),
+            |args, record| {
+                tried.push(args.to_vec());
+                assert_eq!(record.argv, copy_argv(args));
+                assert_eq!(record.argv_sha256, argv_sha256(args));
+                let expected = if args == selected {
+                    assert_eq!(record.solver_choice.as_ref(), Some(&minisat_choice()));
+                    "selected route refused"
+                } else {
+                    assert_eq!(record.solver_choice, None);
+                    "ordinary plan"
+                };
+                Plan::Off(expected.into())
+            },
+        );
+        assert_eq!(tried, [selected, original.to_vec()]);
+        assert!(chosen.is_none());
+        assert!(matches!(plan, Plan::Off(reason) if reason == "ordinary plan"));
+        assert_eq!(record.argv, copy_argv(&original));
+        assert_eq!(record.argv_sha256, argv_sha256(&original));
+        assert_eq!(record.solver_choice, None);
+    }
+
+    #[test]
+    fn selected_completion_refuses_route_or_goto_drift_without_touching_output()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "sail-kani-selection-binding-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root)?;
+        let input = root.join("harness.out");
+        std::fs::write(&input, b"original program")?;
+        let args = [OsString::from("--json-ui"), input.as_os_str().into()];
+        let real = root.join("bin/cbmc");
+        let original = Record {
+            argv: copy_argv(&args),
+            argv_sha256: argv_sha256(&args),
+            goto_file: input.canonicalize()?.to_string_lossy().into_owned(),
+            goto_sha256: hash(&input),
+            solver_choice: Some(minisat_choice()),
+            ..clean_run()
+        };
+        assert!(original.goto_sha256.is_some());
+
+        let mut checked = original.clone();
+        check_selected_binding(&mut checked, &args, &real, None);
+        assert!(checked.supervised);
+
+        let mut drifted = original.clone();
+        let changed = ["--sat-solver".into(), "cadical".into(), args[1].clone()];
+        check_selected_binding(&mut drifted, &changed, &real, None);
+        assert_eq!(
+            drifted.unsupervised,
+            ["SAIL6381: the selected solver identity or argv changed during the run"]
+        );
+        assert!(!drifted.supervised);
+        assert_eq!(drifted.exit_code, original.exit_code);
+        assert_eq!(drifted.output, original.output);
+
+        std::fs::write(&input, b"changed program")?;
+        let mut drifted = original.clone();
+        check_selected_binding(&mut drifted, &args, &real, None);
+        assert_eq!(
+            drifted.unsupervised,
+            ["SAIL6381: the selected solver's positional GOTO input changed during the run"]
+        );
+        assert!(!drifted.supervised);
+        assert!(storable(&drifted, drifted.goto_sha256.as_deref()).is_err());
+        assert_eq!(drifted.exit_code, original.exit_code);
+        assert_eq!(drifted.output, original.output);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_clean_completed_run_is_stored() {
+        assert_eq!(storable(&clean_run(), Some("g")), Ok(()));
+        let mut changes: Vec<Change> = vec![
+            Box::new(|r| r.supervised = false),
+            Box::new(|r| r.unsupervised.push("x".into())),
+            Box::new(|r| r.fault_substituted = true),
+            Box::new(|r| r.deadline_fired = true),
+            Box::new(|r| r.signal = Some(9)),
+            Box::new(|r| r.exit_code = None),
+            Box::new(|r| r.exit_code = Some(6)),
+            Box::new(|r| r.exit_code = Some(0)),
+            Box::new(|r| r.oom_events = Some(1)),
+            Box::new(|r| r.oom_kill_events = Some(1)),
+            Box::new(|r| r.oom_events = None),
+            Box::new(|r| r.leftover_processes = Some(1)),
+            Box::new(|r| r.leftover_processes = None),
+            Box::new(|r| r.memory_peak_bytes = None),
+            Box::new(|r| r.output = None),
+            Box::new(|r| {
+                if let Some(output) = r.output.as_mut() {
+                    output.complete = false;
+                }
+            }),
+            Box::new(|r| r.goto_sha256 = None),
+        ];
+        for (index, change) in changes.drain(..).enumerate() {
+            let mut record = clean_run();
+            change(&mut record);
+            assert!(storable(&record, Some("g")).is_err(), "change {index}");
+        }
+        // The GOTO input must be the bytes the key was made from.
+        assert!(storable(&clean_run(), Some("other")).is_err());
+        assert!(storable(&clean_run(), None).is_err());
+        // Without memory supervision the kernel's kill is a signal, refused above.
+        let mut plain = clean_run();
+        plain.memory = Some(Memory::Unavailable);
+        plain.oom_events = None;
+        plain.oom_kill_events = None;
+        assert!(storable(&plain, Some("g")).is_err());
+    }
+
+    #[test]
+    fn the_store_is_never_planned_for_faults_or_runs_without_it() {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let config = Config {
+            kind: super::super::CONFIG_KIND.into(),
+            version: 1,
+            deadline_unix_ms: 0,
+            harness_memory_max: 1 << 30,
+            budget: 1 << 30,
+            headroom_percent: 115,
+            priors: std::collections::BTreeMap::new(),
+            fault_substitute: None,
+            solver_policy: None,
+            capture_checks: false,
+            store: None,
+        };
+        let args = [OsString::from("--json-ui")];
+        assert!(matches!(
+            plan(&config, &args, &clean_run(), deadline, true),
+            Plan::Off(_)
+        ));
+        let mut with_store = config;
+        with_store.store = Some(store::Settings {
+            root: "/nonexistent/store".into(),
+            namespace: "default".into(),
+            tools: "t".into(),
+            max_bytes: 1 << 30,
+            harness_timeout_ms: None,
+        });
+        let mut faulty = clean_run();
+        faulty.fault_substituted = true;
+        assert!(matches!(
+            plan(&with_store, &args, &faulty, deadline, true),
+            Plan::Off(_)
+        ));
+        let mut unhashed = clean_run();
+        unhashed.goto_sha256 = None;
+        assert!(matches!(
+            plan(&with_store, &args, &unhashed, deadline, true),
+            Plan::Off(_)
+        ));
+        let smt = [OsString::from("--smt2")];
+        assert!(matches!(
+            plan(&with_store, &smt, &clean_run(), deadline, true),
+            Plan::Off(_)
+        ));
     }
 }
