@@ -323,6 +323,7 @@ fn a_replayed_result_carries_store_provenance() -> Result<(), Box<dyn std::error
             backend: sail_api::bounded::Backend::Kani,
             kind: sail_api::bounded::SubjectKind::Harness,
             id: "h".into(),
+            namespace: None,
         },
         outcome: Outcome::Success,
         tier: Some(Tier::Bounded),

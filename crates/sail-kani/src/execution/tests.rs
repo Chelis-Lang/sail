@@ -15,6 +15,7 @@ fn receipt_provenance_wraps_an_original_cbmc_store_record() -> Result<(), Box<dy
             backend: Backend::Kani,
             kind: SubjectKind::Harness,
             id: "fixture::property".into(),
+            namespace: None,
         },
         outcome: Outcome::Success,
         tier: Outcome::Success.tier(),
@@ -627,6 +628,7 @@ fn replay_attempt(directory: PathBuf, hit: bool) -> Attempt<'static> {
             crate::receipts::Prepared::ineligible("live")
         },
         prepared: None,
+        unwind: crate::UnwindSettings::argument(None),
         project: directory.clone(),
         cargo_home: directory.clone(),
         discovered: None,
@@ -720,6 +722,7 @@ fn choice(name: &str, identity: &str) -> crate::supervise::SolverChoice {
 fn observed(solver: &str) -> Observation {
     Observation {
         harness: "h".into(),
+        crate_name: "pkg".into(),
         outcome: crate::Outcome::BoundedSuccess,
         evidence_tier: None,
         check_counts: BTreeMap::new(),
@@ -931,6 +934,7 @@ fn a_replayed_batch_with_a_non_receiptable_harness_is_refused()
     let harness = |observation: Result<Observation, crate::Error>| Checked {
         decoded: crate::Harness {
             name: "h".into(),
+            crate_name: "pkg".into(),
             native_status: "Success".into(),
             native_exit_status: None,
             duration_ms: None,
@@ -947,6 +951,7 @@ fn a_replayed_batch_with_a_non_receiptable_harness_is_refused()
         },
         replayed: true,
         receipt_provenance: Some(Provenance::ReceiptLocal),
+        unwind: crate::UnwindSettings::argument(None),
     };
     let batch = |harnesses| Batch {
         directory: root.clone(),
@@ -959,18 +964,11 @@ fn a_replayed_batch_with_a_non_receiptable_harness_is_refused()
     };
     // No harness is vacuously acceptable; a harness without an admitted
     // result, or without a supervised solver route, is not.
-    assert!(accept_batch(&batch(Vec::new()), None, &run).is_ok());
-    assert!(
-        accept_batch(
-            &batch(vec![harness(Err(crate::refuse("no result")))]),
-            None,
-            &run
-        )
-        .is_err()
-    );
+    assert!(accept_batch(&batch(Vec::new()), &run).is_ok());
+    assert!(accept_batch(&batch(vec![harness(Err(crate::refuse("no result")))]), &run).is_err());
     let (exit, stdout, export) = recorded("solver_cadical")?;
     let observation = crate::decode("harnesses::solver_cadical", exit, &stdout, &export)?;
-    assert!(accept_batch(&batch(vec![harness(Ok(observation))]), None, &run).is_err());
+    assert!(accept_batch(&batch(vec![harness(Ok(observation))]), &run).is_err());
     Ok(())
 }
 
@@ -1016,12 +1014,13 @@ fn a_replayed_harness_without_its_supervised_route_is_refused()
         cgroup: None,
         store: StoreSummary::default(),
         receipt: Status::Off,
+        unwind: crate::UnwindSettings::argument(None),
     };
     // The evidence itself is admitted; only the route is missing.
-    captured.bounded_evidence(None)?;
+    captured.bounded_evidence()?;
     let run = Supervision::load(&root.join("supervision"));
     assert!(
-        accept_single(&captured, None, &run)
+        accept_single(&captured, &run)
             .is_err_and(|reason| reason.contains("solver route disagrees"))
     );
     Ok(())
@@ -1126,6 +1125,82 @@ fn randomize_layout_runs_live_in_default_mode() -> Result<(), Box<dyn std::error
     assert!(matches!(receipts_refused(&request), Status::Off));
     let policy = (crate::supervise::SolverPolicy::Select, "manifest");
     assert!(store_settings(&request, Some(policy), 1 << 30, 1 << 30).is_some());
+    std::fs::remove_dir_all(project)?;
+    Ok(())
+}
+
+/// The evidence's unwind settings follow the driver: the manifest's Kani
+/// flags under Sail's `--unwind`, and nothing Sail cannot read (#854).
+#[test]
+fn unwind_settings_follow_the_manifest_kani_flags() -> Result<(), Box<dyn std::error::Error>> {
+    use sail_api::bounded::BoundSource::{Argument, Configuration};
+    let project = directory()?;
+    let manifest = project.join("Cargo.toml");
+    let with = |text: &str, argument: Option<u32>| -> std::io::Result<crate::UnwindSettings> {
+        std::fs::write(&manifest, text)?;
+        Ok(super::unwind_settings(&project, argument))
+    };
+    let known = |unwind, default_unwind| crate::UnwindSettings {
+        unwind,
+        default_unwind,
+        established: true,
+    };
+    assert_eq!(with("[package]\nname = \"p\"\n", None)?, known(None, None));
+    assert_eq!(
+        with("[package]\nname = \"p\"\n", Some(4))?,
+        known(Some((4, Argument)), None)
+    );
+    // All three tables, `[kani.flags]` over the package's over the workspace's.
+    assert_eq!(
+        with(
+            "[workspace.metadata.kani.flags]\nunwind = \"2\"\ndefault-unwind = \"9\"\n\
+             [package.metadata.kani.flags]\nunwind = \"5\"\n",
+            None
+        )?,
+        known(Some((5, Configuration)), Some(9))
+    );
+    assert_eq!(
+        with(
+            "[package.metadata.kani.flags]\nunwind = \"5\"\n[kani.flags]\nunwind = [\"6\", \"7\"]\n",
+            None
+        )?,
+        known(Some((7, Configuration)), None)
+    );
+    assert_eq!(
+        with("[kani.flags]\ndefault-unwind = \"3\"\n", None)?,
+        known(None, Some(3))
+    );
+    // Sail's `--unwind` follows the manifest's flags, so it wins.
+    assert_eq!(
+        with(
+            "[kani.flags]\nunwind = \"5\"\ndefault-unwind = \"3\"\n",
+            Some(8)
+        )?,
+        known(Some((8, Argument)), Some(3))
+    );
+    // Values the driver would refuse, CBMC arguments that can set the bound
+    // themselves, and an unreadable manifest establish nothing.
+    for text in [
+        "[kani.flags]\nunwind = 5\n",
+        "[kani.flags]\nunwind = \"five\"\n",
+        "[kani.flags]\ndefault-unwind = [3]\n",
+        "[kani.flags]\ncbmc-args = [\"--unwind\", \"2\"]\n",
+        "[kani.flags\n",
+    ] {
+        assert_eq!(
+            with(text, Some(4))?,
+            crate::UnwindSettings::unknown(),
+            "{text}"
+        );
+    }
+    // A manifest that changes during the run leaves the bound unknown.
+    let before = with("[kani.flags]\nunwind = \"5\"\n", None)?;
+    assert_eq!(super::settled(before, &project, None), before);
+    std::fs::write(&manifest, "[kani.flags]\nunwind = \"6\"\n")?;
+    assert_eq!(
+        super::settled(before, &project, None),
+        crate::UnwindSettings::unknown()
+    );
     std::fs::remove_dir_all(project)?;
     Ok(())
 }

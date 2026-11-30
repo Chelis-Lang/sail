@@ -133,7 +133,8 @@ mod tests {
                 "../../../../corpus/kani/run-modes/recorded/mixed_assertion_and_unwind/export.json"
             ),
         )?;
-        let evidence = native.qualified_evidence(None, Some(3))?;
+        let evidence =
+            native.qualified_evidence(None, &sail_kani::UnwindSettings::argument(Some(3)))?;
         let timed = [Argument::HarnessTimeout("1s".to_owned())];
         let measure = |elapsed, replayed, receipt_hit, arguments: &[Argument]| {
             harness(
@@ -204,6 +205,7 @@ mod tests {
             let decoded = sail_kani::Harness {
                 observation: sail_kani::decode(&name, 1, b"", b""),
                 name,
+                crate_name: "pkg".to_owned(),
                 native_status: "Failure".to_owned(),
                 native_exit_status: native_status.map(str::to_owned),
                 duration_ms: None,
@@ -213,8 +215,12 @@ mod tests {
                 outcome: supervised_outcome,
                 reasons: vec!["incomplete final process record".to_owned()],
             };
-            let evidence =
-                sail_kani::supervise::verdict::evidence(&decoded, None, &supervision, None)?;
+            let evidence = sail_kani::supervise::verdict::evidence(
+                &decoded,
+                None,
+                &supervision,
+                &sail_kani::UnwindSettings::argument(None),
+            )?;
             let health = harness(
                 &evidence,
                 &supervision,

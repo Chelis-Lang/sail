@@ -428,12 +428,9 @@ pub fn evidence(
     harness: &crate::Harness,
     attributes: Option<&crate::discovery::Attributes>,
     verdict: &Verdict,
-    unwind_argument: Option<u32>,
+    unwind: &crate::UnwindSettings,
 ) -> Result<Evidence, crate::Error> {
-    supervised(
-        harness.bounded_evidence(attributes, unwind_argument)?,
-        verdict,
-    )
+    supervised(harness.bounded_evidence(attributes, unwind)?, verdict)
 }
 
 /// `evidence` under `verdict`: a completed result with clean supervision is
