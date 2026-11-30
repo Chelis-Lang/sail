@@ -213,9 +213,14 @@ its +25% cold gap.
   the record's memory mode `driver_leaf` (new). Its exit status, signal,
   Sail's deadline and leftover processes are still observed (the stand-in is
   the child subreaper, as in an undelegated run), and a missing observation
-  is still no claim. Its memory is bounded by the run's scope, as its own
-  leaf's default limit (the whole budget) bounded it before; an
-  out-of-memory kill shows as a signal and the harness is no claim. A `cbmc`
+  is still no claim. The subreaper counts only live adopted processes: unlike
+  `cgroup.procs`, its children list includes zombies, so an orphan that had
+  already exited (`gcc` exits without reaping a `cc1plus` whose exec failed
+  when `g++` is absent) is reaped and not counted, while a live one is still
+  counted, killed and refused. A `goto-instrument` process's memory is
+  bounded by the run's scope, as its own leaf's default limit (the whole
+  budget) bounded it before; an out-of-memory kill shows as a signal and the
+  harness is no claim. A `cbmc`
   record in `driver_leaf` mode is refused. CBMC's leaf, limit, events, peak,
   admission and store eligibility are unchanged.
 - **Cheaper stand-in for other tools.** A `goto-instrument` stand-in reads
