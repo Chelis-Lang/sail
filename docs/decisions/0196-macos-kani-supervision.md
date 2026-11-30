@@ -155,11 +155,15 @@ features on macOS only. `unsafe_code` stays forbidden in every Sail crate.
 **Residual escape.** A descendant that forks, calls `setsid`, and whose
 parent exits before the stand-in has registered it leaves the group untracked.
 The window is the time between `NOTE_FORK` delivery and registration, under a
-millisecond. Two things back it: qualification checks that no Mach-O in the
-pinned bundle imports `setsid`, `setpgid`, `daemon` or
-`posix_spawnattr_setpgroup` (`nm -u`) and that every signature verifies
-(`codesign -v`); and the run sweep catches a member that stayed in a recorded
-group. Private Apple APIs that would close the window need unsafe FFI and are
+millisecond. Two things back it: qualification checks that no Mach-O the
+stand-in supervises (`cbmc`, `goto-instrument` and every program they run,
+such as `kissat`) imports `setsid`, `setpgid`, `daemon` or
+`posix_spawnattr_setpgroup` (`nm -u`), and that every signature in the
+pinned bundle verifies (`codesign -v`); and the run sweep catches a member
+that stayed in a recorded group. The check leaves out `kani-driver` and
+the other driver-side programs: the driver imports `setsid`, `setpgid` and
+`posix_spawnattr_setpgroup` through Rust std's `Command`, as stock Kani's
+does, but the stand-in never supervises it. Private Apple APIs that would close the window need unsafe FFI and are
 not used.
 
 **Platform fork asset.** The aarch64-apple-darwin fork bundle ships on a new

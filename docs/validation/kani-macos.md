@@ -98,7 +98,10 @@ gone. Only an uncatchable signal ends it, so the harness timeout sends
   add `engine/kani/fork-bundle-macos.json`, `engine/kani/bundle-macos.json`
   and `engine/kani/toolchain-macos.json`, with `MACOS_AARCH64`'s pins
   (payload file count, bytes and inventory hash).
-- `nm -u` and `codesign -v` over every Mach-O in the pinned bundle.
+- `nm -u` over every Mach-O the stand-in supervises (`cbmc`,
+  `goto-instrument` and the programs they run; not `kani-driver`, which
+  imports `setsid` through Rust std as stock Kani's does), and `codesign -v`
+  over every Mach-O in the pinned bundle.
 - Kani conformance against stock on the fast tier, S9's harnesses, the
   60-commit replay and the two-crate workspace; ADR 0187 determinism; cold,
   warm and seed timings against stock.
