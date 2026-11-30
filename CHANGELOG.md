@@ -5,7 +5,7 @@ semantic versioning once the API is published.
 
 ## Unreleased
 
-- Experimental Kani checks on Linux start each CBMC process from a helper already inside its memory-limited cgroup, so a cgroup move (about 12 ms on stock kernels) no longer delays every harness: run-modes cold `-j1` takes about 270 ms less. Verdicts, CBMC arguments, forwarded bytes and store and receipt keys are unchanged ([ADR 0182](docs/decisions/0182-kani-integrity-supervision.md)).
+- Experimental Kani checks on Linux start each CBMC process from a helper already inside its memory-limited cgroup, so a cgroup move (about 12 ms on stock kernels) no longer delays every harness: run-modes cold `-j1` takes about 210 ms less. Verdicts, CBMC arguments, forwarded bytes and store and receipt keys are unchanged ([ADR 0182](docs/decisions/0182-kani-integrity-supervision.md)).
 
 - Experimental Kani checks start about 100 ms sooner on cold runs: Sail lists the tool stage on several threads, hashes the supervisor and probes cgroup delegation beside the stage check, skips revalidating unchanged manifest bytes after a run, wakes on the driver's exit instead of polling, and no longer syncs the harness-duration record. Verdicts, CBMC arguments, forwarded bytes and store and receipt keys are unchanged.
 
