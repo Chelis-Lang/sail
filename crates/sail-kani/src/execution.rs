@@ -933,6 +933,48 @@ fn remember_delegation(target: &Target, key: Option<&str>) {
     }
 }
 
+/// Whether the driver can run in a delegated scope: remembered from an
+/// earlier probe in this boot and session, or probed now. The probe starts
+/// on a thread as soon as the attempt does, beside the request's keying and
+/// supervision setup, and is waited for only when the driver is launched.
+struct Delegation {
+    key: Option<String>,
+    known: bool,
+    probe: Option<std::thread::JoinHandle<Result<(), String>>>,
+}
+
+impl Delegation {
+    fn start(target: &Target, supervisor: &Path) -> Self {
+        let key = delegation_key(supervisor);
+        let known = delegation_known(target, key.as_deref());
+        let probe = if known {
+            None
+        } else {
+            let supervisor = supervisor.to_path_buf();
+            std::thread::Builder::new()
+                .name("delegation-probe".into())
+                .spawn(move || crate::supervise::launch::available(&supervisor))
+                .ok()
+        };
+        Self { key, known, probe }
+    }
+
+    /// The probe's result, remembered in `target` when delegation works.
+    fn available(self, target: &Target, supervisor: &Path) -> Result<(), String> {
+        if self.known {
+            return Ok(());
+        }
+        let probed = match self.probe.map(std::thread::JoinHandle::join) {
+            Some(Ok(probed)) => probed,
+            Some(Err(_)) | None => crate::supervise::launch::available(supervisor),
+        };
+        if probed.is_ok() {
+            remember_delegation(target, self.key.as_deref());
+        }
+        probed
+    }
+}
+
 /// The driver command: inside a delegated user scope when one can be made,
 /// otherwise directly, with the reason recorded. A delegation probe that
 /// worked before in the same boot and session is not repeated; if the scope
@@ -943,23 +985,14 @@ fn driver_command(
     target: &Target,
     request: &Request<'_>,
     supervised: &Supervised,
+    delegation: Delegation,
 ) -> Result<(Command, bool), Error> {
     let setup = |error: std::io::Error| {
         refuse(format!(
             "SAIL6341: Kani integrity supervision setup: {error}"
         ))
     };
-    let key = delegation_key(request.supervisor.binary);
-    let known = delegation_known(target, key.as_deref());
-    let available = if known {
-        Ok(())
-    } else {
-        let probed = crate::supervise::launch::available(request.supervisor.binary);
-        if probed.is_ok() {
-            remember_delegation(target, key.as_deref());
-        }
-        probed
-    };
+    let available = delegation.available(target, request.supervisor.binary);
     match available {
         Ok(()) => {
             let mut command = crate::supervise::launch::command(
@@ -1280,6 +1313,7 @@ fn attempt<'s>(
     let directory = new_directory(destination)?;
     let (project, cargo_home) = canonical_inputs(request)?;
     scratch(&directory, &["home", "tmp"])?;
+    let delegation = Delegation::start(target, request.supervisor.binary);
     let unwind = unwind_settings(&project, request.unwind);
     let single = bound == MAX_CAPTURE_BYTES;
     let (prepared, receipt) = match receipt_store(request) {
@@ -1327,7 +1361,8 @@ fn attempt<'s>(
     output(&directory.join("request.json"))?
         .write_all(&serde_json::to_vec_pretty(&invocation).map_err(refuse)?)
         .map_err(refuse)?;
-    let (mut command, expects_delegation) = driver_command(stage, target, request, &supervised)?;
+    let (mut command, expects_delegation) =
+        driver_command(stage, target, request, &supervised, delegation)?;
     command
         .args(&invocation.argv)
         .current_dir(&project)
