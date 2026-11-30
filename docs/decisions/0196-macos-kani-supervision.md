@@ -70,19 +70,30 @@ trait with a real libproc implementation and a fake for unit tests.
    signalled only if its identity holds: same effective uid, started no
    earlier than the tool, and in the group, tracked, or a child of a stopped
    process. It is stopped with `SIGSTOP`, its identity is read again, and it
-   is resumed and dropped if that changed. Rounds repeat until one finds
-   nothing new, at most 64 times. Then every stopped process, re-verified,
+   is resumed and dropped if that changed. Only a mismatch that cannot
+   change (user, start time, a tracked pid's start time) is remembered;
+   group and parent membership are checked again every round. Rounds repeat
+   until one stops nothing new and lists exactly what the round before it
+   listed, at most 64 times: a fork-and-exit chain can be gone each time a
+   round reaches it, but always has a live member, so its listings never
+   repeat. Then every stopped process, re-verified,
    gets `SIGKILL`. The count is observed only if every listing succeeded and
    the rounds converged; otherwise it is unobserved, which is no claim. A
    process whose identity does not hold is never signalled.
 5. **Run sweep.** On macOS the stand-ins leave the driver's process group, so
-   the driver-group kill no longer reaches them. Every recorded group is
-   swept once with the same procedure and counted as `scope_leftovers`:
+   the driver-group kill no longer reaches them. Recorded groups are swept
+   with the same procedure and counted as `scope_leftovers`:
    - while the driver runs, as soon as a stand-in is seen gone or a zombie
      (this catches the `cbmc` that Kani's harness-timeout `SIGKILL` of the
      stand-in orphans, at once instead of at the end of the run);
    - after the driver ends, on every path out of the driver wait (normal
-     exit, cancellation, the bound and errors), every recorded group again.
+     exit, cancellation, the bound and errors), every recorded group not
+     retired.
+
+   A group whose leader is gone is retired the first time it lists no
+   process at all, zombies included, and is never swept again: macOS reuses
+   a group's number only once the group is empty, so a later member belongs
+   to someone else.
 
    A group whose leader pid is alive but started after its record began is
    another process's group and is skipped. The run sweep skips, rather than
@@ -102,9 +113,13 @@ trait with a real libproc implementation and a fake for unit tests.
      processes;
    - above `harness_memory_max`, the freeze/kill procedure ends the tree and
      the record says `oom_kill_events = 1`;
-   - after exit the peak is the larger of the sampled sum and the tool's
-     `ri_lifetime_max_phys_footprint`, and `oom_events` is 1 if the peak
-     exceeds the limit, else 0;
+   - after exit the peak is the largest of the sampled sum, the tool's
+     `ri_lifetime_max_phys_footprint` and, once the tool is reaped, the
+     stand-in's `RUSAGE_CHILDREN` maximum resident size, which covers the
+     tool and every descendant it waited for; `oom_events` is 1 if the peak
+     exceeds the limit, else 0. Resident size leaves out compressed and
+     swapped pages, so it only raises the peak: without the tool's lifetime
+     footprint both event counts are unobserved;
    - a process that exits during a read is not a failure; any other read
      failure leaves both event counts unobserved, which is no claim.
 
@@ -126,8 +141,9 @@ The store is enabled only with the fault-injection evidence in the same PR.
 
 **Dependencies.** `libproc` (exact pin, MIT) as a macOS-only dependency of
 `sail-kani`; it encapsulates its FFI. Its build script runs bindgen against
-the SDK's `libproc.h`, which needs libclang from the Command Line Tools,
-already required for rustc's linker. `nix` gains the `event` and `resource`
+the SDK's `libproc.h`. It looks for the SDK at `SDKROOT`, else at the
+Command Line Tools' path, so a Mac with Xcode but without the Command Line
+Tools needs `SDKROOT=$(xcrun --show-sdk-path)` to build Sail. `nix` gains the `event` and `resource`
 features on macOS only. `unsafe_code` stays forbidden in every Sail crate.
 
 **Residual escape.** A descendant that forks, calls `setsid`, and whose
@@ -153,8 +169,9 @@ determinism claim is re-validated on the Mac.
 - Memory supervision on macOS is sampling. A spike that rises and falls
   within one tick is missed by the sum, but the tool's own lifetime peak
   still marks the run OutOfMemory after the fact if it exceeded the limit.
-  A spike in a descendant other than the tool between ticks is missed: the
-  limit is enforced to the sampling interval, not by the kernel. Swap cannot
+  A spike between ticks in a descendant the tool waited for is caught by the
+  reaped children's resident peak; one in a descendant nobody waited for is
+  missed: the limit is enforced to the sampling interval, not by the kernel. Swap cannot
   be turned off per process.
 - `sail-kani` builds on macOS need libclang. A clean `cargo install
   sail-solve` on a Mac with only the Command Line Tools must be checked; if it

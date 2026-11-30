@@ -376,8 +376,10 @@ evidence for each process ([ADR 0196](decisions/0196-macos-kani-supervision.md))
 - Memory is sampled: every 200 ms (50 ms near the limit) Sail sums the
   physical footprint of the tool's processes and ends the tree above
   `--harness-memory-max`. After exit the tool's own lifetime peak is also
-  checked, so a spike between samples still marks the harness out of memory.
-  A spike in another descendant between samples can be missed, and swap
+  checked, and so is the largest resident size of every descendant the tool
+  waited for, so a spike between samples still marks the harness out of
+  memory. A spike between samples in a descendant nobody waited for can be
+  missed, and swap
   cannot be turned off per process. A failed read is no claim. A kernel kill
   (jetsam) is a crash.
 - The result store and `remembered-best` work as with delegated cgroups.
@@ -385,8 +387,10 @@ evidence for each process ([ADR 0196](decisions/0196-macos-kani-supervision.md))
 
 `sail engine install --backend kani` needs Python 3.11 or newer as `python3`
 (`SAIL6308`); the Command Line Tools ship 3.9, so install one from python.org
-or Homebrew. Building `sail-solve` from source on macOS needs libclang from the
-Command Line Tools.
+or Homebrew. Building `sail-solve` from source on macOS needs the macOS SDK
+headers: install the Command Line Tools (`xcode-select --install`), or, with
+Xcode alone, build with `SDKROOT=$(xcrun --show-sdk-path) cargo install
+sail-solve`.
 
 ## Recorded harness health
 

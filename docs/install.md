@@ -14,8 +14,11 @@ attestations are bound in the [release record](validation/stable-candidate.md).
 
 ## Cargo installation
 
-Use Rust 1.99 or newer, a C toolchain, Rustup and Python 3. Install the
-verifier's Rust pin, then the CLI and its pinned runtime:
+Use Rust 1.99 or newer, a C toolchain, Rustup and Python 3. On macOS the build
+also reads the SDK's headers: install the Command Line Tools
+(`xcode-select --install`), or, with Xcode alone, set
+`SDKROOT=$(xcrun --show-sdk-path)` for `cargo install`. Install the verifier's
+Rust pin, then the CLI and its pinned runtime:
 
 ```sh
 rustup toolchain install 1.99.1 --profile minimal --component rust-src
