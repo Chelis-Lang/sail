@@ -496,9 +496,9 @@ impl Target {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(refuse(error)),
         }
-        let mut file = output(&partial)?;
-        file.write_all(&bytes).map_err(refuse)?;
-        file.sync_all().map_err(refuse)?;
+        // Not synced: a record lost or torn by a crash is unreadable and
+        // ignored, which only leaves the next batch in Kani's own order.
+        output(&partial)?.write_all(&bytes).map_err(refuse)?;
         std::fs::rename(&partial, self.directory.join(DURATIONS)).map_err(refuse)
     }
 }

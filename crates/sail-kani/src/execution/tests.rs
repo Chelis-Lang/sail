@@ -369,9 +369,15 @@ fn kept_target_records_durations_and_orders_parallel_runs() -> Result<(), Box<dy
     );
     assert_eq!(sequential, Vec::<String>::new());
 
-    // An unreadable record only loses the order.
+    // An unreadable record only loses the order, as does the empty or torn
+    // record an unsynced write can leave after a crash; the next record
+    // replaces it.
     std::fs::write(target.directory().join(DURATIONS), b"{not json")?;
     assert_eq!(target.durations(), BTreeMap::new());
+    std::fs::write(target.directory().join(DURATIONS), b"")?;
+    assert_eq!(target.durations(), BTreeMap::new());
+    target.record_durations([("m::a", 7)])?;
+    assert_eq!(target.durations(), BTreeMap::from([("m::a".to_owned(), 7)]));
     drop(target);
     for path in [parent, project, capture] {
         std::fs::remove_dir_all(path)?;
