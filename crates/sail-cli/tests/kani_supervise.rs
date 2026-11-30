@@ -320,6 +320,63 @@ fn ordinary_capture_fingerprints_hidden_checks_without_changing_the_stream()
     Ok(())
 }
 
+/// Small output is parsed in the stand-in and large output by the separate
+/// parser; either way the driver gets the exact bytes and status, and the
+/// record carries the same observation of the same document.
+#[test]
+fn small_and_large_output_are_observed_alike() -> Result<(), Box<dyn std::error::Error>> {
+    let run = setup("sizes", r#"cat "$COMPLETE"; exit 10"#, 60_000)?;
+    let small = r#"[{"result":[{"description":"a","property":"h.assertion.1","status":"FAILURE"}]},{"cProverStatus":"failure"}]"#;
+    // Padding inside one message keeps the document's results the same.
+    let large = small.replacen(
+        '[',
+        &format!(
+            r#"[{{"messageText":"{}","messageType":"STATUS-MESSAGE"}},"#,
+            "x".repeat(5 << 20)
+        ),
+        1,
+    );
+    let mut observed = Vec::new();
+    for text in [small.to_owned(), large] {
+        std::fs::write(run.root.join("complete.json"), &text)?;
+        let output = run.command("cbmc", true).output()?;
+        assert!(output.stdout == text.as_bytes(), "forwarded bytes differ");
+        assert_eq!(output.status.code(), Some(10));
+        let record = run.one()?;
+        for entry in std::fs::read_dir(supervise::records(&run.directory))? {
+            std::fs::remove_file(entry?.path())?;
+        }
+        let output = record.output.ok_or("no output evidence")?;
+        assert!(output.complete, "{output:?}");
+        assert_eq!(output.bytes, text.len() as u64);
+        observed.push((
+            output.cprover_status,
+            output.results,
+            output.shown,
+            output.statuses,
+        ));
+    }
+    assert_eq!(observed[0], observed[1]);
+    Ok(())
+}
+
+/// `goto-instrument` reads no CBMC-only configuration and hashes neither its
+/// input nor its arguments; `cbmc` still does both.
+#[test]
+fn goto_instrument_skips_cbmc_only_hashing() -> Result<(), Box<dyn std::error::Error>> {
+    let run = setup("cheap", "echo instrumented; exit 0", 60_000)?;
+    let output = run.command("goto-instrument", true).output()?;
+    assert_eq!(output.stdout, b"instrumented\n");
+    let record = run.one()?;
+    assert!(record.supervised && record.finished, "{record:?}");
+    assert_eq!(record.goto_sha256, None);
+    assert_eq!(record.argv_sha256, "");
+    assert_eq!(record.argv, ["--json-ui", &run.goto.to_string_lossy()]);
+    assert_eq!(record.exit_code, Some(0));
+    assert_eq!(record.leftover_processes, Some(0));
+    Ok(())
+}
+
 #[test]
 fn outside_a_sail_run_the_real_binary_replaces_the_stand_in()
 -> Result<(), Box<dyn std::error::Error>> {

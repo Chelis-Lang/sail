@@ -67,7 +67,10 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
         supervised: true,
         ..Record::default()
     };
-    record.argv_sha256 = argv_sha256(args);
+    // Only `cbmc`'s argument hash keys the store and binds a receipt's route.
+    if tool == "cbmc" {
+        record.argv_sha256 = argv_sha256(args);
+    }
     let path = records(&directory).join(format!("{tool}-{}.json", record.pid));
     match Session::prepare(tool, real.clone(), args, &directory, &path, record.clone()) {
         Ok(session) => session.run(),
@@ -89,6 +92,16 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
 #[cfg(target_os = "linux")]
 fn own_leaf(tool: &str) -> bool {
     tool == "cbmc"
+}
+
+/// The run's configuration as `tool` needs it: all of it for `cbmc`, only
+/// the deadline and limits for any other tool.
+fn config_for(tool: &str, directory: &Path) -> Result<Config, String> {
+    if tool == "cbmc" {
+        super::read_config(directory)
+    } else {
+        super::read_tool_config(directory)
+    }
 }
 
 fn copy_argv(args: &[OsString]) -> Vec<String> {
@@ -447,12 +460,16 @@ impl<'a> Session<'a> {
         path: &Path,
         mut record: Record,
     ) -> Result<Self, String> {
-        let config = super::read_config(directory)?;
+        let config = config_for(tool, directory)?;
         let cgroup = super::read_cgroup(directory).unwrap_or(Cgroup::Unavailable {
             reason: "no cgroup state recorded for the run".into(),
         });
         store(path, &record)?;
-        record.goto_sha256 = hash(Path::new(&record.goto_file));
+        // The GOTO digest keys the store and checks a selected solver's input;
+        // nothing reads it for another tool, so its input is not reread.
+        if tool == "cbmc" {
+            record.goto_sha256 = hash(Path::new(&record.goto_file));
+        }
         let deadline = instant_of(config.deadline_unix_ms);
         #[cfg_attr(not(feature = "fault-injection"), allow(unused_mut))]
         let mut program = real.clone();
@@ -961,7 +978,13 @@ impl Forwarded {
                 .rewind()
                 .and_then(|()| copy.try_clone())
                 .map_err(|error| format!("cannot read the private output copy: {error}"))
-                .and_then(|file| super::output::isolated(file, deadline, detailed));
+                .and_then(|file| {
+                    if output.bytes <= super::output::IN_PROCESS_LIMIT {
+                        super::output::in_process(file, deadline, detailed)
+                    } else {
+                        super::output::isolated(file, deadline, detailed)
+                    }
+                });
             let kept =
                 if collect && output.ended && evidence.as_ref().is_ok_and(|parsed| parsed.complete)
                 {
