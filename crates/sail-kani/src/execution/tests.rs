@@ -470,6 +470,37 @@ fn a_working_delegation_probe_is_remembered_only_under_its_key()
 }
 
 #[test]
+fn a_probe_started_early_is_waited_for_and_remembered_only_when_it_worked()
+-> Result<(), Box<dyn std::error::Error>> {
+    let parent = directory()?;
+    let project = directory()?;
+    let cancel = AtomicBool::new(false);
+    let target = Target::acquire(&parent, &project, "tools", Duration::from_secs(1), &cancel)?;
+    let supervisor = project.join("supervisor");
+    let probed = |result: Result<(), String>| Delegation {
+        key: Some("k1".into()),
+        known: false,
+        probe: Some(std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            result
+        })),
+    };
+    let refused = probed(Err("no delegated user scope".into())).available(&target, &supervisor);
+    assert_eq!(refused, Err("no delegated user scope".into()));
+    assert!(!delegation_known(&target, Some("k1")));
+    assert_eq!(probed(Ok(())).available(&target, &supervisor), Ok(()));
+    assert!(delegation_known(&target, Some("k1")));
+    // A remembered probe is not waited for.
+    let remembered = Delegation {
+        key: Some("k1".into()),
+        known: true,
+        probe: None,
+    };
+    assert_eq!(remembered.available(&target, &supervisor), Ok(()));
+    Ok(())
+}
+
+#[test]
 fn the_store_applies_a_manifest_harness_timeout_or_turns_off()
 -> Result<(), Box<dyn std::error::Error>> {
     let project = directory()?;
