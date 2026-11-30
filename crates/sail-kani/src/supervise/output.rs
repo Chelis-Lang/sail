@@ -1,7 +1,10 @@
 //! What the stand-in saw of `cbmc --json-ui` standard output.
 //!
-//! The bytes are forwarded unchanged. A separate process parses the private
-//! copy so a parser failure cannot interrupt forwarding or change tool exit.
+//! The bytes are forwarded unchanged. A separate process parses a large
+//! private copy so a parser failure cannot interrupt forwarding or change
+//! tool exit. A small copy (up to [`IN_PROCESS_LIMIT`]) is parsed in the
+//! stand-in, after every byte is forwarded and the tool is reaped, by the
+//! same bounded parse the worker uses for small captures.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -180,6 +183,66 @@ fn parse_json<'de, R: serde_json::de::Read<'de>, D: Deserialize<'de>>(
 
 const SUMMARY_LIMIT: usize = 64 * 1024;
 const SMALL_CAPTURE_LIMIT: usize = 32 * 1024 * 1024;
+/// Captures up to this size are parsed in the stand-in instead of a separate
+/// parser process: starting the worker costs more than parsing them, and the
+/// bounded buffer is too small to matter to the driver's memory.
+pub(super) const IN_PROCESS_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// The observation of a whole capture held in memory, as the worker makes it
+/// for a small capture.
+fn from_slice(bytes: &[u8], detailed: bool) -> Output {
+    let mut output = Output {
+        forwarded: true,
+        ended: true,
+        ..Output::default()
+    };
+    if detailed {
+        output.apply(
+            parse_json(serde_json::Deserializer::from_slice(bytes)),
+            fingerprint,
+        );
+    } else {
+        let parsed: Parsed<IgnoredAny> = parse_json(serde_json::Deserializer::from_slice(bytes));
+        output.apply(parsed, |_, _| None);
+    }
+    output
+}
+
+/// Analyse a capture of at most [`IN_PROCESS_LIMIT`] bytes in this process,
+/// with the worker's parse. Called only after forwarding ended and the tool
+/// was reaped; any failure is a missing observation, never a changed stream.
+pub(super) fn in_process(
+    mut input: std::fs::File,
+    deadline: Instant,
+    detailed: bool,
+) -> Result<Output, String> {
+    if Instant::now() >= deadline {
+        return Err("the output parser reached its deadline".into());
+    }
+    let size = input
+        .metadata()
+        .map_err(|error| format!("cannot read the private output copy: {error}"))?
+        .len();
+    if size > IN_PROCESS_LIMIT {
+        return Err("the output copy exceeds the in-process parse bound".into());
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(
+            usize::try_from(size)
+                .unwrap_or(usize::MAX)
+                .saturating_add(1),
+        )
+        .map_err(|_| "cannot reserve the output parse buffer".to_owned())?;
+    (&mut input)
+        .take(IN_PROCESS_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read the private output copy: {error}"))?;
+    if bytes.len() as u64 > IN_PROCESS_LIMIT {
+        return Err("the output copy exceeds the in-process parse bound".into());
+    }
+    Ok(from_slice(&bytes, detailed))
+}
 
 /// Analyse captured CBMC output in a separate instance of the supervisor.
 pub(super) fn isolated(
@@ -260,11 +323,6 @@ pub(super) fn worker(detailed: bool) -> ExitCode {
     if std::fs::write("/proc/self/oom_score_adj", "1000").is_err() {
         return ExitCode::FAILURE;
     }
-    let mut output = Output {
-        forwarded: true,
-        ended: true,
-        ..Output::default()
-    };
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     let small_size = rustix::fs::fstat(&stdin)
@@ -291,19 +349,10 @@ pub(super) fn worker(detailed: bool) -> ExitCode {
     } else {
         None
     };
-    if detailed {
-        let parsed = buffer.map_or_else(
-            || parse(input),
-            |bytes| parse_json(serde_json::Deserializer::from_slice(bytes)),
-        );
-        output.apply(parsed, fingerprint);
-    } else {
-        let parsed = buffer.map_or_else(
-            || parse::<IgnoredAny>(input),
-            |bytes| parse_json(serde_json::Deserializer::from_slice(bytes)),
-        );
-        output.apply(parsed, |_, _| None);
-    }
+    let output = buffer.map_or_else(
+        || streamed(input, detailed),
+        |bytes| from_slice(bytes, detailed),
+    );
     if let Ok(bytes) = serde_json::to_vec(&output)
         && bytes.len() <= SUMMARY_LIMIT
         && std::io::stdout().lock().write_all(&bytes).is_ok()
@@ -311,6 +360,21 @@ pub(super) fn worker(detailed: bool) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     ExitCode::FAILURE
+}
+
+/// The observation of a capture too large to hold, parsed as it is read.
+fn streamed(input: impl std::io::Read, detailed: bool) -> Output {
+    let mut output = Output {
+        forwarded: true,
+        ended: true,
+        ..Output::default()
+    };
+    if detailed {
+        output.apply(parse(input), fingerprint);
+    } else {
+        output.apply(parse::<IgnoredAny>(input), |_, _| None);
+    }
+    output
 }
 
 impl Output {
@@ -511,6 +575,57 @@ mod tests {
         assert!(!parsed(&twice).complete);
         let status_first = r#"[{"cProverStatus": "success"}, {"result": []}]"#;
         assert!(!parsed(status_first).complete);
+    }
+
+    /// The in-process parse of a small capture is the worker's own parse of
+    /// it, for complete, cut, doubled, misordered, erroneous and too deeply
+    /// nested output, with and without the fingerprint, and matches the
+    /// streaming parse in everything but an error's position.
+    #[test]
+    fn the_in_process_parse_equals_the_worker_parse() -> Result<(), Box<dyn std::error::Error>> {
+        let cut = r#"[{"program": "CBMC"}, {"result": []}, {"messageText": "Out of memory", "messageType": "ERROR"}]"#;
+        let twice = COMPLETE.replace(
+            r#"{"cProverStatus": "success"}"#,
+            r#"{"cProverStatus": "success"}, {"cProverStatus": "success"}"#,
+        );
+        let failure = r#"[{"result":[{"property":"a","description":"d","status":"FAILURE"}]},{"cProverStatus":"failure"}]"#;
+        let inputs = [
+            COMPLETE.to_owned(),
+            COMPLETE[..COMPLETE.len() / 2].to_owned(),
+            String::new(),
+            format!("{COMPLETE}[]"),
+            twice,
+            r#"[{"cProverStatus": "success"}, {"result": []}]"#.to_owned(),
+            cut.to_owned(),
+            failure.to_owned(),
+            "[".repeat(4096),
+        ];
+        let path =
+            std::env::temp_dir().join(format!("sail-kani-in-process-{}", std::process::id()));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        for text in &inputs {
+            std::fs::write(&path, text)?;
+            for detailed in [false, true] {
+                // The worker parses every capture of this size from a slice.
+                let worker = from_slice(text.as_bytes(), detailed);
+                let parsed = in_process(std::fs::File::open(&path)?, deadline, detailed)?;
+                assert_eq!(parsed, worker, "{text:.40}");
+                // The streaming parse differs only in an error's position.
+                let without_text = |output: &Output| Output {
+                    problems: Vec::new(),
+                    ..output.clone()
+                };
+                let streamed = streamed(text.as_bytes(), detailed);
+                assert_eq!(without_text(&parsed), without_text(&streamed), "{text:.40}");
+                assert_eq!(parsed.problems.len(), streamed.problems.len(), "{text:.40}");
+            }
+        }
+        assert!(in_process(std::fs::File::open(&path)?, Instant::now(), false).is_err());
+        let large = vec![b' '; usize::try_from(IN_PROCESS_LIMIT)? + 1];
+        std::fs::write(&path, large)?;
+        assert!(in_process(std::fs::File::open(&path)?, deadline, false).is_err());
+        std::fs::remove_file(path)?;
+        Ok(())
     }
 
     #[test]

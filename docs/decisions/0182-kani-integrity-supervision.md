@@ -77,7 +77,9 @@ user manager, no `systemd-run`, a container without delegation) Sail says so
 (`SAIL6342`) and supervises everything except memory.
 
 Sail forwards CBMC output and reaps the tool and its descendants before
-analysing a private copy in a separate process. The parser has a deadline
+analysing a private copy. A copy of up to 4 MiB is parsed in the stand-in
+itself, with the parse the separate parser uses for small captures; a larger
+one is parsed in a separate process. The separate parser has a deadline
 and, on Linux, raises its OOM score before parsing to protect the driver.
 Parser failure preserves the forwarded bytes and tool exit, and incomplete
 parser evidence prevents a claim. The parser uses a bounded buffer for
@@ -113,7 +115,8 @@ between 100 ms and 30 s) reaches every supervised process. When it fires the
 supervisor kills the process's leaf and records it.
 
 **Evidence.** For each process the supervisor writes a start record and then,
-atomically, a final one: tool, pid, argv sha256, GOTO path and sha256,
+atomically, a final one: tool, pid, argv and (for `cbmc`) argv sha256, GOTO
+path and (for `cbmc`) its sha256,
 whether it was supervised (and why not), memory mode, admission wait and
 reservation, start and end, exit code or signal, the leaf's `oom` and
 `oom_kill` events, peak memory, processes left behind, whether the deadline
@@ -213,4 +216,20 @@ its +25% cold gap.
   out-of-memory kill shows as a signal and the harness is no claim. A `cbmc`
   record in `driver_leaf` mode is refused. CBMC's leaf, limit, events, peak,
   admission and store eligibility are unchanged.
+- **Cheaper stand-in for other tools.** A `goto-instrument` stand-in reads
+  only its deadline and limits from the run's configuration (priors, store
+  settings and solver policy are skipped, not built), and no longer hashes
+  its GOTO input or arguments: the store key, the selected-solver binding and
+  the receipt solver route read only `cbmc` records. The start record,
+  final record and every observation the rule reads are unchanged.
+- **In-process parse of small CBMC output.** Starting the separate parser
+  costs more than parsing a small capture. A capture of up to 4 MiB is
+  parsed in the stand-in after every byte is forwarded and the tool and its
+  descendants are reaped, with exactly the worker's small-capture parse
+  (`from_slice`), so the observation is the same; a unit test compares the
+  two over complete, cut, doubled, misordered, erroneous and too deeply
+  nested documents. Its buffer is bounded and reserved fallibly, and it
+  checks Sail's deadline; any failure is a missing observation and so no
+  claim. Forwarding has finished by then, so the bytes the driver received
+  cannot change. Larger captures keep the isolated, OOM-score-raised parser.
 
