@@ -1,13 +1,22 @@
 # Signed Kani CI receipt qualification
 
-Status: native W8 fixed-layout gate passed on 2026-11-29. The GitHub
-Action has focused policy and input checks. This native result used a
+Status: open. The W8 gate is an unchanged pull-request rerun at least
+20× faster on a fresh hosted GitHub runner, and that has not been
+measured. The native fixed-layout transport passed on 2026-11-29 using a
 trusted publication for the exact checkout on a separate reader boot.
 
-This runner measures the signed transport directly. A hosted GitHub
-result additionally needs a trusted protected push publisher for the exact
-checkout revision and a reader that can see its cache entry. An ordinary
-unseeded pull-request rerun continues to verify live.
+This runner measures the signed transport directly, with one sample per
+arm and a verifier stage already sealed on the reader. It does not cover
+GitHub's cache service or a fresh runner's stage authentication.
+
+The action restores the latest trusted publication of the pull request's
+base branch (ADR 0190), so an ordinary pull-request rerun is eligible
+whenever its closure matches that publication. `scripts/test-kani-cache-action.py`,
+run by `ci/run.sh gate`, checks the action helper's input validation,
+protected-push gating, secret handling and the cache key and restore
+prefixes in `action.yml`. These are local controls; the action has not
+run on GitHub. The `cache-matched-key` output used by the restore step is
+declared by the pinned `actions/cache/restore` revision `55cc8345`.
 
 
 ## Native result
@@ -29,8 +38,8 @@ bytes and the same canonical paths for this measured rerun.
 
 Writer archive SHA-256 `1da7a46f917a21c636540aa4622a0ff02df1ce3c1147dd3311fa449708d62ccb`.
 Reader archive SHA-256 `550c5ad3912abc69dec68d0c7a50234b01af29758607eddac2e31609dfaff1e6`.
-The native measurement covers an existing trusted publication. An unseeded
-pull request checks live.
+The native measurement covers an existing trusted publication on fixed
+paths.
 
 The standalone signed-CI branch at `230305eb` reused the measured
 product code. Its native Linux pre-push on `c7i.8xlarge` in `us-east-2c`

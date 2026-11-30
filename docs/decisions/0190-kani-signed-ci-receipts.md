@@ -50,13 +50,18 @@ the signing key only in the signing step. The caller must use a trusted
 pinned action and executable, a dedicated key and a trusted publisher
 workflow whose earlier steps can't execute untrusted code. Readers get only
 the public key. Reserve a separate slot for each request configuration. The
-action scopes that slot to the repository and public key and selects a cache
-key for the exact checkout commit. Protected push reruns can reuse their
-own earlier cache. A pull-request rerun needs an existing publication for
-its actual checked-out commit from a trusted publisher in a cache scope
-the run can read. GitHub's ordinary pull-request checkout is a synthetic
-merge commit. Repeating an unseeded pull request takes the live path.
-The action grants no signing capability to the pull-request job.
+action scopes that slot to the repository and public key. Each publication
+joins a series named by its protected branch, with the commit and run in
+the rest of the cache key. A reader restores from the series of its own
+branch, or of the base branch for a pull request: first a publication for
+the workflow commit, otherwise the latest one in the series. The pull
+request's synthetic merge commit therefore needs no publisher of its own.
+The cache only selects candidate bytes. Sail's signature, scope, request
+and closure checks decide whether the receipt is current for the checked
+out tree, and any mismatch verifies live. A pull-request job can place its
+own entries in its own cache scope but cannot sign them, so they are
+refused. The action grants no signing capability to the pull-request job
+and has no input that redirects publication to a caller-chosen commit.
 
 ## Consequences
 
@@ -73,10 +78,14 @@ capture and supervision parity, and at least 20× speedup over fresh stock
 Kani. Independent signature, manifest, capture, source and path controls
 must refuse signed reuse and finish live. The measurement starts at each
 verification process launch with binaries, dependencies and cache transport
-already prepared. Report the sealed stage state and host. Demonstrating a
-native fixed-layout transport hit does not establish that GitHub's cache
-will supply an ordinary unseeded pull request. The GitHub action
-remains experimental pending this evidence.
+already prepared. Report the sealed stage state and host. The native
+fixed-layout transport hit does not measure GitHub's hosted runners, its
+cache service or stage authentication on a fresh runner. The W8 gate, an
+unchanged pull-request rerun at least 20× faster on a fresh hosted runner,
+remains open until that measurement exists, and the GitHub action remains
+experimental. A pull request that changes any closure input, or a base
+branch whose latest publication is from a different closure, verifies
+live.
 
 The signer uses the workspace Ed25519 implementation. `sail-kani` requires
 the patched Curve25519 backend in downstream resolution under [ADR 0194](0194-patched-curve25519-for-cache-signatures.md).

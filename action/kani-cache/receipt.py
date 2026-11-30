@@ -43,6 +43,23 @@ def protected_push():
     )
 
 
+def channel(mode):
+    """Name the publication series a run saves to or restores from.
+
+    A publisher saves under its own protected branch. A pull request reads
+    the series of its base branch, so an ordinary rerun can restore the
+    latest trusted publication without knowing a commit. The cache only
+    chooses which signed bytes to offer: Sail's signature, scope, request and
+    closure checks decide each reuse, and any mismatch verifies live.
+    """
+    branch = os.environ.get("GITHUB_REF_NAME", "")
+    if mode == "restore" and os.environ.get("GITHUB_BASE_REF"):
+        branch = os.environ["GITHUB_BASE_REF"]
+    if not branch or "\n" in branch or "\r" in branch:
+        raise ValueError("no branch names this run's publication series")
+    return hashlib.sha256(branch.encode()).hexdigest()[:32]
+
+
 def setup():
     mode = environment("MODE")
     if mode not in {"save", "restore"}:
@@ -52,9 +69,9 @@ def setup():
     slot = environment("SLOT")
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", slot):
         raise ValueError("invalid Kani cache slot")
-    revision = environment("REVISION")
-    if not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise ValueError("invalid checkout commit")
+    revision = os.environ.get("GITHUB_SHA", "")
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
+        raise ValueError("invalid workflow commit")
     scope = hashlib.sha256(
         "\0".join((os.environ["GITHUB_REPOSITORY"], public(), slot)).encode()
     ).hexdigest()
@@ -70,6 +87,7 @@ def setup():
     write_line("GITHUB_OUTPUT", "path", str(path))
     write_line("GITHUB_OUTPUT", "scope", scope)
     write_line("GITHUB_OUTPUT", "revision", revision)
+    write_line("GITHUB_OUTPUT", "channel", channel(mode))
 
 
 def restore():

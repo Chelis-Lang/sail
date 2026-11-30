@@ -122,6 +122,12 @@ The service-wide acceptance theorem is not complete
 
 Current numbers are in [performance](performance.md).
 
+- Signed Kani CI receipts are unmeasured on hosted GitHub runners. The
+  experimental [Kani cache action](../action/kani-cache/action.yml) offers a
+  pull request its base branch's latest trusted publication, but the W8 gate
+  (unchanged pull-request rerun at least 20× faster on a fresh runner) has
+  only a native fixed-layout transport result
+  ([record](validation/kani-signed-ci.md)).
 - The original data-representation experiment in the
   [broader algorithm/corpus review](validation/general-performance.md)
   remains unselected. The separate runtime and installed-output corrections

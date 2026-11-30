@@ -236,23 +236,22 @@ pull-request workflow or one that checks out and runs an untrusted ref.
 
 Before checking, a reader calls the same pinned action with `mode: restore`,
 the trusted `public-key` and the same `slot`. It supplies no signing key.
-The action uses GitHub's cache for the workflow commit by default. A rerun
-of a protected-branch push can read its earlier trusted publication. A
-pull-request run can read a publication on the default or base branch
-when the protected publisher explicitly checked the same trusted revision.
-Pass `revision` as the actual checked-out commit in both jobs whenever it
-differs from the workflow SHA. Use the same runner layout, including the
-action's transport path under `RUNNER_TEMP`. GitHub's cache version binds
-that path and its compression tool.
+Each publication joins the series of its protected branch. A reader restores
+from the series of its own branch, or of the base branch in a pull request:
+the publication for the workflow commit if one exists, otherwise the latest
+in the series. An ordinary pull-request run, whose checkout is GitHub's
+synthetic merge commit, therefore offers the base branch's latest trusted
+receipt to Sail. Sail reuses it only when the signature, scope, request and
+complete closure match the checked-out tree. A pull request that changes a
+closure input, or a base branch whose latest publication predates a closure
+change, verifies live. Use the same runner layout, including the action's
+transport path under `RUNNER_TEMP`. GitHub's cache version binds that path
+and its compression tool. Cache reads follow
+[GitHub's cache scope restrictions](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache).
+Entries a pull-request job saves in its own scope carry no trusted signature
+and are refused. A hosted GitHub rerun has not been measured yet, so the
+action stays experimental.
 
-The ordinary pull-request checkout uses its synthetic merge commit.
-Rerunning an unseeded pull request still checks live. The pull-request job
-cannot sign, and a publisher on a default or base branch that checked its
-own different commit has no receipt under that merge commit's cache key.
-Checking out the head commit deliberately requires a publisher for that
-same trusted head and a cache scope visible to the reader. These cases
-follow [GitHub's checkout rules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#how-the-merge-branch-affects-your-workflow)
-and [cache scope restrictions](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache).
 Cache readers can see the original captures, so use this transport only
 where those captures can be shared.
 

@@ -1,5 +1,5 @@
 name: Sail Kani CI receipt
-description: Transport an authenticated Kani receipt between fixed-layout native runners.
+description: Transport an authenticated Kani receipt from a protected branch publisher to fixed-layout native readers.
 inputs:
   mode:
     description: Restore before checking, or save after a trusted fresh check.
@@ -16,9 +16,6 @@ inputs:
   sail:
     description: Trusted Sail executable for save.
     default: sail
-  revision:
-    description: Commit of the fixed checkout, defaulting to the workflow SHA.
-    default: ${{ github.sha }}
   slot:
     description: Name for this project's check and its fixed request configuration.
     required: true
@@ -31,7 +28,6 @@ runs:
         SAIL_KANI_ACTION_MODE: ${{ inputs.mode }}
         SAIL_KANI_ACTION_PUBLIC_KEY: ${{ inputs.public-key }}
         SAIL_KANI_ACTION_SLOT: ${{ inputs.slot }}
-        SAIL_KANI_ACTION_REVISION: ${{ inputs.revision }}
       run: python3 -I "$GITHUB_ACTION_PATH/receipt.py" setup
     - name: Restore a signed bundle
       if: inputs.mode == 'restore'
@@ -39,8 +35,13 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.setup.outputs.path }}
-        key: sail-kani-ci-v1-${{ steps.setup.outputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}
-        restore-keys: sail-kani-ci-v1-${{ steps.setup.outputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.revision }}-
+        key: sail-kani-ci-v2-${{ steps.setup.outputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.channel }}-${{ steps.setup.outputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}
+        # Prefer this commit's own publication, then the latest one in the
+        # series. A pull request's merge commit never has its own, so it reads
+        # the base branch's latest; Sail decides whether it is current.
+        restore-keys: |
+          sail-kani-ci-v2-${{ steps.setup.outputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.channel }}-${{ steps.setup.outputs.revision }}-
+          sail-kani-ci-v2-${{ steps.setup.outputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.channel }}-
     - name: Configure signed reuse for later checks
       if: inputs.mode == 'restore' && steps.restore.outputs.cache-matched-key != ''
       shell: bash
@@ -66,4 +67,4 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.setup.outputs.path }}
-        key: sail-kani-ci-v1-${{ steps.setup.outputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}
+        key: sail-kani-ci-v2-${{ steps.setup.outputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.channel }}-${{ steps.setup.outputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}
