@@ -1,20 +1,13 @@
 # Kani on macOS arm64
 
-Status: **runtime pinned and running; conformance fails on 3 of 4 fast
-projects.** The aarch64-apple-darwin fork bundle `sail-kani-0.68.0-3` (fork
-commit `65ade112`) is pinned with its stock oracle and Rust payload, and
-`sail engine install --backend kani` installs and authenticates it. run-modes
-matches stock Kani on every harness. arrayvec-pilot, lading_throttle and
-x86_64 build and give the same verdicts, Sail claims and check counts as
-stock, but every harness differs in the source path of standard-library
-checks: the fork bundle's prebuilt std was compiled with rustup at
-`/Users/ec2-user/.rustup` (the EC2 build host) and stock's at
-`/Users/runner/.rustup` (a GitHub runner), so check locations differ and Kani
-orders the checks differently. The bundle has to be rebuilt with rustup at
-`/Users/runner/.rustup` and republished before macOS passes conformance. The
-macOS supervision mechanisms of
-[ADR 0196](../decisions/0196-macos-kani-supervision.md) pass their tests, and
-Linux records, store keys, receipts and verdicts are pinned unchanged by
+Status: **runtime pinned; fast-tier conformance passes.** The
+aarch64-apple-darwin fork bundle `sail-kani-0.68.0-4` (fork commit
+`65ade112`) is pinned with its stock oracle and Rust payload, and
+`sail engine install --backend kani` installs and authenticates it. All four
+fast-tier projects match stock Kani 0.68.0 on every harness and round, and
+the fault arm passes. The macOS supervision mechanisms of
+[ADR 0196](../decisions/0196-macos-kani-supervision.md) pass their tests,
+and Linux records, store keys, receipts and verdicts are pinned unchanged by
 byte fixtures.
 
 ## Environment
@@ -23,8 +16,8 @@ byte fixtures.
 |---|---|
 | Host | `mac-m4.metal` (10 cores, 24 GiB), us-east-2, macOS 26.7.3, lane `kani-mac-dev`, 2026-11-30 |
 | Toolchain | rustc 1.99.0, cargo-nextest 0.9.152, Command Line Tools with libclang (libproc 0.15.0's bindgen build works); Homebrew Python 3.12 for the setup scripts (the system `python3` is 3.9.6) |
-| Sail | `feat/kani-macos`; debug builds for the tests, release builds at `bca15a35` for the Kani rows |
-| Kani runtime | `sail-kani-0.68.0-3` (archive sha256 `93bfe17c…`, 109,269,056 bytes); oracle stock Kani 0.68.0 for aarch64-apple-darwin (archive sha256 `a5d39a5d…`) |
+| Sail | `feat/kani-macos`; debug builds for the tests, release builds for the Kani rows |
+| Kani runtime | `sail-kani-0.68.0-4` (archive sha256 `16212c25…`, 109,267,844 bytes); oracle stock Kani 0.68.0 for aarch64-apple-darwin (archive sha256 `a5d39a5d…`) |
 
 ## Results
 
@@ -100,57 +93,73 @@ gone. Only an uncatchable signal ends it, so the harness timeout sends
 (tokio's `Child::kill`). Probe script sha256
 `2e565dafbee97a6a1ed512e4d1a4ea2d1c27e93566e1d96e16649a35ae7fa079`.
 
+## The macOS fork bundle
+
+`sail-kani-0.68.0-4` is fork commit `65ade112` built with
+`cargo bundle -- 0.68.0` on `kani-mac-dev`, with upstream's `macos-14`
+dependency step, rustup at `/Users/runner/.rustup`, Cargo at
+`/Users/runner/.cargo` and the checkout at `/Users/runner/work/kani/kani`,
+the paths stock's release build embeds. Its 145 archive entries have the
+same layout and modes as the first macOS build; its 13 Mach-O files are
+arm64 and pass `codesign -v`; `nm -u` finds no `setsid`, `setpgid`,
+`daemon` or `posix_spawnattr_setpgroup` import in `cbmc`,
+`goto-instrument`, `goto-cc`, `goto-analyzer` or `kissat`; and no file names
+the build user's home. Through the same `kani-driver`
+invocation, stage path, target and Cargo home, S9's nine arrayvec harnesses
+give stock's exact check multisets (461 checks), summaries and exit codes; only
+the order of check blocks and CBMC's solver rounds differ, which conformance
+maps (ADR 0187). Build log, inspection and parity outputs:
+`r4-evidence.tar.gz`, sha256
+`88d815b2a3f65d0991935a9113719f06a7be99d482ab069b28a4b5fe15f162aa`.
+
 ## Kani runs against stock
 
-Release build at `bca15a35`, 2026-11-30, `-j 8`. Raw logs, reports, bench
-JSON and the comparison script are in `mac-validate-bca15a35.tar.gz` (sha256
-`2b5de11b9cbeeae844bbabd44ebbb5b0f0a647314c5cb4846b9e43a91ea29840`, kept
-outside the repository).
+Release build at `8859356e`, 2026-12-01, `-j 8`, `sail-kani-0.68.0-4`. Raw
+logs, reports and bench JSON: `mac-validate-8859356e.tar.gz`, sha256
+`6c64408d4c1e45f673978dab80d1ec5c86a929e9e98485d73358d8d1548f3d95`, kept
+outside the repository.
 
 | Check | Result |
 |---|---|
-| `sail engine install --backend kani` | installed from the published asset in 28 s; `sail engine status` reports the runtime authenticated |
-| Kani conformance fast, run-modes (3 rounds) | **Same 54**: 18 harnesses, 1,092 checks; report sha256 `e12b4d4b…` |
-| arrayvec-pilot (S9's nine harnesses) | **Different 27**; report sha256 `753e617a…` |
-| lading_throttle (`--solver cadical`) | **Different 51**; report sha256 `65ca163f…` |
-| x86_64 (`--all-features`) | **Different 102**; report sha256 `88ddcfeb…` |
-| Fault arm | all six cases pass (none, truncated exit, kill after results, kill before results, hang, Sail deadline); none gives a Sail claim or a state entry. The memory-cap case needs `systemd-run` and does not run on macOS. `fault.json` sha256 `18e9db6e…` |
-| `ci/run.sh host` | clippy clean; nextest 1,738 run, 1,724 passed, 13 failed, 1 timed out. Eleven failures are the daemon, shared-cache, temporal, symbolic, edit-session and no-reuse tests that also fail at the base. Two `kani_supervise` tests, `a_kill_before_kanis_harness_timeout_stays_a_crash` and `a_chain_holding_the_output_does_not_hold_the_stand_in` (timed out), failed under the full workspace's exec stalls; `kani_supervise` alone then passed 26 of 26 three times. `host.log` sha256 `8d8f60fe…` |
+| `sail engine install --backend kani` | installs from the published asset; `sail engine status` reports the runtime authenticated |
+| arrayvec-pilot (S9's nine harnesses), 3 rounds | **Same 27**, 5,451 checks; report sha256 `a9638bf5…` |
+| run-modes, 3 rounds | **Same 54**, 1,092 checks; report sha256 `c6924bd0…` |
+| lading_throttle (`--solver cadical`), 3 rounds | **Same 51**, 12,075 checks; report sha256 `823f8347…` |
+| x86_64 (`--all-features`), 3 rounds | **Same 102**, 18,069 checks; report sha256 `5ebb49e0…` |
+| Fault arm | all six cases pass in each of the four runs (none, truncated exit, kill after results, kill before results, hang, Sail deadline); none gives a Sail claim or a state entry. The memory-cap case needs `systemd-run` and does not run on macOS. `fault.json` sha256 `aacf5f82…` |
+| `ci/run.sh host` (at `bca15a35`) | clippy clean; nextest 1,738 run, 1,724 passed, 13 failed, 1 timed out. Eleven failures are the daemon, shared-cache, temporal, symbolic, edit-session and no-reuse tests that also fail at the base. Two `kani_supervise` tests, `a_kill_before_kanis_harness_timeout_stays_a_crash` and `a_chain_holding_the_output_does_not_hold_the_stand_in` (timed out), failed under the full workspace's exec stalls; `kani_supervise` alone then passed 26 of 26 three times. `host.log` sha256 `8d8f60fe…` |
 
-In the 180 differing harness runs the verdicts, the Sail claims and the
-number of checks equal stock's. With the std prefix normalized the check
-multisets are identical (`checksets.py` in the archive). Both bundles
-embed their build host's rustup path in the same 23 library files: the
-fork's name `/Users/ec2-user/.rustup` and stock's `/Users/runner/.rustup`.
-run-modes' output names no std source location, so it matches.
+Timings, `-j 8`, wall seconds. Cold removes targets and replay state before
+the pair; seed is the warm session's first run; warm-unchanged repeats it
+with sources unchanged. Every pair's parity check passed. The `-4` rows are
+one pair each; the medians from three pairs (nine for warm) on `-3`, the
+same fork source, are beside them.
 
-Timings, `-j 8`, wall seconds, medians. Cold removes targets and replay state
-before each of 3 alternating pairs. Seed is the first run of each of three
-warm sessions (stock first). Warm-unchanged is 3 alternating pairs in each of
-those sessions (9 pairs).
+| Project | Arm | Stock | Sail | Stock, `-3` medians | Sail, `-3` medians |
+|---|---|---|---|---|---|
+| arrayvec-pilot | cold | 4.01 | 3.87 | 4.07 | 3.87 |
+| arrayvec-pilot | seed | 4.08 | 3.89 | 4.04 | 3.89 |
+| arrayvec-pilot | warm unchanged | 3.62 | 0.06 | 3.66 | 0.06 |
+| run-modes | cold | 0.92 | 1.24 | 0.90 | 1.06 |
+| run-modes | seed | 0.88 | 1.32 | 0.90 | 1.20 |
+| run-modes | warm unchanged | 0.83 | 0.08 | 0.81 | 0.08 |
 
-| Project | Arm | Stock | Sail | Sail / stock |
-|---|---|---|---|---|
-| arrayvec-pilot | cold | 4.07 | 3.87 | 0.95 |
-| arrayvec-pilot | seed | 4.04 | 3.89 | 0.96 |
-| arrayvec-pilot | warm unchanged | 3.66 | 0.06 | 0.02 |
-| run-modes | cold | 0.90 | 1.06 | 1.17 |
-| run-modes | seed | 0.90 | 1.20 | 1.33 |
-| run-modes | warm unchanged | 0.81 | 0.08 | 0.10 |
+Earlier attempts:
 
-arrayvec-pilot's samples count as failed in the bench reports because their
-parity check fails on the same std path difference; the wall times are as
-measured.
+- `bca15a35`, 2026-11-30, `sail-kani-0.68.0-3`: run-modes Same 54;
+  arrayvec-pilot Different 27, lading_throttle Different 51, x86_64
+  Different 102. Verdicts, claims and check counts equal stock's; the `-3`
+  bundle's std was built with rustup under the build host's home, so std
+  check locations named a different path. `-3` is superseded. Archive sha256
+  `2b5de11b9cbeeae844bbabd44ebbb5b0f0a647314c5cb4846b9e43a91ea29840`.
+- `8859356e`, 2026-12-01: refused with `SAIL6321` before running; the
+  cached stock stage still linked the `-3` runtime's Rust prefix.
 
 ## Remaining gates
 
-- Rebuild the aarch64-apple-darwin fork bundle with rustup at
-  `/Users/runner/.rustup`, publish it as the next fork release, repin, and
-  rerun the fast tier.
-- `nm -u` over every Mach-O the stand-in supervises (`cbmc`,
-  `goto-instrument` and the programs they run; not `kani-driver`, which
-  imports `setsid` through Rust std as stock Kani's does), and `codesign -v`
-  over every Mach-O in the pinned bundle.
+- `nm -u` over the programs outside the bundle that supervised tools run
+  (the bundle's own supervised tools pass; `kani-driver` is not supervised
+  and imports `setsid` through Rust std as stock Kani's does).
 - The 60-commit replay and the two-crate workspace; ADR 0187 determinism.
 - A clean `cargo install sail-solve` on a Mac with only the Command Line
   Tools, and one with Xcode alone and `SDKROOT` set (libproc's bindgen

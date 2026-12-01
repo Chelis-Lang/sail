@@ -352,10 +352,8 @@ Kani mode requires its own explicit options and refuses Verus engine, portfolio,
 background and forwarded options. `sail verify` without `--backend kani` keeps the
 Verus workflow. Generated
 harnesses (`autoharness`) and concrete playback are unsupported. Native Linux CLI/direct-pilot,
-package and extension gates pass. On macOS the pinned runtime installs and runs, and run-modes matches stock
-Kani. On projects that reach the standard library, check locations name a
-different std source path than stock's until the macOS bundle is rebuilt
-([record](validation/kani-macos.md)); verdicts match.
+package and extension gates pass. On macOS arm64 the pinned runtime matches stock Kani on the fast tier and
+passes the fault arm ([record](validation/kani-macos.md)).
 See [the run-modes record](validation/kani-run-modes.md), [the batch record](validation/kani-batch.md), [the fork record](validation/kani-fork.md),
 [the original-driver record](validation/kani-original-driver.md) and
 [payload preparation](validation/kani-payload-installation.md) for component
@@ -386,11 +384,6 @@ evidence for each process ([ADR 0196](decisions/0196-macos-kani-supervision.md))
   (jetsam) is a crash.
 - The result store and `remembered-best` work as with delegated cgroups.
 - Signed CI receipts are Linux-only.
-- Until the bundle is rebuilt, a check located in the standard library names
-  its source under `/Users/ec2-user/.rustup` where stock Kani names
-  `/Users/runner/.rustup`, and Kani lists such checks in a different order.
-  Verdicts and check counts are unchanged
-  ([record](validation/kani-macos.md)).
 
 `sail engine install --backend kani` needs Python 3.11 or newer as `python3`
 (`SAIL6308`); the Command Line Tools ship 3.9, so install one from python.org

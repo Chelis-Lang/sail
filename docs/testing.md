@@ -349,10 +349,10 @@ the [containment record](validation/dependency-store-fail-closed.md).
 
 ## Kani conformance
 
-`ci/local.sh conformance kani fast` (local-only, native Linux x86-64) compares
+`ci/local.sh conformance kani fast` (local-only, native Linux x86-64 or macOS arm64) compares
 the experimental Kani backend, which runs Sail's Kani fork, with stock Kani run
 twice per harness without Sail (installed on first use with
-`ci/kani-fetch.py --bundle-pin engine/kani/bundle-linux.json`; `--stock-runtime
+`ci/kani-fetch.py --bundle-pin engine/kani/bundle-<linux|macos>.json`; `--stock-runtime
 DIR` names another copy), on the pinned projects in `corpus/kani-corpus.toml`,
 each with its own CI arguments,
 for `SAIL_KANI_ROUNDS` rounds (default 3) with `SAIL_KANI_JOBS` slots
@@ -375,6 +375,10 @@ waits for the others within its `--timeout-ms`; for the standard tier pass
 [supervision record](validation/kani-supervision.md#integrated-main-2026-11-28)
 did. A run that waits longer is no claim (`SAIL6312`) and counts against the
 harness.
+After a runtime repin, delete the cached stock stage
+(`kani-corpus/stock-stage-0.68.0-<host>` under Sail's cache): it links the
+previous runtime's Rust prefix, and the harness and `sail-bench kani` refuse
+it with `SAIL6321`.
 Run the batch benchmarks on a native Linux validation host after
 installing both the Sail Kani runtime and the pinned stock runtime
 described above.
