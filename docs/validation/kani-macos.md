@@ -26,7 +26,7 @@ byte fixtures.
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
 | `sail-kani`, `sail-api`, `sail-mcp`, `sail-conformance`, `sail-bench` | 509 passed, 2 skipped |
 | `sail-kani --features fault-injection` | 157 passed |
-| `kani_supervise` (unix and macOS cases) | 26 passed in each of nine runs but one; that run had one failure of `sails_deadline_kills_a_hang_and_its_descendants` (1.0 s), which did not recur |
+| `kani_supervise` (unix and macOS cases) | 26 passed in each of nine runs but one; that run had one failure of `sails_deadline_kills_a_hang_and_its_descendants` (1.0 s), explained and fixed below |
 | `kani_supervise --features kani-fault-injection` | 27 passed, three runs; injected tracking, footprint and lifetime-footprint failures are never clean |
 | `sail-solve` tests matching `kani` and the `mcp` binary; the `SAIL6306` CLI test | 14 passed; 1 passed |
 | `ci/test-kani-{bundle,toolchain,install,fetch}.py` under Python 3.12 | pass, including `renamex_np(RENAME_EXCL)` refusing an existing destination |
@@ -40,6 +40,55 @@ marker and to wait up to 120 s for readiness. None of those failures came
 from the supervision code. The deadline tests now require the descendant's
 pid, recorded by its parent right after the fork, and set the run up again
 with a longer deadline if the deadline fired before the fork.
+
+## Host gate on kani-mac-dev, 2026-12-01
+
+The deadline sweep could miss a process. Under load (load average 32),
+`sails_deadline_kills_a_hang_and_its_descendants` recorded one leftover where
+macOS's deadline should leave none. The run ended at once and its verdict was
+still a timeout, but the deadline and the memory-limit kill each ran one
+sweep, so a process first listed after that sweep settled (a fork still in
+flight) lived until the sweep after the tool's exit counted it. Both kills now
+sweep until two sweeps in a row settle with nothing to kill, at most 64
+sweeps; the sweep after exit still counts what is left. A unit test with a
+process that appears only after a sweep settled fails when the kill runs one
+sweep and passes with the fix
+(`ending_a_tree_reaches_a_process_listed_only_after_a_sweep_settled`).
+`a_deadline_during_a_fork_storm_leaves_nothing` checks a tool forking without
+pause when the deadline fires; it passes with one sweep too on this host, so
+it is coverage, not the regression. After the fix, `kani_supervise` passed 27
+of 27 in five runs beside a `cargo build -j 8` loop (load average 8 to 17),
+and `sail-kani` with and without fault injection and `kani_supervise` with
+`kani-fault-injection` passed.
+
+Three `kani_supervise` tests failed under load because of the tests:
+
+- `a_kill_before_kanis_harness_timeout_stays_a_crash` and
+  `a_signal_after_complete_results_is_mirrored_and_recorded` (71.5 s each)
+  set Sail's deadline 60 s after setup. A stalled first exec let it fire
+  before the driver's kill or the tool's output, and the verdicts were
+  correctly timeouts. Tests that never mean to reach the deadline now set it
+  600 s out; the deadline tests keep theirs.
+- `a_chain_holding_the_output_does_not_hold_the_stand_in` hit nextest's
+  180 s limit in its cleanup: its stand-in ended at its 5 s deadline, but
+  `pkill` can miss a fork-and-exit chain until it ends after 150 s. Cleanup
+  now also kills the chain's process group, and the test has six minutes for
+  its eight runs, each still bounded by its own assertion.
+
+Fourteen non-Kani tests (daemon, shared cache, temporal worker and service,
+symbolic, edit session, no reuse and the MCP handshake) fail on kani-mac-dev
+alone and at `main` `9da425ef` on the same host (17 and 20 of the 30 tests in
+those binaries). On this host the first exec of a fresh copy of the 99 MB
+debug `sail` took 16.2 s, the second 0.03 s; XProtect and Spotlight were the
+busiest processes. The tests give fresh binaries 10 to 60 s. kani-mac-s9 ran
+the same tests clean, so this is a property of the host, not the code.
+`portfolio::tests::guard_kills_group_without_kill_on_path` failed once
+(signal 6 where 9 was expected), observed and unexplained.
+
+Full `ci/run.sh host` at `e75cf8be`: 1,723 passed, 15 failed, none in
+`kani_supervise`; all 15 are the host failures above. Logs:
+`mac-hostgate-13df0253.tar.gz`, sha256
+`3cc74bd0e68a206c9be77f6766baaa5a3ff675a2b8427473cacdc067ffc9a78c`.
 
 A compiled fork-and-exit chain (each member forks and exits at once) left
 in the tool's group made the sweep record zero leftovers and a clean run on
