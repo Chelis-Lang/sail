@@ -419,6 +419,23 @@ a sample or its seed fails. The private `evidence_directory` in the JSON
 report contains timings, unedited outputs and the parity verdicts. See
 [the native benchmark validation record](validation/kani-bench-batch.md).
 
+### Kani cost policy
+
+The big Kani rows take hours of native host time, so they run on this
+schedule (owner direction):
+
+| When | Run |
+|---|---|
+| Every Kani fix | The fast tier's small projects and the fault arm |
+| Once per release candidate | The s2n-quic-core 60-commit history replay, and Firecracker conformance at `-j 8` |
+| Once per release | Firecracker timing at `-j 8`, 3 rounds; never single-worker |
+| When verdict, store or receipt code changes | Rerun the affected big-corpus rows |
+
+Otherwise big-corpus results carry forward when the diff from their head
+leaves that code unchanged; the
+[qualification record](validation/kani-native-qualification.md) states each
+head and why it still stands.
+
 ## Mutation suite
 
 Both stock and managed commands explicitly use the pinned runtime's Rust
