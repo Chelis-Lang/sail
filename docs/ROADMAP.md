@@ -4,9 +4,8 @@ Current ordering follows the owner's 2026-11-19 decision, recorded in
 [ADR 0174](decisions/0174-v030-native-temporal-scope.md), which amends
 [ADR 0109](decisions/0109-oyster-retired-v030-scope.md) and
 [ADR 0100](decisions/0100-mutation-first-roadmap.md). The latest stable release
-is **0.3.1**, native temporal checking on D.I.V.E. 0.2.0. The next release is
-**v0.4.0**, headlined by the experimental Kani backend (owner checkpoint,
-2026-11-28, [ADR 0180](decisions/0180-kani-phase-scope.md)). Symbolic rechecks
+is **0.4.0** (2026-12-01), which brings Kani harnesses into Sail (owner
+checkpoint 2026-11-28, [ADR 0180](decisions/0180-kani-phase-scope.md)). Symbolic rechecks
 (`sail runtime symbolic-check`, [#805](https://github.com/Chelis-Lang/sail/issues/805))
 ship as a point release when D.I.V.E. 0.3 lands
 ([milestone 17](https://github.com/Chelis-Lang/sail/milestone/17)).
@@ -29,17 +28,16 @@ slower than stock Verus. Preserve default-mode correctness, explicit scope,
 provenance and conservative handling of uncertainty. Existing losses to stock
 remain engineering work, including cold runs. No baseline is relaxed.
 
-## Next release: v0.4.0
+## Released: v0.4.0
 
-v0.4.0 ships the experimental Kani backend on native Linux x86-64 and macOS
-arm64, with what has landed on `main` since 0.3.1. It changes no Verus
+v0.4.0 ships the Kani backend on native Linux x86-64 and macOS arm64, along
+with everything that landed on `main` since 0.3.1. It changes no Verus
 verification behavior and keeps D.I.V.E. 0.2.0.
 
 | Item | Gate | Tracker | State |
 |---|---|---|---|
-| Kani backend (experimental) | Same per-check results as `cargo kani`; out-of-memory and timeouts never reported as success; warm unchanged rerun ≤1 s where receipts apply | [#135](https://github.com/Chelis-Lang/sail/issues/135) | Qualified on Linux and the macOS fast tier and fault arm ([Linux](validation/kani-native-qualification.md), [macOS](validation/kani-macos.md)); see the Kani table below |
-| Symbolic rechecks | Not in v0.4.0; need D.I.V.E. 0.3's symbolic worker | [#805](https://github.com/Chelis-Lang/sail/issues/805) | Unlisted in `sail help runtime`; planned with D.I.V.E. 0.3 |
-| Publication | Owner approves the exact final candidate | [Releasing](releasing.md), [v0.4.0 milestone](https://github.com/Chelis-Lang/sail/milestone/15) | Version set to 0.4.0; candidate being built |
+| Kani backend | Same per-check results as `cargo kani`; out-of-memory and timeouts never reported as success; warm unchanged rerun ≤1 s where receipts apply | [#135](https://github.com/Chelis-Lang/sail/issues/135) | Shipped in 0.4.0 ([Linux](validation/kani-native-qualification.md), [macOS](validation/kani-macos.md)); see the Kani table below |
+| Publication | Owner approves the exact final candidate | [Release record](validation/release-candidate.md) | Published 2026-12-01 |
 
 Unfinished groundwork on `main` (the mutation campaign model, profiling
 library modules and the cvc5 development backend) ships
