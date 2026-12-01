@@ -9,6 +9,11 @@
 //! deadline did not fire; nothing was left in the leaf afterwards. Anything
 //! else is no-claim with its reasons: timeout, out of memory, crash, or
 //! incomplete (stopped). See ADR 0182.
+//!
+//! A `cbmc` record that is not final is a crash, except when Kani's harness
+//! timeout ended it: the driver reported a timeout for the harness and the
+//! stand-in left its harness-timeout mark, its own evidence that it was still
+//! running when the timeout was due. That is a timeout, as plain Kani reports.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -96,7 +101,7 @@ impl Verdict {
 
 fn outcome_text(outcome: Outcome) -> &'static str {
     match outcome {
-        Outcome::Timeout => "timed out: Sail's deadline fired",
+        Outcome::Timeout => "timed out: Sail's deadline or Kani's harness timeout fired",
         Outcome::OutOfMemory => "out of memory",
         Outcome::Crash => "crash: a tool failed or was terminated by a signal",
         _ => "incomplete supervision evidence",
@@ -131,14 +136,24 @@ impl Findings {
         }
     }
 
-    fn process(&mut self, record: &Record) {
+    /// `driver_timeout`: the driver reported that the harness timed out.
+    fn process(&mut self, record: &Record, driver_timeout: bool) {
         let tool = record.tool.as_str();
         if !record.finished {
-            self.reasons.push(format!(
-                "{tool} process {} has no final evidence",
-                record.pid
-            ));
-            self.crash = true;
+            if tool == "cbmc" && driver_timeout && record.harness_timeout_reached {
+                self.timeout = true;
+                self.reasons.push(format!(
+                    "{tool} process {} was still running when Kani's harness timeout was due, \
+                     and the driver stopped it",
+                    record.pid
+                ));
+            } else {
+                self.reasons.push(format!(
+                    "{tool} process {} has no final evidence",
+                    record.pid
+                ));
+                self.crash = true;
+            }
             return;
         }
         if !record.supervised {
@@ -158,6 +173,10 @@ impl Findings {
                 record.oom_events.unwrap_or(0),
                 record.oom_kill_events.unwrap_or(0)
             ));
+        }
+        if tool == "cbmc" && record.memory == Some(Memory::DriverLeaf) {
+            self.reasons
+                .push("cbmc ran without its own memory leaf".into());
         }
         if record.memory == Some(Memory::Cgroup)
             && (record.oom_events.is_none() || record.oom_kill_events.is_none())
@@ -249,7 +268,11 @@ impl Supervision {
                         continue;
                     }
                     match read_json::<Record>(&path) {
-                        Ok(record) if record.kind == super::RECORD_KIND && record.version == 1 => {
+                        Ok(mut record)
+                            if record.kind == super::RECORD_KIND && record.version == 1 =>
+                        {
+                            record.harness_timeout_reached =
+                                path.with_extension(super::HARNESS_TIMEOUT_MARK).exists();
                             found.push(record);
                         }
                         Ok(_) => unreadable.push(format!("{name}: unsupported record")),
@@ -303,6 +326,19 @@ impl Supervision {
     /// number of checks Kani reported for it.
     #[must_use]
     pub fn judge(&self, goto_file: &Path, shown: Option<usize>) -> Verdict {
+        self.judge_reported(goto_file, shown, false)
+    }
+
+    /// [`Self::judge`], given also whether the driver reported that the
+    /// harness timed out. That report alone never makes a timeout: the
+    /// stand-in's own mark must show it was running when the timeout was due.
+    #[must_use]
+    pub fn judge_reported(
+        &self,
+        goto_file: &Path,
+        shown: Option<usize>,
+        driver_timeout: bool,
+    ) -> Verdict {
         let goto = instrumented(goto_file);
         let goto = goto.canonicalize().unwrap_or(goto);
         let goto = goto.to_string_lossy();
@@ -325,7 +361,7 @@ impl Supervision {
             .collect();
         let cbmc: Vec<&&Record> = mine.iter().filter(|record| record.tool == "cbmc").collect();
         for record in &mine {
-            findings.process(record);
+            findings.process(record, driver_timeout);
         }
         let [cbmc] = cbmc.as_slice() else {
             findings.reasons.push(format!(
@@ -424,12 +460,9 @@ pub fn evidence(
     harness: &crate::Harness,
     attributes: Option<&crate::discovery::Attributes>,
     verdict: &Verdict,
-    unwind_argument: Option<u32>,
+    unwind: &crate::UnwindSettings,
 ) -> Result<Evidence, crate::Error> {
-    supervised(
-        harness.bounded_evidence(attributes, unwind_argument)?,
-        verdict,
-    )
+    supervised(harness.bounded_evidence(attributes, unwind)?, verdict)
 }
 
 /// `evidence` under `verdict`: a completed result with clean supervision is

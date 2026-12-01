@@ -323,6 +323,7 @@ fn a_replayed_result_carries_store_provenance() -> Result<(), Box<dyn std::error
             backend: sail_api::bounded::Backend::Kani,
             kind: sail_api::bounded::SubjectKind::Harness,
             id: "h".into(),
+            namespace: None,
         },
         outcome: Outcome::Success,
         tier: Some(Tier::Bounded),
@@ -403,5 +404,133 @@ fn a_selected_solver_whose_checks_differ_from_the_measurement_is_no_claim()
         assert!(verdict.solver_choice().is_none());
         assert!(verdict.message().is_some_and(|m| m.contains("SAIL6381")));
     }
+    Ok(())
+}
+
+/// A `goto-instrument` in the driver's leaf (no leaf, limit or events of its
+/// own) is judged as before: the same clean verdict, and every failure it can
+/// still show is no-claim. `cbmc` never may run without its own leaf.
+#[test]
+fn goto_instrument_in_the_driver_leaf_keeps_the_verdict() -> Result<(), Box<dyn std::error::Error>>
+{
+    let shared = || {
+        let mut record = clean("goto-instrument", 1);
+        record.memory = Some(Memory::DriverLeaf);
+        record.oom_events = None;
+        record.oom_kill_events = None;
+        record.memory_peak_bytes = None;
+        record
+    };
+    assert_eq!(
+        judged("shared-clean", &[shared(), clean("cbmc", 2)])?,
+        judged(
+            "leaf-clean",
+            &[clean("goto-instrument", 1), clean("cbmc", 2)]
+        )?
+    );
+    let mut killed = shared();
+    killed.exit_code = None;
+    killed.signal = Some(9);
+    assert_eq!(
+        outcome(&judged("shared-killed", &[killed, clean("cbmc", 2)])?),
+        Some(Outcome::Crash)
+    );
+    let mut late = shared();
+    late.deadline_fired = true;
+    late.exit_code = None;
+    late.signal = Some(9);
+    assert_eq!(
+        outcome(&judged("shared-late", &[late, clean("cbmc", 2)])?),
+        Some(Outcome::Timeout)
+    );
+    let mut left = shared();
+    left.leftover_processes = Some(1);
+    assert!(!judged("shared-left", &[left, clean("cbmc", 2)])?.clean());
+    if cfg!(target_os = "linux") {
+        let mut unobserved = shared();
+        unobserved.leftover_processes = None;
+        assert!(!judged("shared-unobserved", &[unobserved, clean("cbmc", 2)])?.clean());
+    }
+    let mut cbmc = clean("cbmc", 2);
+    cbmc.memory = Some(Memory::DriverLeaf);
+    let verdict = judged("cbmc-shared", &[shared(), cbmc])?;
+    assert!(
+        verdict
+            .message()
+            .is_some_and(|text| text.contains("cbmc ran without its own memory leaf")),
+        "{verdict:?}"
+    );
+    Ok(())
+}
+
+/// An unfinished `cbmc` record, with or without the stand-in's timeout mark,
+/// judged with or without the driver's timeout report.
+fn interrupted(
+    name: &str,
+    marked: bool,
+    driver_timeout: bool,
+) -> Result<Verdict, Box<dyn std::error::Error>> {
+    let root = directory(name)?;
+    let mut cbmc = clean("cbmc", 2);
+    cbmc.finished = false;
+    cbmc.ended_unix_ms = None;
+    cbmc.exit_code = None;
+    cbmc.output = None;
+    for record in [clean("goto-instrument", 1), cbmc] {
+        let path = super::records(&root).join(format!("{}-{}.json", record.tool, record.pid));
+        std::fs::write(&path, serde_json::to_vec(&record)?)?;
+        if marked && record.tool == "cbmc" {
+            std::fs::write(path.with_extension(super::super::HARNESS_TIMEOUT_MARK), b"")?;
+        }
+    }
+    let verdict = Supervision::load(&root).judge_reported(Path::new(GOTO), None, driver_timeout);
+    std::fs::remove_dir_all(root)?;
+    Ok(verdict)
+}
+
+#[test]
+fn kanis_harness_timeout_is_a_timeout_only_with_the_stand_ins_mark_and_the_drivers_report()
+-> Result<(), Box<dyn std::error::Error>> {
+    let timed_out = interrupted("kani-timeout", true, true)?;
+    assert_eq!(outcome(&timed_out), Some(Outcome::Timeout), "{timed_out:?}");
+    assert!(
+        timed_out
+            .message()
+            .is_some_and(|message| message.contains("Kani's harness timeout was due")),
+        "{timed_out:?}"
+    );
+    // Either piece alone leaves the unfinished record a crash.
+    for (name, marked, reported) in [
+        ("kani-timeout-unmarked", false, true),
+        ("kani-timeout-unreported", true, false),
+        ("kani-timeout-neither", false, false),
+    ] {
+        let verdict = interrupted(name, marked, reported)?;
+        assert_eq!(
+            outcome(&verdict),
+            Some(Outcome::Crash),
+            "{name}: {verdict:?}"
+        );
+        assert!(
+            verdict
+                .message()
+                .is_some_and(|message| message.contains("has no final evidence")),
+            "{name}: {verdict:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_timeout_mark_does_not_change_a_finished_record() -> Result<(), Box<dyn std::error::Error>> {
+    let root = directory("kani-timeout-finished")?;
+    for record in [clean("goto-instrument", 1), clean("cbmc", 2)] {
+        let path = super::records(&root).join(format!("{}-{}.json", record.tool, record.pid));
+        std::fs::write(&path, serde_json::to_vec(&record)?)?;
+        std::fs::write(path.with_extension(super::super::HARNESS_TIMEOUT_MARK), b"")?;
+    }
+    let verdict = Supervision::load(&root).judge_reported(Path::new(GOTO), Some(7), true);
+    std::fs::remove_dir_all(root)?;
+    assert!(verdict.clean(), "{verdict:?}");
     Ok(())
 }

@@ -16,8 +16,9 @@ use super::closure::Entry;
 /// The store namespace and receipt document kind.
 pub(super) const NAMESPACE: &str = "kani-v1";
 pub(super) const KIND: &str = "sail-kani-receipt";
-/// The current document schema binds the supervised solver route.
-pub(super) const VERSION: u32 = 2;
+/// The current document schema binds the supervised solver route and names
+/// each harness with its crate.
+pub(super) const VERSION: u32 = 3;
 const DOCUMENT: &str = "receipt.json";
 /// Receipts kept per request key: the newest, so a revert can still hit.
 pub(super) const KEPT: usize = 8;
@@ -51,8 +52,9 @@ pub(super) struct Receipt {
     /// The original run's capture directory, which its records name.
     pub(super) capture: String,
     pub(super) created_unix_ms: u64,
-    /// Every harness the run reported, each with a completed, supervised result.
-    pub(super) harnesses: Vec<String>,
+    /// Every harness the run reported, by name and crate, each with a
+    /// completed, supervised result.
+    pub(super) harnesses: Vec<crate::HarnessId>,
     /// The original paths of the codegen metadata the harnesses were
     /// discovered from, stored as `discovered/<index>.kani-metadata.json`.
     pub(super) discovered: Vec<String>,

@@ -381,7 +381,15 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
         .map_err(|error| format!("Cargo home: {error}"))?;
     let root = crate::kani_setup::root()?;
     let cancel = cancellation()?;
-    let (stage, manifest) = stage(&root)?;
+    // Installed beside `sail`, as `sail-runtime-worker` is.
+    let supervisor = std::env::current_exe()
+        .map_err(|error| format!("cannot locate sail: {error}"))?
+        .with_file_name(sail_kani::supervise::BINARY);
+    if options.receipts && options.solver_policy == sail_kani::SolverPolicy::Original {
+        // A receipt key binds the supervisor's digest; hash it beside the
+        // stage check instead of after it.
+        sail_kani::receipts::prefetch_file_sha256(&supervisor);
+    }
     let targets = root.join("targets");
     {
         use std::os::unix::fs::DirBuilderExt as _;
@@ -400,6 +408,10 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
         &cancel,
     )
     .map_err(|error| error.to_string())?;
+    // Probe delegation beside the stage check; nothing staged runs before
+    // the check passes.
+    sail_kani::execution::prefetch_delegation(&target, &supervisor);
+    let (stage, manifest) = stage(&root)?;
     let attempt = crate::kani_setup::private_attempt(&root)?;
     let (store, unavailable) = receipts(options, &root);
     let jobs = (!options.single()).then(|| {
@@ -408,11 +420,7 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
             .and_then(std::num::NonZeroU32::new)
             .map_or(Jobs::Default, Jobs::Count)
     });
-    // Installed beside `sail`, as `sail-runtime-worker` is.
     let store_root = root.join("cbmc-store");
-    let supervisor = std::env::current_exe()
-        .map_err(|error| format!("cannot locate sail: {error}"))?
-        .with_file_name(sail_kani::supervise::BINARY);
     let request = Request {
         project: &project,
         cargo_home: &cargo_home,
@@ -563,7 +571,7 @@ fn harness_document(
 ) -> Result<(&'static str, serde_json::Value), String> {
     let harness = &checked.decoded;
     let evidence = checked
-        .bounded_evidence(options.unwind)
+        .bounded_evidence()
         .map_err(|error| error.to_string())?;
     let outcome = checked
         .admitted()
@@ -579,6 +587,7 @@ fn harness_document(
     );
     let document = serde_json::json!({
         "harness": harness.name,
+        "crate": harness.crate_name,
         "backend": "kani",
         "evidence_tier": evidence_tier(&evidence),
         "outcome": outcome,
@@ -635,19 +644,29 @@ fn report(
         serde_json::to_writer(&mut *out, &result).map_err(|error| error.to_string())?;
         writeln!(out).map_err(|error| error.to_string())?;
     } else {
+        // A name two selected crates share is shown with its crate.
+        let mut named = std::collections::BTreeMap::new();
+        for checked in &batch.harnesses {
+            *named
+                .entry(checked.decoded.name.as_str())
+                .or_insert(0_usize) += 1;
+        }
         for checked in &batch.harnesses {
             let harness = &checked.decoded;
+            let label = if named[harness.name.as_str()] > 1 {
+                harness.id().to_string()
+            } else {
+                harness.name.clone()
+            };
             match (checked.admitted(), checked.refusal()) {
                 (Some(observation), _) => writeln!(
                     out,
-                    "experimental kani: {} for {}",
+                    "experimental kani: {} for {label}",
                     outcome_name(observation.outcome()),
-                    harness.name
                 ),
                 (None, refusal) => writeln!(
                     out,
-                    "experimental kani: no admitted result for {} (native {}): {}",
-                    harness.name,
+                    "experimental kani: no admitted result for {label} (native {}): {}",
                     harness.native_status,
                     refusal.unwrap_or_default()
                 ),
@@ -691,7 +710,7 @@ fn single(
 ) -> Result<u8, String> {
     let success = capture.observation.outcome() == sail_kani::Outcome::BoundedSuccess;
     let evidence = capture
-        .bounded_evidence(options.unwind)
+        .bounded_evidence()
         .map_err(|error| error.to_string())?;
     if options.json {
         let health = health::harness(
@@ -705,7 +724,8 @@ fn single(
         );
         let mut result = serde_json::json!({
             "kind": "sail-kani-bounded-result", "version": 1, "backend": "kani",
-            "experimental": true, "harness": options.harnesses[0], "unwind": options.unwind,
+            "experimental": true, "harness": options.harnesses[0],
+            "crate": capture.observation.crate_name(), "unwind": options.unwind,
             "arguments": options.arguments,
             "observation": capture.observation, "attributes": capture.attributes,
             "solver": solver(&options.arguments, &capture.attributes, capture.observation.mode(), capture.supervision.solver_choice()),

@@ -177,12 +177,60 @@ pub(crate) struct Prepared<'s> {
     tool_path: String,
 }
 
-/// SHA-256 of a file, streamed.
+/// SHA-256 of a file, streamed. A digest [`prefetch_file_sha256`] started
+/// for the same path in this process is taken instead of hashing again.
 pub(crate) fn file_sha256(path: &Path) -> Result<String, String> {
+    let prefetched = prefetched()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(path);
+    match prefetched.map(std::thread::JoinHandle::join) {
+        Some(Ok(digest)) => digest,
+        Some(Err(_)) | None => hash_file(path),
+    }
+}
+
+fn hash_file(path: &Path) -> Result<String, String> {
     let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut digest = <sha2::Sha256 as sha2::Digest>::new();
-    std::io::copy(&mut file, &mut digest).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut buffer = vec![0_u8; 1 << 20];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => sha2::Digest::update(&mut digest, &buffer[..count]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
+    }
     Ok(format!("{:x}", sha2::Digest::finalize(digest)))
+}
+
+type Prefetched =
+    std::collections::HashMap<PathBuf, std::thread::JoinHandle<Result<String, String>>>;
+
+fn prefetched() -> &'static std::sync::Mutex<Prefetched> {
+    static PREFETCHED: std::sync::OnceLock<std::sync::Mutex<Prefetched>> =
+        std::sync::OnceLock::new();
+    PREFETCHED.get_or_init(std::sync::Mutex::default)
+}
+
+/// Start hashing `path` on a thread, so that a later receipt key in this
+/// process, which binds the file's digest (the supervisor binary's), does not
+/// wait for it. The bytes hashed are the file's bytes when the thread reads
+/// them, as when the key hashes them itself; a thread that cannot start, or
+/// fails, leaves the key to hash the file as before.
+pub fn prefetch_file_sha256(path: &Path) {
+    let owned = path.to_path_buf();
+    let Ok(handle) = std::thread::Builder::new()
+        .name("prefetch-digest".into())
+        .spawn(move || hash_file(&owned))
+    else {
+        return;
+    };
+    prefetched()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(path.to_path_buf(), handle);
 }
 
 /// How the workspace is described: `cargo metadata --no-deps --offline` run
@@ -198,7 +246,9 @@ pub(crate) struct Metadata<'a> {
 
 const METADATA_LIMIT: Duration = Duration::from_secs(60);
 const MAX_METADATA_BYTES: u64 = 64 * 1024 * 1024;
-const ELIGIBILITY_REVISION: u32 = 10;
+/// Revision 11: harness identity includes the crate, and the evidence's
+/// unwind bound follows the manifest's Kani flags.
+const ELIGIBILITY_REVISION: u32 = 11;
 
 fn metadata(request: &Metadata<'_>) -> Result<Vec<u8>, String> {
     let output = request.directory.join("cargo-metadata.json");
@@ -297,12 +347,17 @@ fn kani_manifest_flags(document: &toml::Table) -> toml::Table {
     merged
 }
 
-/// Every `--harness-timeout` value the driver takes from the manifest at
-/// `path`. `Err` when the manifest cannot be read or a value is not one the
-/// driver would pass as a duration.
-pub(crate) fn manifest_harness_timeouts(path: &Path) -> Result<Vec<String>, String> {
-    let document = read_manifest(path)?;
-    match kani_manifest_flags(&document).get("harness-timeout") {
+/// The merged Kani flags of the manifest at `path`, as the driver reads them.
+/// `Err` when the manifest cannot be read.
+pub(crate) fn manifest_kani_flags(path: &Path) -> Result<toml::Table, String> {
+    Ok(kani_manifest_flags(&read_manifest(path)?))
+}
+
+/// Every value the driver passes for `flag` from merged manifest flags, in
+/// order: a string is one value and an array of strings one per element.
+/// `Err` for any other form, which the driver refuses.
+pub(crate) fn flag_strings(flags: &toml::Table, flag: &str) -> Result<Vec<String>, String> {
+    match flags.get(flag) {
         None => Ok(Vec::new()),
         Some(toml::Value::String(value)) => Ok(vec![value.clone()]),
         Some(toml::Value::Array(values)) => values
@@ -311,11 +366,18 @@ pub(crate) fn manifest_harness_timeouts(path: &Path) -> Result<Vec<String>, Stri
                 value
                     .as_str()
                     .map(str::to_owned)
-                    .ok_or_else(|| "a manifest harness timeout is not a string".to_owned())
+                    .ok_or_else(|| format!("a manifest {flag} value is not a string"))
             })
             .collect(),
-        Some(_) => Err("the manifest harness timeout is not a duration".into()),
+        Some(_) => Err(format!("the manifest {flag} is not a string")),
     }
+}
+
+/// Every `--harness-timeout` value the driver takes from the manifest at
+/// `path`. `Err` when the manifest cannot be read or a value is not one the
+/// driver would pass as a duration.
+pub(crate) fn manifest_harness_timeouts(path: &Path) -> Result<Vec<String>, String> {
+    flag_strings(&manifest_kani_flags(path)?, "harness-timeout")
 }
 
 fn read_manifest(path: &Path) -> Result<toml::Table, String> {
@@ -568,7 +630,7 @@ pub(crate) struct Run<'a> {
     pub(crate) project: &'a Path,
     pub(crate) cargo_home: &'a Path,
     pub(crate) discovered: &'a [PathBuf],
-    pub(crate) harnesses: Vec<String>,
+    pub(crate) harnesses: Vec<crate::HarnessId>,
     pub(crate) observations: RunObservations,
 }
 

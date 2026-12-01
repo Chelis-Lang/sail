@@ -9,7 +9,7 @@ fn export() -> Value {
     json!({
         "metadata":{"version":"1.0","kani_version":"0.68.0"},
         "tools":{"kani":"0.68.0","cbmc":"6.11.0 (cbmc-6.11.0)","solvers":[{"name":"cadical","version":null}]},
-        "harness_metadata":[{"pretty_name":HARNESS,"attributes":{"kind":"Proof","should_panic":false},
+        "harness_metadata":[{"pretty_name":HARNESS,"crate_name":"pilot","attributes":{"kind":"Proof","should_panic":false},
             "is_automatically_generated":false,"is_bounded":false,"is_ctor_based":false,"has_loop_contracts":false,
             "contract":{"contracted_function_name":null,"recursion_tracker":null}}],
         "cbmc":[{"harness_id":HARNESS,"cbmc_metadata":{"version":"6.11.0"},
@@ -51,6 +51,7 @@ fn bounded_success_is_distinct_from_verified_and_preserves_counts() -> Result<()
             "backend_configuration",
             "check_counts",
             "cover_checks",
+            "crate",
             "evidence_tier",
             "failed_checks",
             "harness",
@@ -85,7 +86,7 @@ fn bounded_success_converts_to_the_shared_record() -> Result<(), crate::Error> {
     assert_eq!(
         shared(&result)?,
         json!({
-            "subject": {"backend": "kani", "kind": "harness", "id": HARNESS},
+            "subject": {"backend": "kani", "kind": "harness", "id": HARNESS, "namespace": "pilot"},
             "outcome": "success",
             "tier": "bounded",
             "strength": "bounded",
@@ -169,6 +170,8 @@ fn missing_duplicate_and_contradictory_native_authority_refuse() -> Result<(), c
             "/harness_metadata/0/pretty_name",
             json!("other::handwritten"),
         ),
+        ("/harness_metadata/0/crate_name", json!("")),
+        ("/harness_metadata/0/crate_name", json!(null)),
         ("/harness_metadata/0/attributes/should_panic", json!(true)),
         (
             "/harness_metadata/0/attributes/kind",
@@ -352,11 +355,11 @@ fn batch_admits_each_harness_on_its_own() -> Result<(), crate::Error> {
     // Native success with an unadmitted solver is a refusal, never a success.
     assert_eq!(smt.native_status, "Success");
     assert!(smt.observation.is_err());
-    let record = smt.bounded_evidence(None, None)?;
+    let record = smt.bounded_evidence(None, &crate::UnwindSettings::argument(None))?;
     assert_eq!(record.outcome, sail_api::bounded::Outcome::Unsupported);
     assert_eq!(record.tier, None);
     assert_eq!(record.cost.wall_ms, Some(1234));
-    let admitted = handwritten.bounded_evidence(None, Some(6))?;
+    let admitted = handwritten.bounded_evidence(None, &crate::UnwindSettings::argument(Some(6)))?;
     assert_eq!(
         admitted.bounds[0].kind,
         sail_api::bounded::BoundKind::Unwind
@@ -382,7 +385,7 @@ fn batch_timeout_and_out_of_memory_are_never_success() -> Result<(), crate::Erro
             .find(|harness| harness.name == OTHER)
             .ok_or_else(|| crate::refuse("missing harness"))?;
         assert!(other.observation.is_err());
-        let record = other.bounded_evidence(None, None)?;
+        let record = other.bounded_evidence(None, &crate::UnwindSettings::argument(None))?;
         assert_eq!(record.outcome, outcome);
         assert!(!record.outcome.completed() || record.tier.is_none());
     }
@@ -416,6 +419,7 @@ fn batch_run_level_contradictions_refuse_every_harness() -> Result<(), crate::Er
         ),
         ("/property_details/1/harness_id", json!(HARNESS)),
         ("/harness_metadata/1/pretty_name", json!(HARNESS)),
+        ("/harness_metadata/1/crate_name", json!(null)),
         ("/verification_results/results/1/status", json!("Error")),
     ] {
         let mut changed = original.clone();
@@ -430,6 +434,130 @@ fn batch_run_level_contradictions_refuse_every_harness() -> Result<(), crate::Er
         list.pop();
     }
     assert!(batch(&dropped, None, 0, ok).is_err());
+    Ok(())
+}
+
+/// A workspace run over two crates that each define HARNESS, and a third
+/// harness only one crate defines. Kani keys every record but the metadata
+/// by name alone, so each name occurs once per crate that defines it.
+fn two_crates() -> Value {
+    let mut value = export();
+    for (key, list) in [
+        ("harness_metadata", "/harness_metadata"),
+        ("cbmc", "/cbmc"),
+        ("error_details", "/error_details"),
+        ("property_details", "/property_details"),
+        ("results", "/verification_results/results"),
+    ] {
+        let first = value
+            .pointer(&format!("{list}/0"))
+            .cloned()
+            .unwrap_or_default();
+        let mut copy = first.clone();
+        let mut third = first;
+        if key == "harness_metadata" {
+            copy["crate_name"] = json!("copilot");
+            third["pretty_name"] = json!(THIRD);
+            third["goto_file"] = json!("/target/pilot-third.out");
+            copy["goto_file"] = json!("/target/copilot-handwritten.out");
+        } else {
+            third["harness_id"] = json!(THIRD);
+        }
+        if let Some(list) = value.pointer_mut(list).and_then(Value::as_array_mut) {
+            list.push(copy);
+            list.push(third);
+        }
+    }
+    value["harness_metadata"][0]["goto_file"] = json!("/target/pilot-handwritten.out");
+    value["verification_results"]["summary"] =
+        json!({"total_harnesses":3,"executed":3,"status":"completed","successful":3,"failed":0});
+    value
+}
+
+const THIRD: &str = "pilot::third";
+
+/// Same-named harnesses of two crates are two harnesses, each reported
+/// with its crate and no result, and the rest of the run is admitted (#853).
+#[test]
+fn same_named_harnesses_of_two_crates_are_reported_without_a_result() -> Result<(), crate::Error> {
+    let text = b"VERIFICATION:- SUCCESSFUL\nVERIFICATION:- SUCCESSFUL\nVERIFICATION:- SUCCESSFUL\n";
+    let value = two_crates();
+    let harnesses = batch(&value, None, 0, text)?;
+    let ids: Vec<_> = harnesses
+        .iter()
+        .map(|harness| (harness.name.as_str(), harness.crate_name.as_str()))
+        .collect();
+    assert_eq!(
+        ids,
+        [(HARNESS, "copilot"), (HARNESS, "pilot"), (THIRD, "pilot")]
+    );
+    for harness in &harnesses[..2] {
+        let refusal = harness
+            .observation
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(refusal.contains("SAIL6314"), "{refusal}");
+        assert!(refusal.contains("(`copilot`, `pilot`)"), "{refusal}");
+        assert_eq!(harness.native_status, "Success");
+        assert_eq!(harness.duration_ms, None);
+        let record = harness.bounded_evidence(None, &crate::UnwindSettings::argument(None))?;
+        assert_eq!(record.outcome, sail_api::bounded::Outcome::Unsupported);
+        assert_eq!(record.tier, None);
+        assert_eq!(record.subject.id, HARNESS);
+        assert_eq!(
+            record.subject.namespace.as_deref(),
+            Some(harness.crate_name.as_str())
+        );
+    }
+    assert_eq!(
+        harnesses[0].goto_file.as_deref(),
+        Some("/target/copilot-handwritten.out")
+    );
+    let third = harnesses[2].observation.as_ref().map_err(Clone::clone)?;
+    assert_eq!(third.outcome(), Outcome::BoundedSuccess);
+    assert_eq!(third.crate_name(), "pilot");
+    // A selection names harnesses as Kani's `--harness` does: by name.
+    let selected = [HARNESS.to_owned(), THIRD.to_owned()];
+    assert!(batch(&value, Some(&selected), 0, text).is_ok());
+    // A name that occurs once more in any per-harness record than in the
+    // metadata, or once less, refuses the run.
+    for list in [
+        "/cbmc",
+        "/error_details",
+        "/property_details",
+        "/verification_results/results",
+    ] {
+        let mut changed = value.clone();
+        if let Some(records) = changed.pointer_mut(list).and_then(Value::as_array_mut) {
+            records.remove(1);
+        }
+        assert!(batch(&changed, None, 0, text).is_err(), "accepted {list}");
+    }
+    // Two records of one harness in one crate are not two harnesses.
+    let mut twice = value.clone();
+    twice["harness_metadata"][1]["crate_name"] = json!("pilot");
+    assert!(batch(&twice, None, 0, text).is_err());
+    // A single-harness decode of a name two crates share refuses as well.
+    let mut single = value;
+    for list in [
+        "/harness_metadata",
+        "/cbmc",
+        "/error_details",
+        "/property_details",
+        "/verification_results/results",
+    ] {
+        if let Some(records) = single.pointer_mut(list).and_then(Value::as_array_mut) {
+            records.pop();
+        }
+    }
+    let refused = parsed(
+        &single,
+        0,
+        b"VERIFICATION:- SUCCESSFUL\nVERIFICATION:- SUCCESSFUL\n",
+    );
+    assert!(refused.is_err_and(|error| error.to_string().contains("SAIL6314")));
     Ok(())
 }
 
@@ -594,7 +722,7 @@ fn should_panic_contracts_and_loop_contracts_carry_their_qualifiers() -> Result<
         verified_stubs: vec!["gcd".into()],
     };
     let stubbed = observe("stubbed_clock")?
-        .qualified_evidence(Some(&attributes), None)
+        .qualified_evidence(Some(&attributes), &crate::UnwindSettings::argument(None))
         .map_err(|error| crate::refuse(error.to_string()))?;
     let record = serde_json::to_value(&stubbed).map_err(|e| crate::refuse(e.to_string()))?;
     assert_eq!(record["modes"], json!([{"mode": "stubbing"}]));
@@ -610,12 +738,62 @@ fn should_panic_contracts_and_loop_contracts_carry_their_qualifiers() -> Result<
         json!({"kind": "unwind", "scope": "subject", "value": 3, "source": "annotation"})
     );
     let argued = observe("stubbed_clock")?
-        .qualified_evidence(Some(&attributes), Some(9))
+        .qualified_evidence(Some(&attributes), &crate::UnwindSettings::argument(Some(9)))
         .map_err(|error| crate::refuse(error.to_string()))?;
     assert_eq!(argued.bounds[0].value, 9);
     assert_eq!(
         argued.bounds[0].source,
         sail_api::bounded::BoundSource::Argument
+    );
+    Ok(())
+}
+
+/// The manifest's Kani flags: `unwind` overrides the attribute, and
+/// `default-unwind` applies only without one (#854).
+#[test]
+fn manifest_unwind_settings_follow_kani_precedence() -> Result<(), crate::Error> {
+    let attributes = crate::Attributes {
+        unwind: Some(3),
+        solver: None,
+        stubs: Vec::new(),
+        verified_stubs: Vec::new(),
+    };
+    let configured = |unwind, default_unwind, attributes: &crate::Attributes| {
+        observe("stubbed_clock")?
+            .qualified_evidence(
+                Some(attributes),
+                &crate::UnwindSettings {
+                    unwind,
+                    default_unwind,
+                    established: true,
+                },
+            )
+            .map(|evidence| evidence.bounds[0].clone())
+            .map_err(|error| crate::refuse(error.to_string()))
+    };
+    let configuration = sail_api::bounded::BoundSource::Configuration;
+    let bound = configured(Some((5, configuration)), Some(2), &attributes)?;
+    assert_eq!((bound.value, bound.source), (5, configuration));
+    let bound = configured(None, Some(2), &attributes)?;
+    assert_eq!(
+        (bound.value, bound.source),
+        (3, sail_api::bounded::BoundSource::Annotation)
+    );
+    let unannotated = crate::Attributes {
+        unwind: None,
+        ..attributes.clone()
+    };
+    let bound = configured(None, Some(2), &unannotated)?;
+    assert_eq!((bound.value, bound.source), (2, configuration));
+    // Settings Sail could not establish state no unwind bound at all.
+    let unknown = observe("stubbed_clock")?
+        .qualified_evidence(Some(&attributes), &crate::UnwindSettings::unknown())
+        .map_err(|error| crate::refuse(error.to_string()))?;
+    assert!(
+        unknown
+            .bounds
+            .iter()
+            .all(|bound| bound.kind != sail_api::bounded::BoundKind::Unwind)
     );
     Ok(())
 }

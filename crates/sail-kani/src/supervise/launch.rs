@@ -64,6 +64,16 @@ pub(super) fn probe() -> ExitCode {
 
 /// `sail-kani-supervise launch <dir> -- <driver> <args>...`
 pub(super) fn launch(args: &[OsString]) -> ExitCode {
+    // `launch <dir> --seeds N -- <driver> ...` also starts the CBMC spawner.
+    let (seeds, args) = match args {
+        [directory, flag, count, rest @ ..] if flag == "--seeds" => {
+            let mut kept = vec![directory.clone()];
+            kept.extend_from_slice(rest);
+            (Some(count.clone()), kept)
+        }
+        _ => (None, args.to_vec()),
+    };
+    let args = args.as_slice();
     let (Some(directory), Some(separator), Some(driver)) = (args.first(), args.get(1), args.get(2))
     else {
         let _ = writeln!(
@@ -93,6 +103,9 @@ pub(super) fn launch(args: &[OsString]) -> ExitCode {
         );
         return ExitCode::from(2);
     }
+    if let Some(seeds) = seeds {
+        spawner(directory, &seeds);
+    }
     let mut command = Command::new(driver);
     command.args(&args[3..]);
     for name in SESSION {
@@ -104,6 +117,24 @@ pub(super) fn launch(args: &[OsString]) -> ExitCode {
         "error[SAIL6344]: cannot start the Kani driver: {error}"
     );
     ExitCode::from(127)
+}
+
+/// Start the CBMC spawner ([`super::zygote`]) in the driver's leaf. It
+/// becomes the driver's child once this process replaces itself. Any failure
+/// leaves every `cbmc` stand-in on the path without a spawner.
+fn spawner(directory: &Path, seeds: &OsString) {
+    let Ok(supervisor) = std::env::current_exe() else {
+        return;
+    };
+    let _ = Command::new(supervisor)
+        .arg("spawner")
+        .arg(directory)
+        .arg(seeds)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 /// `systemd-run`, when installed in a root-owned system directory.
@@ -172,11 +203,12 @@ pub fn available(supervisor: &Path) -> Result<(), String> {
         .spawn()
         .map_err(|error| format!("systemd-run: {error}"))?;
     let deadline = Instant::now() + Duration::from_secs(20);
+    let exited = super::Exited::open(child.id());
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
+                exited.wait(Duration::from_millis(10));
             }
             Ok(None) | Err(_) => {
                 let _ = child.kill();
@@ -213,15 +245,15 @@ pub fn command(
     directory: &Path,
     driver: &Path,
     budget: u64,
+    seeds: usize,
 ) -> Result<Command, String> {
     let systemd_run = systemd_run().ok_or("systemd-run is not installed")?;
     let mut command = scope(&systemd_run, Some(budget));
-    command
-        .arg(supervisor)
-        .arg("launch")
-        .arg(directory)
-        .arg("--")
-        .arg(driver);
+    command.arg(supervisor).arg("launch").arg(directory);
+    if seeds > 0 {
+        command.arg("--seeds").arg(seeds.to_string());
+    }
+    command.arg("--").arg(driver);
     Ok(command)
 }
 
@@ -234,6 +266,9 @@ pub fn session(command: &mut Command) {
 /// the empty leaves. Returns the number of processes that were left.
 #[must_use]
 pub fn clean(directory: &Path) -> Option<u64> {
+    // The spawner and its unclaimed seeds are Sail's, not the run's: they
+    // go first, so only processes the tools left are counted.
+    super::zygote::stop(directory);
     let Some(Cgroup::Delegated { root }) = super::read_cgroup(directory) else {
         return None;
     };

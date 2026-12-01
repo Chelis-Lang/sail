@@ -14,7 +14,9 @@
 //!
 //! On Linux each CBMC process runs in its own cgroup v2 leaf (memory limit,
 //! swap off, OOM group kill) below a delegated scope from `systemd-run --user
-//! --scope -p Delegate=yes` around the driver. When delegation is unavailable
+//! --scope -p Delegate=yes` around the driver. Millisecond-scale
+//! `goto-instrument` processes stay in the driver's leaf with exit, signal,
+//! deadline and descendant supervision only ([`Memory::DriverLeaf`]). When delegation is unavailable
 //! Sail says so; process supervision (exit, signal, output, deadline,
 //! descendants) continues and memory supervision is reported unavailable.
 
@@ -33,8 +35,12 @@ pub mod launch;
 mod output;
 pub(crate) mod selection;
 mod standin;
+pub(crate) use standin::Exited;
 pub mod store;
+mod tee;
 pub mod verdict;
+#[cfg(target_os = "linux")]
+pub mod zygote;
 
 pub use output::Output;
 
@@ -82,7 +88,17 @@ pub struct Config {
     /// Capture the live ordinary arm's complete checks for acceptance.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub capture_checks: bool,
+    /// Kani's effective `--harness-timeout`, when the run has one Sail can
+    /// read. A `cbmc` stand-in still running when it is due leaves a
+    /// [`HARNESS_TIMEOUT_MARK`] beside its record, as the driver's kill on
+    /// timeout cannot be caught.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_timeout_ms: Option<u64>,
 }
+
+/// Extension of the mark a `cbmc` stand-in leaves beside its record when
+/// Kani's harness timeout is due while it still runs.
+pub const HARNESS_TIMEOUT_MARK: &str = "harness-timeout";
 
 /// The stand-in's action for the named policy.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -168,6 +184,11 @@ pub enum Memory {
     Cgroup,
     /// No cgroup: peak sampled from the process, no limit or events.
     Unavailable,
+    /// A non-CBMC tool (`goto-instrument`) in a delegated run: it shares the
+    /// driver's leaf under the run's scope limit, with no leaf, limit or
+    /// events of its own. Exit, signal, deadline and descendants are still
+    /// supervised; a kernel kill shows as a signal. Never valid for `cbmc`.
+    DriverLeaf,
 }
 
 /// Evidence for one supervised CBMC or `goto-instrument` process.
@@ -188,11 +209,12 @@ pub struct Record {
     pub pid: u32,
     /// Arguments after the program name.
     pub argv: Vec<String>,
-    /// SHA-256 of the arguments, each followed by a NUL byte.
+    /// SHA-256 of the arguments, each followed by a NUL byte. Empty for
+    /// `goto-instrument`, which nothing keys or routes on.
     pub argv_sha256: String,
     /// Canonical GOTO input path.
     pub goto_file: String,
-    /// SHA-256 of the GOTO input when the process started.
+    /// SHA-256 of the GOTO input when the process started; `cbmc` only.
     pub goto_sha256: Option<String>,
     /// Whether the stand-in supervised the process.
     pub supervised: bool,
@@ -237,6 +259,10 @@ pub struct Record {
     pub solver_choice: Option<SolverChoice>,
     /// The record is final: the process ended and every field is observed.
     pub finished: bool,
+    /// The stand-in was still running when Kani's harness timeout was due:
+    /// its [`HARNESS_TIMEOUT_MARK`] exists. Read from the mark, never stored.
+    #[serde(skip)]
+    pub harness_timeout_reached: bool,
 }
 
 /// What the result store did for one `cbmc` process.
@@ -313,6 +339,8 @@ fn subcommand(args: &[std::ffi::OsString]) -> std::process::ExitCode {
         match first {
             Some("launch") => return launch::launch(&args[1..]),
             Some("probe") => return launch::probe(),
+            Some("spawner") => return zygote::spawner(&args[1..]),
+            Some("seed") => return zygote::seed(&args[1..]),
             _ => {}
         }
     }
@@ -377,6 +405,42 @@ fn read_config(directory: &Path) -> Result<Config, String> {
         return Err("unsupported supervision configuration".into());
     }
     Ok(config)
+}
+
+/// The part of the run's configuration a tool other than `cbmc` uses: its
+/// deadline and (on macOS) its memory limit. Priors, store settings and the
+/// solver policy are only for `cbmc`, so they are skipped, not built.
+#[derive(Deserialize)]
+struct ToolConfig {
+    kind: String,
+    version: u32,
+    deadline_unix_ms: u64,
+    harness_memory_max: u64,
+    budget: u64,
+    headroom_percent: u64,
+}
+
+/// The configuration of a non-CBMC tool: [`read_config`]'s checks and limits,
+/// with every CBMC-only part empty.
+fn read_tool_config(directory: &Path) -> Result<Config, String> {
+    let view: ToolConfig = read_json(&directory.join(CONFIG))?;
+    if view.kind != CONFIG_KIND || view.version != 1 {
+        return Err("unsupported supervision configuration".into());
+    }
+    Ok(Config {
+        kind: view.kind,
+        version: view.version,
+        deadline_unix_ms: view.deadline_unix_ms,
+        harness_memory_max: view.harness_memory_max,
+        budget: view.budget,
+        headroom_percent: view.headroom_percent,
+        priors: BTreeMap::new(),
+        fault_substitute: None,
+        store: None,
+        solver_policy: None,
+        capture_checks: false,
+        harness_timeout_ms: None,
+    })
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
@@ -475,6 +539,66 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_reads_only_its_limits_from_the_full_configuration()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory =
+            std::env::temp_dir().join(format!("sail-kani-tool-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)?;
+        let full = Config {
+            kind: CONFIG_KIND.into(),
+            version: 1,
+            deadline_unix_ms: 123_456,
+            harness_memory_max: 7 << 30,
+            budget: 9 << 30,
+            headroom_percent: 115,
+            priors: BTreeMap::from([(
+                "/t/h.out".to_owned(),
+                Prior {
+                    peak_bytes: 1,
+                    cbmc_ms: 2,
+                    killed: false,
+                },
+            )]),
+            fault_substitute: Some("/bin/false".into()),
+            store: Some(store::Settings {
+                root: "/s".into(),
+                namespace: "default".into(),
+                tools: "t".into(),
+                max_bytes: 1,
+                harness_timeout_ms: Some(3),
+            }),
+            solver_policy: Some(SolverPolicy::Select),
+            capture_checks: true,
+            harness_timeout_ms: Some(3_000),
+        };
+        std::fs::write(directory.join(CONFIG), serde_json::to_vec(&full)?)?;
+        assert_eq!(read_config(&directory)?, full);
+        assert_eq!(
+            read_tool_config(&directory)?,
+            Config {
+                priors: BTreeMap::new(),
+                fault_substitute: None,
+                store: None,
+                solver_policy: None,
+                capture_checks: false,
+                harness_timeout_ms: None,
+                ..full.clone()
+            }
+        );
+        let other = Config {
+            kind: "other".into(),
+            ..full
+        };
+        std::fs::write(directory.join(CONFIG), serde_json::to_vec(&other)?)?;
+        assert!(read_tool_config(&directory).is_err());
+        std::fs::write(directory.join(CONFIG), b"{")?;
+        assert!(read_tool_config(&directory).is_err());
+        std::fs::remove_dir_all(directory)?;
+        Ok(())
+    }
 
     #[test]
     fn sizes_and_default_budget() {

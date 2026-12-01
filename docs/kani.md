@@ -51,7 +51,17 @@ Harness names are exact, as Kani reports them. Root-level names, such as
 `proof`, are valid; module harnesses use their complete `module::proof` name.
 No suffix matching is used. `--unwind N` is passed to Kani only when you give
 it; otherwise each harness's `#[kani::unwind]` and Kani's defaults apply, as for
-`cargo kani`.
+`cargo kani`. A name selects every harness of that name in the selected crates,
+as `--harness` does for `cargo kani`.
+
+Sail identifies each harness by its name and the crate that defines it, so
+two workspace crates may each define, say, `proofs::check`: both run and both
+are reported, each with its `crate`. Kani 0.68.0's export keys a harness's
+results, CBMC, error and property records by name alone, so they cannot be
+attributed to either harness. Each such harness therefore has no admitted
+result (`SAIL6314`), while the rest of the run keeps its results. Select one
+of the crates with `-p` for a result. A single-harness run of such a name
+refuses with `SAIL6314`.
 
 Every harness, several harnesses, or `--jobs` run one original Kani driver over
 the whole selection with `-j` and terse output, and decode each harness from
@@ -81,8 +91,11 @@ sail verify --backend kani --workspace -Z stubbing -Z function-contracts \
 
 Each batch records every harness's wall time beside the project's kept target.
 The next parallel batch starts the harnesses with a recorded time longest
-first, so a long harness is not left to start last. Harnesses without a
-recorded time follow in Kani's own order. The order changes only when each
+first, so a long harness is not left to start last. A project's first
+parallel batch on a new target, such as a fresh checkout at another path,
+uses the times of the most recently checked other target with the same tools
+that knows any of its harnesses. Harnesses without a recorded time follow in
+Kani's own order. The order changes only when each
 harness starts: the harnesses that run and the results are the same.
 
 Use `--project DIR` for another project and `--cargo-home DIR` for its prepared
@@ -102,10 +115,15 @@ tools' bytes unchanged and records how each process ended. A harness gets a
 result only when its CBMC process exited normally with complete output, no
 signal, no out-of-memory kill and nothing left running, before Sail's
 deadline; otherwise it has no claim (`SAIL6340`), labelled timeout, out of
-memory, crash or incomplete. With a user systemd manager that delegates
+memory, crash or incomplete. When Kani's own `--harness-timeout` kills a CBMC
+process, Sail labels it a timeout as Kani does, provided the supervisor saw the
+process still running when the timeout was due and Kani reported the timeout;
+otherwise an interrupted process is a crash. With a user systemd manager that delegates
 cgroups, the run is a scope capped at `--memory-max SIZE` (default: host
 memory less a tenth or 2 GiB, whichever is larger) and each CBMC process a
 cgroup capped at `--harness-memory-max SIZE` (default: the whole budget).
+`goto-instrument` processes stay in the driver's cgroup, under the run's cap,
+with exit, signal, deadline and leftover-process supervision.
 CBMC processes start only when their previous peak fits the budget, longest
 first. Sizes take `K`, `M`, `G` or `T`. Where delegation is unavailable, for
 example in a container, Sail prints `warning[SAIL6342]` and supervises
@@ -165,16 +183,19 @@ uses separate CBMC result keys and runs without closure receipts.
 ## Result records
 
 A single-harness JSON document has kind `sail-kani-bounded-result`, the
-explicit backend, harness and unwind bound (`null` when not given), the
+explicit backend, harness, its `crate` and unwind bound (`null` when not given), the
 pass-through `arguments`, the original decoded observation, codegen
 `attributes`, the `solver`, a bounded-evidence record and a capture path. A
 batch document has kind `sail-kani-bounded-batch`, the selection, `arguments`,
-`counts`, and one entry per harness: its `backend` (`kani`), `evidence_tier`,
+`counts`, and one entry per harness: its `harness` name and `crate`, its `backend` (`kani`), `evidence_tier`,
 `outcome`, Kani's `native_status`, its
 `duration_ms`, codegen `attributes` (declared unwind, solver, stubs and
 verified stubs), the `solver`, the `observation` or a `refusal`, its
 `supervision` verdict, and a bounded-evidence record. Both documents carry
-`memory_supervision`: delegated, or unavailable with the reason.
+`memory_supervision`: delegated, or unavailable with the reason. The
+bounded-evidence record's `subject` names the harness as `id` and its crate as
+`namespace`. The text summary shows a harness's crate only when another
+selected crate defines a harness of the same name.
 `evidence_tier` uses the values of a Verus function report's field of the same
 name: `bounded` for a supervised `bounded_success` or `counterexample`, and
 `null` for every other result, including timeouts, out-of-memory kills and
@@ -207,6 +228,13 @@ bounded-evidence record carries its qualifiers:
 | Loop contracts | `loop_contracts` | `loop_invariant` and `termination_unchecked`: Kani 0.68.0 does not check `#[kani::loop_decreases]` |
 | `#[kani::should_panic]` | `expected_panic` | Success exactly when Kani's summary says the harness panicked as expected |
 | `#[kani::unwind(N)]` | none | The unwind bound with source `annotation`; `--unwind` overrides it with source `argument` |
+| Manifest `unwind` / `default-unwind` | none | The bound with source `configuration`, from `[kani.flags]`, `[package.metadata.kani.flags]` or `[workspace.metadata.kani.flags]` of the project's `Cargo.toml`, by Kani's precedence: `--unwind`, then the manifest's `unwind`, then `#[kani::unwind]`, then `default-unwind` |
+
+Kani's export does not record the unwind bound CBMC ran with, so Sail derives
+it from these settings as the driver applies them. When it cannot establish
+them (a value the driver would refuse, manifest `cbmc-args`, which can set
+CBMC's bound directly, an unreadable manifest, or a manifest that changed
+during the run) the record states no unwind bound.
 
 A single harness exits 0 for `bounded_success`, 1 for the other two outcomes
 and 2 for refusal. A batch exits 0 when every harness is a bounded success, 2
@@ -348,7 +376,8 @@ result and its assumptions.
 with zero failed unwind checks does not quantify its distance from the bound.
 A batch can retain a timeout from the Kani export alongside a distinct
 supervision outcome. For example, Kani can report a timeout while Sail records
-a crash because the process evidence is incomplete. That row has no claim and
+a crash because the process evidence is incomplete and the supervisor has no
+evidence that the process was still running when Kani's timeout was due. That row has no claim and
 its evidence tier remains null.
 
 ## Experimental MCP tools

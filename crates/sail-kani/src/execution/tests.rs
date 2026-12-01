@@ -15,6 +15,7 @@ fn receipt_provenance_wraps_an_original_cbmc_store_record() -> Result<(), Box<dy
             backend: Backend::Kani,
             kind: SubjectKind::Harness,
             id: "fixture::property".into(),
+            namespace: None,
         },
         outcome: Outcome::Success,
         tier: Outcome::Success.tier(),
@@ -71,6 +72,28 @@ fn completed_child_preserves_exit_and_exact_streams() -> Result<(), Box<dyn std:
     assert_eq!(read(&root.join("stderr"))?, b"diagnostic");
     assert_eq!(std::fs::read(root.join("exit"))?, b"1\n");
     std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+/// The driver's exit is noticed when it happens, not at the next 10 ms
+/// check of the captures: twenty short drivers would take 200 ms then.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_driver_exit_is_noticed_without_waiting_for_the_next_check()
+-> Result<(), Box<dyn std::error::Error>> {
+    let started = Instant::now();
+    for _ in 0..20 {
+        let root = directory()?;
+        let exit = capture(
+            Command::new("/bin/sh").args(["-c", "exit 3"]),
+            &root,
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )?;
+        assert_eq!(exit, 3);
+        std::fs::remove_dir_all(root)?;
+    }
+    assert!(started.elapsed() < Duration::from_millis(150));
     Ok(())
 }
 
@@ -346,12 +369,100 @@ fn kept_target_records_durations_and_orders_parallel_runs() -> Result<(), Box<dy
     );
     assert_eq!(sequential, Vec::<String>::new());
 
-    // An unreadable record only loses the order.
+    // An unreadable record only loses the order, as does the empty or torn
+    // record an unsynced write can leave after a crash; the next record
+    // replaces it.
     std::fs::write(target.directory().join(DURATIONS), b"{not json")?;
     assert_eq!(target.durations(), BTreeMap::new());
+    std::fs::write(target.directory().join(DURATIONS), b"")?;
+    assert_eq!(target.durations(), BTreeMap::new());
+    target.record_durations([("m::a", 7)])?;
+    assert_eq!(target.durations(), BTreeMap::from([("m::a".to_owned(), 7)]));
     drop(target);
     for path in [parent, project, capture] {
         std::fs::remove_dir_all(path)?;
+    }
+    Ok(())
+}
+
+/// A cold target (no prior time for the selection) orders a parallel run by
+/// the newest other kept target for the same tools that has times for it,
+/// such as the same workspace at another checkout path. Its own times, other
+/// tools' targets, unrelated selections and unreadable records never do.
+#[test]
+fn a_cold_target_orders_by_the_newest_sibling_for_the_same_tools()
+-> Result<(), Box<dyn std::error::Error>> {
+    let parent = directory()?;
+    let capture = directory()?;
+    let projects = [directory()?, directory()?, directory()?, directory()?];
+    let cancel = AtomicBool::new(false);
+    let wait = Duration::from_secs(1);
+    let set_age = |target: &Target, seconds: u64| -> Result<(), Box<dyn std::error::Error>> {
+        File::options()
+            .write(true)
+            .open(target.directory().join(DURATIONS))?
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds))?;
+        Ok(())
+    };
+    let older = Target::acquire(&parent, &projects[0], "tools", wait, &cancel)?;
+    older.record_durations([("m::a", 10), ("m::b", 900)])?;
+    set_age(&older, 1)?;
+    let newer = Target::acquire(&parent, &projects[1], "tools", wait, &cancel)?;
+    newer.record_durations([("m::a", 700), ("m::b", 20), ("m::c", 5)])?;
+    set_age(&newer, 2)?;
+    let other_tools = Target::acquire(&parent, &projects[2], "other", wait, &cancel)?;
+    other_tools.record_durations([("m::z", 99_999), ("m::b", 99_999)])?;
+    set_age(&other_tools, 3)?;
+    let cold = Target::acquire(&parent, &projects[3], "tools", wait, &cancel)?;
+
+    let start_order = |harnesses: &[String]| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let request = Request {
+            project: &projects[3],
+            cargo_home: &projects[3],
+            harnesses,
+            unwind: None,
+            jobs: Some(Jobs::Default),
+            arguments: &[],
+            solver_policy: crate::SolverPolicy::Original,
+            process_limit: Duration::from_secs(1),
+            supervisor: Supervisor {
+                binary: Path::new("/nonexistent/sail-kani-supervise"),
+                budget: None,
+                harness_memory_max: None,
+                store: None,
+            },
+            receipts: None,
+        };
+        let mut argv = Vec::new();
+        let _ = std::fs::remove_file(capture.join("harness-order"));
+        Ok(order_file(&cold, &request, &capture, &mut argv)?)
+    };
+    // The newest same-tools sibling, not the other tools' newer one.
+    assert_eq!(start_order(&[])?, ["m::a", "m::b", "m::c"]);
+    assert_eq!(
+        std::fs::read_to_string(capture.join("harness-order"))?,
+        "m::a\nm::b\nm::c\n"
+    );
+    // A selection only the older sibling knows falls back to it.
+    newer.record_durations([("m::only-newer", 1)])?;
+    set_age(&newer, 2)?;
+    older.record_durations([("m::d", 3)])?;
+    set_age(&older, 1)?;
+    assert_eq!(start_order(&["m::d".to_owned()])?, ["m::d"]);
+    // Nothing anywhere for the selection: Kani's order.
+    assert_eq!(start_order(&["m::none".to_owned()])?, Vec::<String>::new());
+    // An unreadable newer record is skipped.
+    std::fs::write(newer.directory().join(DURATIONS), b"{not json")?;
+    set_age(&newer, 4)?;
+    assert_eq!(start_order(&[])?, ["m::b", "m::a", "m::d"]);
+    // The target's own times always win.
+    cold.record_durations([("m::own", 1)])?;
+    assert_eq!(start_order(&[])?, ["m::own"]);
+    drop((older, newer, other_tools, cold));
+    std::fs::remove_dir_all(parent)?;
+    std::fs::remove_dir_all(capture)?;
+    for project in projects {
+        std::fs::remove_dir_all(project)?;
     }
     Ok(())
 }
@@ -383,6 +494,57 @@ fn a_working_delegation_probe_is_remembered_only_under_its_key()
         assert_eq!(delegation_key(&one), Some(first));
     }
     assert_eq!(delegation_key(&project.join("missing")), None);
+    Ok(())
+}
+
+#[test]
+fn a_probe_started_early_is_waited_for_and_remembered_only_when_it_worked()
+-> Result<(), Box<dyn std::error::Error>> {
+    let parent = directory()?;
+    let project = directory()?;
+    let cancel = AtomicBool::new(false);
+    let target = Target::acquire(&parent, &project, "tools", Duration::from_secs(1), &cancel)?;
+    let supervisor = project.join("supervisor");
+    let probed = |result: Result<(), String>| Delegation {
+        key: Some("k1".into()),
+        known: false,
+        probe: Some(std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            result
+        })),
+    };
+    let refused = probed(Err("no delegated user scope".into())).available(&target, &supervisor);
+    assert_eq!(refused, Err("no delegated user scope".into()));
+    assert!(!delegation_known(&target, Some("k1")));
+    assert_eq!(probed(Ok(())).available(&target, &supervisor), Ok(()));
+    assert!(delegation_known(&target, Some("k1")));
+    // A prefetched probe is taken once by the same target and supervisor.
+    let other = project.join("other-supervisor");
+    probes()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(
+            (target.directory().to_path_buf(), supervisor.clone()),
+            probed(Err("prefetched".into())),
+        );
+    let taken = Delegation::take_or_start(&target, &supervisor);
+    assert_eq!(
+        taken.available(&target, &supervisor),
+        Err("prefetched".into())
+    );
+    assert!(
+        !probes()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&(target.directory().to_path_buf(), other))
+    );
+    // A remembered probe is not waited for.
+    let remembered = Delegation {
+        key: Some("k1".into()),
+        known: true,
+        probe: None,
+    };
+    assert_eq!(remembered.available(&target, &supervisor), Ok(()));
     Ok(())
 }
 
@@ -545,6 +707,7 @@ fn replay_attempt(directory: PathBuf, hit: bool) -> Attempt<'static> {
             crate::receipts::Prepared::ineligible("live")
         },
         prepared: None,
+        unwind: crate::UnwindSettings::argument(None),
         project: directory.clone(),
         cargo_home: directory.clone(),
         discovered: None,
@@ -638,6 +801,7 @@ fn choice(name: &str, identity: &str) -> crate::supervise::SolverChoice {
 fn observed(solver: &str) -> Observation {
     Observation {
         harness: "h".into(),
+        crate_name: "pkg".into(),
         outcome: crate::Outcome::BoundedSuccess,
         evidence_tier: None,
         check_counts: BTreeMap::new(),
@@ -849,6 +1013,7 @@ fn a_replayed_batch_with_a_non_receiptable_harness_is_refused()
     let harness = |observation: Result<Observation, crate::Error>| Checked {
         decoded: crate::Harness {
             name: "h".into(),
+            crate_name: "pkg".into(),
             native_status: "Success".into(),
             native_exit_status: None,
             duration_ms: None,
@@ -865,6 +1030,7 @@ fn a_replayed_batch_with_a_non_receiptable_harness_is_refused()
         },
         replayed: true,
         receipt_provenance: Some(Provenance::ReceiptLocal),
+        unwind: crate::UnwindSettings::argument(None),
     };
     let batch = |harnesses| Batch {
         directory: root.clone(),
@@ -877,18 +1043,11 @@ fn a_replayed_batch_with_a_non_receiptable_harness_is_refused()
     };
     // No harness is vacuously acceptable; a harness without an admitted
     // result, or without a supervised solver route, is not.
-    assert!(accept_batch(&batch(Vec::new()), None, &run).is_ok());
-    assert!(
-        accept_batch(
-            &batch(vec![harness(Err(crate::refuse("no result")))]),
-            None,
-            &run
-        )
-        .is_err()
-    );
+    assert!(accept_batch(&batch(Vec::new()), &run).is_ok());
+    assert!(accept_batch(&batch(vec![harness(Err(crate::refuse("no result")))]), &run).is_err());
     let (exit, stdout, export) = recorded("solver_cadical")?;
     let observation = crate::decode("harnesses::solver_cadical", exit, &stdout, &export)?;
-    assert!(accept_batch(&batch(vec![harness(Ok(observation))]), None, &run).is_err());
+    assert!(accept_batch(&batch(vec![harness(Ok(observation))]), &run).is_err());
     Ok(())
 }
 
@@ -934,12 +1093,13 @@ fn a_replayed_harness_without_its_supervised_route_is_refused()
         cgroup: None,
         store: StoreSummary::default(),
         receipt: Status::Off,
+        unwind: crate::UnwindSettings::argument(None),
     };
     // The evidence itself is admitted; only the route is missing.
-    captured.bounded_evidence(None)?;
+    captured.bounded_evidence()?;
     let run = Supervision::load(&root.join("supervision"));
     assert!(
-        accept_single(&captured, None, &run)
+        accept_single(&captured, &run)
             .is_err_and(|reason| reason.contains("solver route disagrees"))
     );
     Ok(())
@@ -1045,5 +1205,156 @@ fn randomize_layout_runs_live_in_default_mode() -> Result<(), Box<dyn std::error
     let policy = (crate::supervise::SolverPolicy::Select, "manifest");
     assert!(store_settings(&request, Some(policy), 1 << 30, 1 << 30).is_some());
     std::fs::remove_dir_all(project)?;
+    Ok(())
+}
+
+/// The evidence's unwind settings follow the driver: the manifest's Kani
+/// flags under Sail's `--unwind`, and nothing Sail cannot read (#854).
+#[test]
+fn unwind_settings_follow_the_manifest_kani_flags() -> Result<(), Box<dyn std::error::Error>> {
+    use sail_api::bounded::BoundSource::{Argument, Configuration};
+    let project = directory()?;
+    let manifest = project.join("Cargo.toml");
+    let with = |text: &str, argument: Option<u32>| -> std::io::Result<crate::UnwindSettings> {
+        std::fs::write(&manifest, text)?;
+        Ok(super::unwind_settings(&project, argument))
+    };
+    let known = |unwind, default_unwind| crate::UnwindSettings {
+        unwind,
+        default_unwind,
+        established: true,
+    };
+    assert_eq!(with("[package]\nname = \"p\"\n", None)?, known(None, None));
+    assert_eq!(
+        with("[package]\nname = \"p\"\n", Some(4))?,
+        known(Some((4, Argument)), None)
+    );
+    // All three tables, `[kani.flags]` over the package's over the workspace's.
+    assert_eq!(
+        with(
+            "[workspace.metadata.kani.flags]\nunwind = \"2\"\ndefault-unwind = \"9\"\n\
+             [package.metadata.kani.flags]\nunwind = \"5\"\n",
+            None
+        )?,
+        known(Some((5, Configuration)), Some(9))
+    );
+    assert_eq!(
+        with(
+            "[package.metadata.kani.flags]\nunwind = \"5\"\n[kani.flags]\nunwind = [\"6\", \"7\"]\n",
+            None
+        )?,
+        known(Some((7, Configuration)), None)
+    );
+    assert_eq!(
+        with("[kani.flags]\ndefault-unwind = \"3\"\n", None)?,
+        known(None, Some(3))
+    );
+    // Sail's `--unwind` follows the manifest's flags, so it wins.
+    assert_eq!(
+        with(
+            "[kani.flags]\nunwind = \"5\"\ndefault-unwind = \"3\"\n",
+            Some(8)
+        )?,
+        known(Some((8, Argument)), Some(3))
+    );
+    // Values the driver would refuse, CBMC arguments that can set the bound
+    // themselves, and an unreadable manifest establish nothing.
+    for text in [
+        "[kani.flags]\nunwind = 5\n",
+        "[kani.flags]\nunwind = \"five\"\n",
+        "[kani.flags]\ndefault-unwind = [3]\n",
+        "[kani.flags]\ncbmc-args = [\"--unwind\", \"2\"]\n",
+        "[kani.flags\n",
+    ] {
+        assert_eq!(
+            with(text, Some(4))?,
+            crate::UnwindSettings::unknown(),
+            "{text}"
+        );
+    }
+    // A manifest that changes during the run leaves the bound unknown.
+    let before = with("[kani.flags]\nunwind = \"5\"\n", None)?;
+    assert_eq!(super::settled(before, &project, None), before);
+    std::fs::write(&manifest, "[kani.flags]\nunwind = \"6\"\n")?;
+    assert_eq!(
+        super::settled(before, &project, None),
+        crate::UnwindSettings::unknown()
+    );
+    // A receipt hit keeps the settings read before its lookup only while the
+    // manifest the receipt binds still has them.
+    let hit = || Box::new(replay_attempt(project.clone(), true));
+    let before = with("[kani.flags]\nunwind = \"5\"\n", None)?;
+    assert_eq!(hit().settled(before, &project, None).unwind, before);
+    std::fs::write(&manifest, "[kani.flags]\nunwind = \"6\"\n")?;
+    assert_eq!(
+        hit().settled(before, &project, None).unwind,
+        crate::UnwindSettings::unknown()
+    );
+    std::fs::remove_dir_all(project)?;
+    Ok(())
+}
+
+/// A single-harness run of a name two crates define refuses with
+/// `SAIL6314`, naming both crates, before the missing GOTO path of a lone
+/// harness can turn it into a supervision refusal (#853).
+#[test]
+fn a_single_harness_run_of_a_shared_name_refuses_as_a_collision()
+-> Result<(), Box<dyn std::error::Error>> {
+    let parent = directory()?;
+    let project = directory()?;
+    let capture = directory()?;
+    let cancel = AtomicBool::new(false);
+    let target = Target::acquire(&parent, &project, "tools", Duration::from_secs(1), &cancel)?;
+    let harnesses = vec!["proofs::check".to_owned()];
+    let request = Request {
+        project: &project,
+        cargo_home: &project,
+        harnesses: &harnesses,
+        unwind: None,
+        jobs: None,
+        arguments: &[],
+        solver_policy: crate::SolverPolicy::Original,
+        process_limit: Duration::from_secs(1),
+        supervisor: Supervisor {
+            binary: Path::new("/nonexistent/sail-kani-supervise"),
+            budget: None,
+            harness_memory_max: None,
+            store: None,
+        },
+        receipts: None,
+    };
+    let record = |crate_name: &str| {
+        serde_json::json!({
+            "pretty_name": "proofs::check",
+            "crate_name": crate_name,
+            "goto_file": format!("/target/{crate_name}.out"),
+        })
+    };
+    let mut attempt = replay_attempt(capture.clone(), false);
+    attempt.export = serde_json::to_vec(&serde_json::json!({
+        "metadata": {"version": "1.0", "kani_version": "0.68.0"},
+        "tools": {"kani": "0.68.0", "cbmc": "6.11.0 (cbmc-6.11.0)"},
+        "harness_metadata": [record("pilot"), record("copilot")],
+    }))?;
+    let refusal = admit_single(&target, &request, &attempt, &cancel)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(refusal.contains("SAIL6314"), "{refusal}");
+    assert!(!refusal.contains("SAIL6340"), "{refusal}");
+    assert!(refusal.contains("(`copilot`, `pilot`)"), "{refusal}");
+    // One harness of the name is not a collision.
+    attempt.export = serde_json::to_vec(&serde_json::json!({
+        "harness_metadata": [record("pilot")],
+    }))?;
+    let refusal = admit_single(&target, &request, &attempt, &cancel)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(!refusal.contains("SAIL6314"), "{refusal}");
+    drop(target);
+    for path in [parent, project, capture] {
+        std::fs::remove_dir_all(path)?;
+    }
     Ok(())
 }

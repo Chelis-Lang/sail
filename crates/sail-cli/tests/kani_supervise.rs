@@ -49,6 +49,17 @@ fn setup_full(
     memory: u64,
     store: bool,
 ) -> Result<Run, Box<dyn std::error::Error>> {
+    setup_timed(name, script, deadline_ms, memory, store, None)
+}
+
+fn setup_timed(
+    name: &str,
+    script: &str,
+    deadline_ms: u64,
+    memory: u64,
+    store: bool,
+    harness_timeout_ms: Option<u64>,
+) -> Result<Run, Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("sail-kani-sup-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("real"))?;
@@ -80,6 +91,7 @@ fn setup_full(
             max_bytes: 1 << 30,
             harness_timeout_ms: None,
         }),
+        harness_timeout_ms,
     };
     let bin = supervise::prepare(
         &directory,
@@ -132,11 +144,13 @@ impl Run {
         let driver = self.root.join("driver");
         std::fs::write(
             &driver,
-            "#!/bin/bash\nif [[ -n \"$TEST_UNWIND\" ]]; then exec cbmc --json-ui \"$GOTO\" --unwind \"$TEST_UNWIND\"; fi\nexec cbmc --json-ui \"$GOTO\"\n",
+            format!(
+                "#!/bin/bash\n{WAIT_FOR_SEED}if [[ -n \"$TEST_UNWIND\" ]]; then exec cbmc --json-ui \"$GOTO\" --unwind \"$TEST_UNWIND\"; fi\nexec cbmc --json-ui \"$GOTO\"\n"
+            ),
         )?;
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))?;
         let mut command =
-            supervise::launch::command(supervisor, &self.directory, &driver, 4 << 30)?;
+            supervise::launch::command(supervisor, &self.directory, &driver, 4 << 30, 1)?;
         command.env_clear();
         supervise::launch::session(&mut command);
         let output = command
@@ -320,6 +334,63 @@ fn ordinary_capture_fingerprints_hidden_checks_without_changing_the_stream()
     Ok(())
 }
 
+/// Small output is parsed in the stand-in and large output by the separate
+/// parser; either way the driver gets the exact bytes and status, and the
+/// record carries the same observation of the same document.
+#[test]
+fn small_and_large_output_are_observed_alike() -> Result<(), Box<dyn std::error::Error>> {
+    let run = setup("sizes", r#"cat "$COMPLETE"; exit 10"#, 60_000)?;
+    let small = r#"[{"result":[{"description":"a","property":"h.assertion.1","status":"FAILURE"}]},{"cProverStatus":"failure"}]"#;
+    // Padding inside one message keeps the document's results the same.
+    let large = small.replacen(
+        '[',
+        &format!(
+            r#"[{{"messageText":"{}","messageType":"STATUS-MESSAGE"}},"#,
+            "x".repeat(5 << 20)
+        ),
+        1,
+    );
+    let mut observed = Vec::new();
+    for text in [small.to_owned(), large] {
+        std::fs::write(run.root.join("complete.json"), &text)?;
+        let output = run.command("cbmc", true).output()?;
+        assert!(output.stdout == text.as_bytes(), "forwarded bytes differ");
+        assert_eq!(output.status.code(), Some(10));
+        let record = run.one()?;
+        for entry in std::fs::read_dir(supervise::records(&run.directory))? {
+            std::fs::remove_file(entry?.path())?;
+        }
+        let output = record.output.ok_or("no output evidence")?;
+        assert!(output.complete, "{output:?}");
+        assert_eq!(output.bytes, text.len() as u64);
+        observed.push((
+            output.cprover_status,
+            output.results,
+            output.shown,
+            output.statuses,
+        ));
+    }
+    assert_eq!(observed[0], observed[1]);
+    Ok(())
+}
+
+/// `goto-instrument` reads no CBMC-only configuration and hashes neither its
+/// input nor its arguments; `cbmc` still does both.
+#[test]
+fn goto_instrument_skips_cbmc_only_hashing() -> Result<(), Box<dyn std::error::Error>> {
+    let run = setup("cheap", "echo instrumented; exit 0", 60_000)?;
+    let output = run.command("goto-instrument", true).output()?;
+    assert_eq!(output.stdout, b"instrumented\n");
+    let record = run.one()?;
+    assert!(record.supervised && record.finished, "{record:?}");
+    assert_eq!(record.goto_sha256, None);
+    assert_eq!(record.argv_sha256, "");
+    assert_eq!(record.argv, ["--json-ui", &run.goto.to_string_lossy()]);
+    assert_eq!(record.exit_code, Some(0));
+    assert_eq!(record.leftover_processes, Some(0));
+    Ok(())
+}
+
 #[test]
 fn outside_a_sail_run_the_real_binary_replaces_the_stand_in()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -391,6 +462,95 @@ fn sails_deadline_kills_a_hang_and_its_descendants() -> Result<(), Box<dyn std::
     Ok(())
 }
 
+/// Run a hanging `cbmc` stand-in under Kani's harness timeout and kill it
+/// with `SIGKILL` after `kill_after`, as the driver does on timeout.
+fn killed_by_the_driver(
+    name: &str,
+    harness_timeout_ms: u64,
+    kill_after: std::time::Duration,
+) -> Result<Run, Box<dyn std::error::Error>> {
+    use std::os::unix::process::CommandExt as _;
+    let run = setup_timed(
+        name,
+        "exec sleep 60",
+        60_000,
+        1 << 30,
+        false,
+        Some(harness_timeout_ms),
+    )?;
+    let mut child = run
+        .command("cbmc", true)
+        .stdout(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    std::thread::sleep(kill_after);
+    let killed = Command::new("kill")
+        .args(["-KILL", &child.id().to_string()])
+        .status();
+    let status = child.wait()?;
+    // Then the rest of the group: the real tool the stand-in left.
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .status();
+    assert!(killed?.success());
+    assert_eq!(status.signal(), Some(9));
+    Ok(run)
+}
+
+#[test]
+fn kanis_harness_timeout_kill_is_a_timeout_not_a_crash() -> Result<(), Box<dyn std::error::Error>> {
+    let run = killed_by_the_driver("kani-timeout", 1_000, std::time::Duration::from_secs(2))?;
+    let record = run.one()?;
+    assert!(!record.finished, "{record:?}");
+    let supervision = supervise::verdict::Supervision::load(&run.directory);
+    let verdict = supervision.judge_reported(&run.goto, None, true);
+    assert!(
+        matches!(
+            verdict,
+            supervise::verdict::Verdict::NoClaim {
+                outcome: sail_api::bounded::Outcome::Timeout,
+                ..
+            }
+        ),
+        "{verdict:?}"
+    );
+    // Without the driver's own timeout report it stays a crash.
+    let unreported = supervision.judge(&run.goto, None);
+    assert!(
+        matches!(
+            unreported,
+            supervise::verdict::Verdict::NoClaim {
+                outcome: sail_api::bounded::Outcome::Crash,
+                ..
+            }
+        ),
+        "{unreported:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_kill_before_kanis_harness_timeout_stays_a_crash() -> Result<(), Box<dyn std::error::Error>> {
+    let run = killed_by_the_driver(
+        "kani-early-kill",
+        60_000,
+        std::time::Duration::from_millis(500),
+    )?;
+    let verdict =
+        supervise::verdict::Supervision::load(&run.directory).judge_reported(&run.goto, None, true);
+    assert!(
+        matches!(
+            verdict,
+            supervise::verdict::Verdict::NoClaim {
+                outcome: sail_api::bounded::Outcome::Crash,
+                ..
+            }
+        ),
+        "{verdict:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn left_processes_and_goto_instrument_failures_are_recorded()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -432,31 +592,69 @@ fn failed_setup_runs_the_real_binary_unsupervised() -> Result<(), Box<dyn std::e
 #[test]
 fn a_delegated_leaf_enforces_memory_and_records_the_kill() -> Result<(), Box<dyn std::error::Error>>
 {
+    delegated_oom(0, 64 << 20)?;
+    delegated_oom(1, 64 << 20)?;
+    // The kernel keeps `memory.max` in whole pages: a limit that is not a
+    // multiple of the page size (as the default budget often is) reads back
+    // rounded down, and the seed's leaf must still check out.
+    delegated_oom(1, (64 << 20) + 1)
+}
+
+/// A driver prologue that waits (up to two seconds) until the spawner has a
+/// seed inside its leaf, so a test exercises the seeded start.
+const WAIT_FOR_SEED: &str = r#"cg=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup); root=${cg%/driver}
+for i in $(seq 200); do [[ -n "$(cat "$root"/cbmc-z*/cgroup.procs 2>/dev/null)" ]] && break; sleep 0.01; done
+"#;
+
+/// A tool prologue that records which leaf the real tool runs in.
+const RECORD_LEAF: &str = r#"[[ "$(basename "$0")" == cbmc ]] && sed -n 's/^0::.*\///p' /proc/self/cgroup >> "$LEAF_LOG""#;
+
+/// The leaves the real `cbmc` ran in, and whether each was the expected kind:
+/// a seed's (`cbmc-z<n>`) with a spawner, the stand-in's own otherwise.
+fn assert_leaves(run: &Run, seeds: usize, count: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let log = std::fs::read_to_string(run.root.join("leaves"))?;
+    let leaves: Vec<&str> = log.lines().collect();
+    assert_eq!(leaves.len(), count, "{leaves:?}");
+    for leaf in leaves {
+        assert!(leaf.starts_with("cbmc-"), "{leaf}");
+        assert_eq!(leaf.starts_with("cbmc-z"), seeds > 0, "{leaf}");
+    }
+    Ok(())
+}
+
+fn delegated_oom(seeds: usize, memory: u64) -> Result<(), Box<dyn std::error::Error>> {
     let supervisor = Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise"));
     if let Err(reason) = supervise::launch::available(supervisor) {
         eprintln!("skipped: {reason}");
         return Ok(());
     }
-    let hog = "head -c 400000000 /dev/zero | tail > /dev/null; cat \"$COMPLETE\"; exit 0";
-    let run = setup_with("oom", hog, 60_000, 64 << 20)?;
+    let hog = format!(
+        "{RECORD_LEAF}\nhead -c 400000000 /dev/zero | tail > /dev/null; cat \"$COMPLETE\"; exit 0"
+    );
+    let run = setup_with(&format!("oom{seeds}-{memory}"), &hog, 60_000, memory)?;
     let driver = run.root.join("driver");
     std::fs::write(
         &driver,
-        "#!/bin/bash\ncbmc --json-ui \"$GOTO\" >/dev/null\necho \"cbmc $?\"\n",
+        format!(
+            "#!/bin/bash\n{WAIT_FOR_SEED}cbmc --json-ui \"$GOTO\" >/dev/null\necho \"cbmc $?\"\n"
+        ),
     )?;
     std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))?;
-    let mut command = supervise::launch::command(supervisor, &run.directory, &driver, 1 << 30)?;
+    let mut command =
+        supervise::launch::command(supervisor, &run.directory, &driver, 1 << 30, seeds)?;
     command.env_clear();
     supervise::launch::session(&mut command);
     let output = command
         .env("PATH", format!("{}:/usr/bin:/bin", run.bin.display()))
         .env("GOTO", &run.goto)
         .env("COMPLETE", run.root.join("complete.json"))
+        .env("LEAF_LOG", run.root.join("leaves"))
         .env(supervise::ENV_REAL_BIN, &run.real)
         .env(supervise::ENV_DIRECTORY, &run.directory)
         .stdin(Stdio::null())
         .output()?;
     assert_eq!(String::from_utf8_lossy(&output.stdout), "cbmc 137\n");
+    assert_leaves(&run, seeds, 1)?;
     assert!(matches!(
         supervise::read_cgroup(&run.directory),
         Some(Cgroup::Delegated { .. })
@@ -479,6 +677,76 @@ fn a_delegated_leaf_enforces_memory_and_records_the_kill() -> Result<(), Box<dyn
             }
         ),
         "{verdict:?}"
+    );
+    assert_eq!(supervise::launch::clean(&run.directory), Some(0));
+    Ok(())
+}
+
+/// With a delegated user scope (skipped where none can be made):
+/// `goto-instrument` runs in the driver's leaf with no leaf of its own, its
+/// leftovers are still found and killed, and `cbmc` keeps its own leaf. The
+/// forwarded bytes, statuses and verdict are those of a leaf per process.
+#[test]
+fn goto_instrument_shares_the_driver_leaf_and_cbmc_keeps_its_own()
+-> Result<(), Box<dyn std::error::Error>> {
+    let supervisor = Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise"));
+    if let Err(reason) = supervise::launch::available(supervisor) {
+        eprintln!("skipped: {reason}");
+        return Ok(());
+    }
+    let script = r#"if [[ "$(basename "$0")" == goto-instrument ]]; then
+  sleep 1000 >/dev/null 2>&1 &
+  echo instrumented; exit 0
+fi
+cat "$COMPLETE"; exit 0"#;
+    let run = setup("shared-leaf", script, 60_000)?;
+    let driver = run.root.join("driver");
+    std::fs::write(
+        &driver,
+        "#!/bin/bash
+goto-instrument --json-ui \"$GOTO\"\necho \"gi $?\"\ncbmc --json-ui \"$GOTO\"\necho \"cbmc $?\"\n",
+    )?;
+    std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))?;
+    let mut command = supervise::launch::command(supervisor, &run.directory, &driver, 4 << 30, 1)?;
+    command.env_clear();
+    supervise::launch::session(&mut command);
+    let output = command
+        .env("PATH", format!("{}:/usr/bin:/bin", run.bin.display()))
+        .env("GOTO", &run.goto)
+        .env("COMPLETE", run.root.join("complete.json"))
+        .env(supervise::ENV_REAL_BIN, &run.real)
+        .env(supervise::ENV_DIRECTORY, &run.directory)
+        .stdin(Stdio::null())
+        .output()?;
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("instrumented\ngi 0\n{COMPLETE}cbmc 0\n")
+    );
+    assert!(matches!(
+        supervise::read_cgroup(&run.directory),
+        Some(Cgroup::Delegated { .. })
+    ));
+    let mut records = run.records()?;
+    records.sort_by(|a, b| a.tool.cmp(&b.tool));
+    let [cbmc, instrument] = records.as_slice() else {
+        return Err(format!("{records:?}").into());
+    };
+    assert_eq!(instrument.tool, "goto-instrument");
+    assert_eq!(instrument.memory, Some(Memory::DriverLeaf));
+    assert_eq!(instrument.leftover_processes, Some(1));
+    assert_eq!(instrument.exit_code, Some(0));
+    assert!(
+        instrument.supervised && instrument.finished,
+        "{instrument:?}"
+    );
+    assert_eq!(cbmc.memory, Some(Memory::Cgroup));
+    assert_eq!((cbmc.oom_events, cbmc.oom_kill_events), (Some(0), Some(0)));
+    assert!(cbmc.output.as_ref().is_some_and(|output| output.complete));
+    // A leftover makes the harness no-claim, exactly as with a leaf of its own.
+    assert!(
+        !supervise::verdict::Supervision::load(&run.directory)
+            .judge(&run.goto, Some(1))
+            .clean()
     );
     assert_eq!(supervise::launch::clean(&run.directory), Some(0));
     Ok(())
@@ -648,5 +916,315 @@ fn goto_instrument_is_never_stored() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(runs(&run), 2);
     assert_eq!(entries(&run), 0);
     assert!(run.records()?.iter().all(|record| record.store.is_none()));
+    Ok(())
+}
+
+/// A delegated run with the spawner (skipped where no scope can be made):
+/// every `cbmc` starts from a seed already in its leaf, gets the exact
+/// arguments, environment, working directory and standard input, and its
+/// bytes and status reach the driver unchanged; a fault after the start is
+/// still observed (leftovers, Sail's deadline) and no claim.
+#[test]
+fn seeded_cbmc_keeps_every_observation() -> Result<(), Box<dyn std::error::Error>> {
+    let supervisor = Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise"));
+    if let Err(reason) = supervise::launch::available(supervisor) {
+        eprintln!("skipped: {reason}");
+        return Ok(());
+    }
+    let script = format!(
+        r#"{RECORD_LEAF}
+case "$MODE" in
+  echo) printf '%s|' "$0" "$@" "$PWD" "$EXTRA" "$(ulimit -Sn)" "$(umask)" >&2; head -c 5 >&2; cat "$COMPLETE"; exit 10 ;;
+  left) sleep 1000 >/dev/null 2>&1 & cat "$COMPLETE"; exit 0 ;;
+  hang) sleep 1000 & exec sleep 1000 ;;
+esac"#
+    );
+    for (mode, deadline) in [("echo", 60_000), ("left", 60_000), ("hang", 2_000)] {
+        let run = setup(&format!("seeded-{mode}"), &script, deadline)?;
+        let driver = run.root.join("driver");
+        std::fs::write(
+            &driver,
+            format!(
+                "#!/bin/bash\n{WAIT_FOR_SEED}cd \"$WORK\" && ulimit -S -n 777 && umask 027 && echo input | cbmc --json-ui \"$GOTO\" 'two words' ''\necho \"cbmc $?\"\n"
+            ),
+        )?;
+        std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))?;
+        let work = run.root.join("work dir");
+        std::fs::create_dir_all(&work)?;
+        let mut command =
+            supervise::launch::command(supervisor, &run.directory, &driver, 4 << 30, 2)?;
+        command.env_clear();
+        supervise::launch::session(&mut command);
+        let output = command
+            .env("PATH", format!("{}:/usr/bin:/bin", run.bin.display()))
+            .env("GOTO", &run.goto)
+            .env("MODE", mode)
+            .env("WORK", &work)
+            .env("EXTRA", "kept")
+            .env("COMPLETE", run.root.join("complete.json"))
+            .env("LEAF_LOG", run.root.join("leaves"))
+            .env(supervise::ENV_REAL_BIN, &run.real)
+            .env(supervise::ENV_DIRECTORY, &run.directory)
+            .stdin(Stdio::null())
+            .output()?;
+        assert_leaves(&run, 1, 1)?;
+        let record = run.one()?;
+        assert_eq!(record.memory, Some(Memory::Cgroup), "{record:?}");
+        assert!(record.supervised, "{record:?}");
+        let verdict =
+            supervise::verdict::Supervision::load(&run.directory).judge(&run.goto, Some(1));
+        match mode {
+            "echo" => {
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout),
+                    format!("{COMPLETE}cbmc 10\n")
+                );
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stderr),
+                    format!(
+                        "{}|--json-ui|{}|two words||{}|kept|777|0027|input",
+                        run.real.join("cbmc").display(),
+                        run.goto.display(),
+                        work.display()
+                    )
+                );
+                assert_eq!(record.exit_code, Some(10));
+                assert_eq!(record.leftover_processes, Some(0));
+                assert_eq!(
+                    (record.oom_events, record.oom_kill_events),
+                    (Some(0), Some(0))
+                );
+                assert!(record.output.as_ref().is_some_and(|output| output.complete));
+            }
+            "left" => {
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout),
+                    format!("{COMPLETE}cbmc 0\n")
+                );
+                assert_eq!(record.leftover_processes, Some(1), "{record:?}");
+                assert!(!verdict.clean(), "{verdict:?}");
+            }
+            _ => {
+                assert_eq!(String::from_utf8_lossy(&output.stdout), "cbmc 137\n");
+                assert!(record.deadline_fired, "{record:?}");
+                assert_eq!(record.signal, Some(9));
+                // The deadline kills the whole leaf, the descendant too, as
+                // for a leaf the stand-in made itself.
+                assert_eq!(record.leftover_processes, Some(0), "{record:?}");
+                assert!(
+                    matches!(
+                        verdict,
+                        supervise::verdict::Verdict::NoClaim {
+                            outcome: sail_api::bounded::Outcome::Timeout,
+                            ..
+                        }
+                    ),
+                    "{verdict:?}"
+                );
+            }
+        }
+        assert_eq!(supervise::launch::clean(&run.directory), Some(0));
+    }
+    Ok(())
+}
+
+/// A finished seeded run, its driver's output and the `cbmc` record.
+type Seeded = (Run, std::process::Output, Record);
+
+/// The common part of the seeded tests below: a delegated run with one seed
+/// whose driver waits for it, runs `prologue`, then `cbmc` once, and the
+/// cbmc stand-in's own record.
+fn seeded_run(
+    name: &str,
+    script: &str,
+    prologue: &str,
+    store: bool,
+    fault: Option<&str>,
+) -> Result<Option<Seeded>, Box<dyn std::error::Error>> {
+    let supervisor = Path::new(env!("CARGO_BIN_EXE_sail-kani-supervise"));
+    if let Err(reason) = supervise::launch::available(supervisor) {
+        eprintln!("skipped: {reason}");
+        return Ok(None);
+    }
+    let run = setup_full(
+        name,
+        &format!("{RECORD_LEAF}\n{script}"),
+        60_000,
+        1 << 30,
+        store,
+    )?;
+    if let Some(fault) = fault {
+        let substitute = run.root.join("substitute");
+        std::fs::write(&substitute, format!("#!/bin/bash\n{fault}\n"))?;
+        std::fs::set_permissions(&substitute, std::fs::Permissions::from_mode(0o755))?;
+        let path = run.directory.join("config.json");
+        let mut config: Config = serde_json::from_slice(&std::fs::read(&path)?)?;
+        config.fault_substitute = Some(substitute.to_string_lossy().into_owned());
+        std::fs::write(path, serde_json::to_vec(&config)?)?;
+    }
+    let driver = run.root.join("driver");
+    std::fs::write(
+        &driver,
+        format!(
+            "#!/bin/bash\n{WAIT_FOR_SEED}{prologue}\ncbmc --json-ui \"$GOTO\"\necho \"cbmc $?\"\n"
+        ),
+    )?;
+    std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))?;
+    let mut command = supervise::launch::command(supervisor, &run.directory, &driver, 4 << 30, 1)?;
+    command.env_clear();
+    supervise::launch::session(&mut command);
+    let output = command
+        .env("PATH", format!("{}:/usr/bin:/bin", run.bin.display()))
+        .env("GOTO", &run.goto)
+        .env("COMPLETE", run.root.join("complete.json"))
+        .env("LEAF_LOG", run.root.join("leaves"))
+        .env("WORK", run.root.join("work"))
+        .env(supervise::ENV_REAL_BIN, &run.real)
+        .env(supervise::ENV_DIRECTORY, &run.directory)
+        .stdin(Stdio::null())
+        .output()?;
+    let record = run.one()?;
+    Ok(Some((run, output, record)))
+}
+
+fn leaves(run: &Run) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    Ok(std::fs::read_to_string(run.root.join("leaves"))?
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The spawner dies while a seeded `cbmc` runs: the tool's status is lost,
+/// which is no claim, even with complete results and exit 0, and nothing is
+/// stored.
+#[test]
+fn a_spawner_killed_mid_run_loses_the_status_and_makes_no_claim()
+-> Result<(), Box<dyn std::error::Error>> {
+    // A seeded tool's parent is the spawner.
+    let script = r#"cat "$COMPLETE"; kill -KILL $PPID; sleep 0.2; exit 0"#;
+    let Some((run, output, record)) = seeded_run("spawner-killed", script, "", true, None)? else {
+        return Ok(());
+    };
+    assert!(leaves(&run)?.iter().all(|leaf| leaf.starts_with("cbmc-z")));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{COMPLETE}cbmc 137\n")
+    );
+    assert!(record.output.as_ref().is_some_and(|output| output.complete));
+    assert_eq!(
+        (record.exit_code, record.signal),
+        (None, None),
+        "{record:?}"
+    );
+    assert_eq!(
+        store_outcome(&record),
+        Some(supervise::StoreOutcome::NotStored),
+        "{record:?}"
+    );
+    assert_eq!(entries(&run), 0);
+    let verdict = supervise::verdict::Supervision::load(&run.directory).judge(&run.goto, Some(1));
+    assert!(!verdict.clean(), "{verdict:?}");
+    let _ = supervise::launch::clean(&run.directory);
+    Ok(())
+}
+
+/// A stand-in whose inherited scheduling differs from the seed's (here the
+/// driver reniced itself after the spawner started) does not use the seed:
+/// `cbmc` runs in a leaf of its own with the stand-in's niceness.
+#[test]
+fn a_seed_with_other_inherited_attributes_is_not_used() -> Result<(), Box<dyn std::error::Error>> {
+    let script = r#"cut -d' ' -f19 /proc/self/stat > "$LEAF_LOG.nice"; cat "$COMPLETE"; exit 0"#;
+    let Some((run, output, record)) = seeded_run(
+        "reniced",
+        script,
+        "renice -n 5 -p $$ >/dev/null",
+        false,
+        None,
+    )?
+    else {
+        return Ok(());
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{COMPLETE}cbmc 0\n")
+    );
+    let leaves = leaves(&run)?;
+    assert_eq!(leaves.len(), 1);
+    assert!(
+        leaves[0].starts_with("cbmc-") && !leaves[0].starts_with("cbmc-z"),
+        "{leaves:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(run.root.join("leaves.nice"))?.trim(),
+        "5"
+    );
+    assert!(record.supervised, "{record:?}");
+    assert_eq!(supervise::launch::clean(&run.directory), Some(0));
+    Ok(())
+}
+
+/// A seed claimed but not used (here the stand-in's working directory was
+/// removed, so it cannot hand one over) is emptied out of its leaf and the
+/// tool starts on the old path in that same checked leaf, supervised.
+#[test]
+fn a_seed_not_handed_the_tool_falls_back_in_its_leaf() -> Result<(), Box<dyn std::error::Error>> {
+    let script = r#"cat /proc/$PPID/comm > "$LEAF_LOG.parent"; cat "$COMPLETE"; exit 0"#;
+    let prologue = r#"mkdir -p "$WORK" && cd "$WORK" && rmdir "$WORK""#;
+    let Some((run, output, record)) = seeded_run("unused-seed", script, prologue, false, None)?
+    else {
+        return Ok(());
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{COMPLETE}cbmc 0\n")
+    );
+    let leaves = leaves(&run)?;
+    assert_eq!(leaves.len(), 1);
+    assert!(leaves[0].starts_with("cbmc-z"), "{leaves:?}");
+    // The stand-in, not the spawner, started it.
+    assert_eq!(
+        std::fs::read_to_string(run.root.join("leaves.parent"))?.trim(),
+        "cbmc"
+    );
+    assert!(record.supervised, "{record:?}");
+    assert_eq!(record.exit_code, Some(0));
+    assert_eq!(record.leftover_processes, Some(0));
+    let verdict = supervise::verdict::Supervision::load(&run.directory).judge(&run.goto, Some(1));
+    assert!(verdict.clean(), "{verdict:?}");
+    assert_eq!(supervise::launch::clean(&run.directory), Some(0));
+    Ok(())
+}
+
+/// The fault arm's substitute starts from a seed too, so the CBMC-boundary
+/// faults exercise the seeded start: complete results then `SIGKILL` is a
+/// crash and nothing is stored.
+#[cfg(feature = "kani-fault-injection")]
+#[test]
+fn a_fault_substitute_starts_from_a_seed() -> Result<(), Box<dyn std::error::Error>> {
+    let fault = r#""$SAIL_KANI_FAULT_REAL" "$@"; kill -KILL $$"#;
+    let Some((run, output, record)) = seeded_run(
+        "fault-seeded",
+        r#"cat "$COMPLETE"; exit 0"#,
+        "",
+        true,
+        Some(fault),
+    )?
+    else {
+        return Ok(());
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{COMPLETE}cbmc 137\n")
+    );
+    // The real tool the substitute ran was in the seed's leaf.
+    let leaves = leaves(&run)?;
+    assert_eq!(leaves.len(), 1, "{leaves:?}");
+    assert!(leaves[0].starts_with("cbmc-z"), "{leaves:?}");
+    assert!(record.fault_substituted && record.supervised, "{record:?}");
+    assert_eq!(record.signal, Some(9));
+    assert_eq!(entries(&run), 0);
+    let verdict = supervise::verdict::Supervision::load(&run.directory).judge(&run.goto, Some(1));
+    assert!(!verdict.clean(), "{verdict:?}");
+    assert_eq!(supervise::launch::clean(&run.directory), Some(0));
     Ok(())
 }

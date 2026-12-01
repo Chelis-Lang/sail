@@ -34,7 +34,7 @@ decoder admission and `Observation` serialization are unchanged; a new
 
 | Field | Type | Meaning |
 |---|---|---|
-| `subject` | `{backend, kind, id}` | `backend` is `kani` or `dive`; `kind` is `harness`, `model` or `property`; `id` is the exact native name |
+| `subject` | `{backend, kind, id, namespace?}` | `backend` is `kani` or `dive`; `kind` is `harness`, `model` or `property`; `id` is the exact native name; `namespace`, present only when the backend has one, is what `id` is relative to (a Kani harness's crate) |
 | `outcome` | enum | see below |
 | `tier` | `bounded` or `null` | `bounded` exactly for `success` and `counterexample` |
 | `strength` | `bounded`, `inductive` or `null` | present exactly when `tier` is |

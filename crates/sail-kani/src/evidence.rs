@@ -6,7 +6,9 @@ use sail_api::bounded::{
     Tool, kani_claim,
 };
 
-use crate::{Attributes, CBMC_VERSION, Error, KANI_VERSION, Observation, Outcome, refuse};
+use crate::{
+    Attributes, CBMC_VERSION, Error, KANI_VERSION, Observation, Outcome, UnwindSettings, refuse,
+};
 
 fn tool(name: &str, version: Option<&str>) -> Tool {
     Tool {
@@ -23,14 +25,26 @@ fn assumption(kind: AssumptionKind, name: &str) -> Assumption {
     }
 }
 
-/// The unwind bound CBMC ran with, by Kani's precedence: `--unwind` over
-/// `#[kani::unwind]`. Without either no unwind bound applies.
-fn unwind(attributes: Option<&Attributes>, argument: Option<u32>) -> Option<Bound> {
-    let (value, source) = match (argument, attributes.and_then(|a| a.unwind)) {
-        (Some(value), _) => (u64::from(value), BoundSource::Argument),
-        (None, Some(value)) => (value, BoundSource::Annotation),
-        (None, None) => return None,
-    };
+/// The unwind bound CBMC ran with, by Kani's precedence: `--unwind` (Sail's
+/// argument over the manifest's Kani flags), then `#[kani::unwind]`, then the
+/// manifest's `default-unwind`. Without any, no unwind bound applies; when
+/// the settings are not established, none is stated.
+fn unwind(attributes: Option<&Attributes>, settings: &UnwindSettings) -> Option<Bound> {
+    if !settings.established {
+        return None;
+    }
+    let (value, source) = settings
+        .unwind
+        .or_else(|| {
+            attributes
+                .and_then(|a| a.unwind)
+                .map(|value| (value, BoundSource::Annotation))
+        })
+        .or_else(|| {
+            settings
+                .default_unwind
+                .map(|value| (value, BoundSource::Configuration))
+        })?;
     Some(Bound {
         kind: BoundKind::Unwind,
         scope: "subject".into(),
@@ -53,11 +67,11 @@ impl Observation {
     /// `SAIL6301` if the record is inconsistent, which the decoder's admission
     /// rules out.
     pub fn bounded_evidence(&self) -> Result<Evidence, Error> {
-        self.qualified_evidence(None, None)
+        self.qualified_evidence(None, &UnwindSettings::argument(None))
     }
 
     /// The shared record with every qualifier of its run mode: the unwind
-    /// bound and where it came from, stubs and contracts taken on trust, loop
+    /// bound the driver applied under `unwind` and where it came from, stubs and contracts taken on trust, loop
     /// invariants and unchecked termination, the native check modes and the
     /// solver CBMC ran.
     ///
@@ -66,7 +80,7 @@ impl Observation {
     pub fn qualified_evidence(
         &self,
         attributes: Option<&Attributes>,
-        unwind_argument: Option<u32>,
+        unwind_settings: &UnwindSettings,
     ) -> Result<Evidence, Error> {
         let claim = kani_claim(match self.outcome {
             Outcome::BoundedSuccess => KaniOutcome::BoundedSuccess,
@@ -84,7 +98,7 @@ impl Observation {
             .map(|(status, count)| Ok((status.clone(), u64::try_from(*count)?)))
             .collect::<Result<_, std::num::TryFromIntError>>()
             .map_err(|error| refuse(error.to_string()))?;
-        let mut bounds: Vec<Bound> = unwind(attributes, unwind_argument).into_iter().collect();
+        let mut bounds: Vec<Bound> = unwind(attributes, unwind_settings).into_iter().collect();
         bounds.push(Bound {
             kind: BoundKind::ObjectBits,
             scope: "subject".into(),
@@ -135,6 +149,7 @@ impl Observation {
                 backend: Backend::Kani,
                 kind: SubjectKind::Harness,
                 id: self.harness.clone(),
+                namespace: Some(self.crate_name.clone()),
             },
             outcome: claim.outcome,
             tier: claim.outcome.tier(),
@@ -172,7 +187,7 @@ impl crate::Harness {
     pub fn bounded_evidence(
         &self,
         attributes: Option<&Attributes>,
-        unwind_argument: Option<u32>,
+        unwind_settings: &UnwindSettings,
     ) -> Result<Evidence, Error> {
         let cost = Cost {
             wall_ms: self.duration_ms,
@@ -180,7 +195,7 @@ impl crate::Harness {
         };
         let parts = if let Ok(observation) = &self.observation {
             let mut parts =
-                Parts::from(observation.qualified_evidence(attributes, unwind_argument)?);
+                Parts::from(observation.qualified_evidence(attributes, unwind_settings)?);
             parts.cost = cost;
             parts
         } else {
@@ -195,6 +210,7 @@ impl crate::Harness {
                     backend: Backend::Kani,
                     kind: SubjectKind::Harness,
                     id: self.name.clone(),
+                    namespace: Some(self.crate_name.clone()),
                 },
                 outcome,
                 tier: None,

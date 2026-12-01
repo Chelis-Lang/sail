@@ -14,6 +14,9 @@ pub struct Stage {
     pub(super) root: PathBuf,
     pub(super) original: PathBuf,
     pub(super) rust: PathBuf,
+    /// The manifest bytes this stage last confirmed, so that a repeat check
+    /// in the same process skips reparsing and revalidating identical bytes.
+    pub(super) confirmed: std::sync::Mutex<Option<super::manifest::Confirmed>>,
 }
 
 pub(super) fn expected() -> Result<BTreeMap<String, Payload>, Error> {
@@ -105,6 +108,7 @@ impl Tools {
             root: root.canonicalize().map_err(refuse)?,
             original: self.bundle.clone(),
             rust: self.rust.clone(),
+            confirmed: std::sync::Mutex::default(),
         };
         stage.recheck()?;
         Ok(stage)

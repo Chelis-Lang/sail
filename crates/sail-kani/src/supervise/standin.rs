@@ -29,6 +29,7 @@ use super::{
 };
 
 pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
+    let began = Instant::now();
     let Some(bin) = std::env::var_os(ENV_REAL_BIN) else {
         let _ = writeln!(
             std::io::stderr(),
@@ -67,9 +68,20 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
         supervised: true,
         ..Record::default()
     };
-    record.argv_sha256 = argv_sha256(args);
+    // Only `cbmc`'s argument hash keys the store and binds a receipt's route.
+    if tool == "cbmc" {
+        record.argv_sha256 = argv_sha256(args);
+    }
     let path = records(&directory).join(format!("{tool}-{}.json", record.pid));
-    match Session::prepare(tool, real.clone(), args, &directory, &path, record.clone()) {
+    match Session::prepare(
+        tool,
+        real.clone(),
+        args,
+        &directory,
+        &path,
+        record.clone(),
+        began,
+    ) {
         Ok(session) => session.run(),
         Err(reason) => {
             record.supervised = false;
@@ -81,6 +93,49 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
             exec(&real, tool, args)
         }
     }
+}
+
+/// Whether `tool` runs in a cgroup leaf of its own in a delegated run. Only
+/// `cbmc` does: its memory limit, events and peak feed the verdict and the
+/// store; every other tool stays in the driver's leaf (ADR 0182).
+#[cfg(target_os = "linux")]
+fn own_leaf(tool: &str) -> bool {
+    tool == "cbmc"
+}
+
+/// The run's configuration as `tool` needs it: all of it for `cbmc`, only
+/// the deadline and limits for any other tool.
+fn config_for(tool: &str, directory: &Path) -> Result<Config, String> {
+    if tool == "cbmc" {
+        super::read_config(directory)
+    } else {
+        super::read_tool_config(directory)
+    }
+}
+
+/// For `cbmc` under a harness timeout, leave the harness-timeout mark beside
+/// the record at `path` once the timeout is due, if this stand-in still runs
+/// then. On timeout the driver kills its direct child, this stand-in, with
+/// `SIGKILL`, which leaves no final record; the mark is the stand-in's own
+/// evidence that it was still running when the timeout came. The driver
+/// starts its timer just after spawning this process, a little before
+/// `began`, so the mark is due a quarter of the timeout early, at most a
+/// second.
+fn mark_harness_timeout(tool: &str, config: &Config, path: &Path, began: Instant) {
+    let (Some(timeout_ms), "cbmc") = (config.harness_timeout_ms, tool) else {
+        return;
+    };
+    let allowance = (timeout_ms / 4).min(1_000);
+    let Some(due) = began.checked_add(Duration::from_millis(timeout_ms - allowance)) else {
+        return;
+    };
+    let mark = path.with_extension(super::HARNESS_TIMEOUT_MARK);
+    let _ = std::thread::Builder::new()
+        .name("harness-timeout".into())
+        .spawn(move || {
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            let _ = std::fs::write(&mark, b"");
+        });
 }
 
 fn copy_argv(args: &[OsString]) -> Vec<String> {
@@ -122,6 +177,9 @@ struct Session<'a> {
     leaf: Option<super::cgroup::Leaf>,
     #[cfg(target_os = "linux")]
     home: Option<PathBuf>,
+    /// A seed already inside `leaf` ([`super::zygote`]).
+    #[cfg(target_os = "linux")]
+    seed: Option<super::zygote::Claim>,
     ticket: Option<super::admission::Ticket>,
     plan: Plan,
 }
@@ -428,6 +486,39 @@ fn check_selected_binding(
     record.unsupervised.push(format!("SAIL6381: {error}"));
 }
 
+/// The leaf, the cgroup to return to and the claimed seed.
+#[cfg(target_os = "linux")]
+type CbmcLeaf = (
+    Option<super::cgroup::Leaf>,
+    Option<PathBuf>,
+    Option<super::zygote::Claim>,
+);
+
+/// A `cbmc` process's leaf in a delegated run: a claimed seed's, which takes
+/// the migration off this path ([`super::zygote`]), or else one the stand-in
+/// makes and enters itself (with the cgroup to return to).
+#[cfg(target_os = "linux")]
+fn cbmc_leaf(
+    tool: &str,
+    root: &Path,
+    directory: &Path,
+    config: &Config,
+    record: &Record,
+) -> Result<CbmcLeaf, String> {
+    if let Some(seed) = super::zygote::claim(directory, root, config.harness_memory_max) {
+        let leaf = super::cgroup::Leaf {
+            path: seed.leaf.clone(),
+        };
+        return Ok((Some(leaf), None, Some(seed)));
+    }
+    let leaf = super::cgroup::Leaf::create(
+        root,
+        &format!("{tool}-{}", record.pid),
+        config.harness_memory_max,
+    )?;
+    Ok((Some(leaf), Some(super::cgroup::own()?), None))
+}
+
 impl<'a> Session<'a> {
     /// Every step before the real binary starts. An error here means the
     /// real binary runs unsupervised.
@@ -438,13 +529,19 @@ impl<'a> Session<'a> {
         directory: &Path,
         path: &Path,
         mut record: Record,
+        began: Instant,
     ) -> Result<Self, String> {
-        let config = super::read_config(directory)?;
+        let config = config_for(tool, directory)?;
+        mark_harness_timeout(tool, &config, path, began);
         let cgroup = super::read_cgroup(directory).unwrap_or(Cgroup::Unavailable {
             reason: "no cgroup state recorded for the run".into(),
         });
         store(path, &record)?;
-        record.goto_sha256 = hash(Path::new(&record.goto_file));
+        // The GOTO digest keys the store and checks a selected solver's input;
+        // nothing reads it for another tool, so its input is not reread.
+        if tool == "cbmc" {
+            record.goto_sha256 = hash(Path::new(&record.goto_file));
+        }
         let deadline = instant_of(config.deadline_unix_ms);
         #[cfg_attr(not(feature = "fault-injection"), allow(unused_mut))]
         let mut program = real.clone();
@@ -485,25 +582,27 @@ impl<'a> Session<'a> {
                 leaf: None,
                 #[cfg(target_os = "linux")]
                 home: None,
+                #[cfg(target_os = "linux")]
+                seed: None,
                 ticket: None,
                 plan,
             });
         }
         #[cfg(target_os = "linux")]
-        let (leaf, home) = match &cgroup {
+        let (leaf, home, seed) = match &cgroup {
+            // Memory supervision matters for CBMC; a leaf per millisecond-scale
+            // `goto-instrument` only adds its setup and teardown to every start.
+            Cgroup::Delegated { .. } if !own_leaf(tool) => {
+                record.memory = Some(Memory::DriverLeaf);
+                (None, None, None)
+            }
             Cgroup::Delegated { root } => {
-                let root = Path::new(root);
-                let leaf = super::cgroup::Leaf::create(
-                    root,
-                    &format!("{tool}-{}", record.pid),
-                    config.harness_memory_max,
-                )?;
                 record.memory = Some(Memory::Cgroup);
-                (Some(leaf), Some(super::cgroup::own()?))
+                cbmc_leaf(tool, Path::new(root), directory, &config, &record)?
             }
             Cgroup::Unavailable { .. } => {
                 record.memory = Some(Memory::Unavailable);
-                (None, None)
+                (None, None, None)
             }
         };
         #[cfg(not(target_os = "linux"))]
@@ -525,6 +624,8 @@ impl<'a> Session<'a> {
             leaf,
             #[cfg(target_os = "linux")]
             home,
+            #[cfg(target_os = "linux")]
+            seed,
             ticket: None,
             plan,
         };
@@ -579,7 +680,27 @@ impl<'a> Session<'a> {
 
     /// Start the real binary inside its leaf. The stand-in enters the leaf,
     /// spawns, and leaves it again, so the leaf holds only the tool.
-    fn spawn(&mut self, stderr: Stdio) -> std::io::Result<Child> {
+    fn spawn(
+        &mut self,
+        stderr: Option<std::io::PipeWriter>,
+    ) -> std::io::Result<(Running, Option<Box<dyn std::io::Read + Send>>)> {
+        #[cfg(target_os = "linux")]
+        if let Some(seed) = self.seed.take() {
+            match self.start_seeded(seed, stderr.as_ref()) {
+                Ok(spawned) => return Ok(spawned),
+                Err(error) => self.after_unused_seed(&error)?,
+            }
+        }
+        let stderr = stderr.map_or_else(Stdio::inherit, Stdio::from);
+        let local = |result: std::io::Result<Child>| {
+            result.map(|mut child| {
+                let stdout = child
+                    .stdout
+                    .take()
+                    .map(|stdout| Box::new(stdout) as Box<dyn std::io::Read + Send>);
+                (Running::Child(child), stdout)
+            })
+        };
         #[cfg(target_os = "linux")]
         if let (Some(leaf), Some(home)) = (&self.leaf, &self.home) {
             super::cgroup::enter(&leaf.path, 0)?;
@@ -590,7 +711,7 @@ impl<'a> Session<'a> {
                     "stand-in could not leave the process's cgroup: {error}"
                 ));
             }
-            return child;
+            return local(child);
         }
         #[cfg(target_os = "linux")]
         if rustix::process::set_child_subreaper(Some(rustix::process::getpid())).is_err() {
@@ -610,7 +731,71 @@ impl<'a> Session<'a> {
                 },
             );
         }
-        self.command(stderr).spawn()
+        local(self.command(stderr).spawn())
+    }
+
+    /// Start the tool from the claimed seed. `Err` means it did not start
+    /// and never will. After the hand-over, anything but positive evidence
+    /// of the start kills the tool and leaves it unsupervised (no claim).
+    #[cfg(target_os = "linux")]
+    fn start_seeded(
+        &mut self,
+        seed: super::zygote::Claim,
+        stderr: Option<&std::io::PipeWriter>,
+    ) -> std::io::Result<(Running, Option<Box<dyn std::io::Read + Send>>)> {
+        use std::os::fd::AsFd as _;
+        let (reader, writer) = std::io::pipe()?;
+        let mut env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        if self.record.fault_substituted {
+            env.push(("SAIL_KANI_FAULT_REAL".into(), self.real.clone().into()));
+        }
+        let stdin = std::io::stdin();
+        let stderr_fd = stderr.map_or_else(
+            || std::io::stderr().as_fd().try_clone_to_owned(),
+            |writer| writer.as_fd().try_clone_to_owned(),
+        )?;
+        let started = seed.start(
+            &self.program,
+            self.tool,
+            self.actual_args(),
+            env,
+            [stdin.as_fd(), writer.as_fd(), stderr_fd.as_fd()],
+        );
+        let started = match started {
+            Ok(started) => started,
+            Err(super::zygote::Failure::NotStarted(error)) => return Err(error),
+            Err(super::zygote::Failure::Lost(started, error)) => {
+                started.kill();
+                if let Some(leaf) = &self.leaf {
+                    leaf.kill();
+                }
+                self.record.supervised = false;
+                self.record.unsupervised.push(format!(
+                    "the start of {} from a seed was not confirmed: {error}",
+                    self.program.display()
+                ));
+                started
+            }
+        };
+        Ok((Running::Seeded(started), Some(Box::new(reader))))
+    }
+
+    /// A claimed seed did not run the tool: empty its leaf (now the
+    /// stand-in's, with the same checked limits and still this process's
+    /// admission) and use the old path in it. `Err` if it cannot be emptied.
+    #[cfg(target_os = "linux")]
+    fn after_unused_seed(&mut self, error: &std::io::Error) -> std::io::Result<()> {
+        let drained = self
+            .leaf
+            .as_ref()
+            .is_some_and(|leaf| leaf.drain(Duration::from_secs(5)));
+        if !drained {
+            return Err(std::io::Error::other(format!(
+                "the seed's leaf could not be emptied after: {error}"
+            )));
+        }
+        self.home = Some(super::cgroup::own().map_err(std::io::Error::other)?);
+        Ok(())
     }
 
     fn run(mut self) -> ExitCode {
@@ -626,21 +811,26 @@ impl<'a> Session<'a> {
         // optional cache relay leaves the real tool's stderr inherited.
         let collect = matches!(self.plan, Plan::Miss { .. });
         let capture = collect.then(stderr_capture).flatten();
-        let (stderr, errors) = capture.map_or_else(
-            || (Stdio::inherit(), None),
-            |(writer, relay)| (Stdio::from(writer), Some(relay)),
-        );
+        let (stderr, errors) =
+            capture.map_or((None, None), |(writer, relay)| (Some(writer), Some(relay)));
         let started = Instant::now();
-        let mut child = match self.spawn(stderr) {
-            Ok(child) => child,
+        let (child, stdout) = match self.spawn(stderr) {
+            Ok(spawned) => spawned,
             Err(error) => {
                 self.record.supervised = false;
                 original_arguments(&mut self.record, self.args);
                 self.record
                     .unsupervised
                     .push(format!("cannot start {}: {error}", self.program.display()));
+                // Nothing of this stand-in's can be running, but whatever
+                // holds a leaf that cannot be emptied is not run beside.
                 #[cfg(target_os = "linux")]
-                self.release_leaf();
+                if !self.release_leaf() {
+                    self.record
+                        .unsupervised
+                        .push("its leaf could not be emptied".into());
+                    return self.finish(None, None);
+                }
                 let _ = store(&self.path, &finished(self.record.clone()));
                 return exec(&self.real, self.tool, self.args);
             }
@@ -648,7 +838,6 @@ impl<'a> Session<'a> {
         if let Some(ticket) = self.ticket.as_mut() {
             ticket.child(child.id());
         }
-        let stdout = child.stdout.take();
         let observer = Observer {
             deadline: self.deadline,
             #[cfg(target_os = "linux")]
@@ -657,7 +846,9 @@ impl<'a> Session<'a> {
         let monitor = std::thread::Builder::new()
             .name("watch".into())
             .spawn(move || (observer.watch(child), started.elapsed()));
-        let forwarded = stdout.map(|stdout| forward(stdout, &self.path.with_extension("stdout")));
+        let forwarded = stdout
+            .filter(|_| self.tool == "cbmc")
+            .map(|stdout| forward(stdout, &self.path.with_extension("stdout")));
         let joined = match monitor {
             Ok(handle) => handle.join().ok(),
             Err(_) => None,
@@ -823,11 +1014,14 @@ impl<'a> Session<'a> {
     }
 
     #[cfg(target_os = "linux")]
-    fn release_leaf(&mut self) {
-        if let Some(leaf) = self.leaf.take() {
-            leaf.drain(Duration::from_secs(5));
-            leaf.remove();
-        }
+    /// Empty and remove the leaf. Whether it was emptied (or there was none).
+    fn release_leaf(&mut self) -> bool {
+        let Some(leaf) = self.leaf.take() else {
+            return true;
+        };
+        let drained = leaf.drain(Duration::from_secs(5));
+        leaf.remove();
+        drained
     }
 
     fn finish(
@@ -845,7 +1039,7 @@ impl<'a> Session<'a> {
             self.record.memory_peak_bytes = leaf.peak();
         }
         #[cfg(target_os = "linux")]
-        self.release_leaf();
+        let _ = self.release_leaf();
         self.ticket = None;
         self.record.exit_code = status.and_then(|status| status.code());
         self.record.signal = status.and_then(|status| status.signal());
@@ -883,15 +1077,24 @@ fn mirror(signal: i32) -> ExitCode {
 struct Forwarded {
     output: Output,
     copy: Option<std::fs::File>,
+    /// Why the digest and private copy do not cover the stream, if they do not.
+    lost: Option<String>,
 }
 
-/// Forward each byte before making a private copy for integrity evidence.
-fn forward(mut stdout: std::process::ChildStdout, path: &Path) -> Forwarded {
-    let mut output = Output {
-        forwarded: true,
-        ..Output::default()
-    };
-    let mut copy = std::fs::OpenOptions::new()
+/// The driver's end of standard output: this process's descriptor, written
+/// directly so no byte waits in a buffer, or (if it cannot be duplicated)
+/// the locked standard output, flushed after each chunk as before.
+fn driver_sink() -> (Box<dyn std::io::Write>, bool) {
+    match rustix::io::dup(std::io::stdout()) {
+        Ok(fd) => (Box::new(std::fs::File::from(fd)), false),
+        Err(_) => (Box::new(std::io::stdout().lock()), true),
+    }
+}
+
+/// Forward each byte to the driver before it reaches the digest or the
+/// private copy for integrity evidence ([`super::tee`]).
+fn forward(stdout: Box<dyn std::io::Read + Send>, path: &Path) -> Forwarded {
+    let copy = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create_new(true)
@@ -902,34 +1105,19 @@ fn forward(mut stdout: std::process::ChildStdout, path: &Path) -> Forwarded {
             Ok(file)
         })
         .ok();
-    let mut sink = std::io::stdout().lock();
-    let mut digest = Sha256::new();
-    let mut buffer = vec![0_u8; 1 << 16];
-    loop {
-        let count = match stdout.read(&mut buffer) {
-            Ok(0) => {
-                output.ended = true;
-                break;
-            }
-            Ok(count) => count,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        };
-        let bytes = &buffer[..count];
-        if output.forwarded && sink.write_all(bytes).and_then(|()| sink.flush()).is_err() {
-            output.forwarded = false;
-        }
-        digest.update(bytes);
-        output.bytes += count as u64;
-        if copy
-            .as_mut()
-            .is_some_and(|file| file.write_all(bytes).is_err())
-        {
-            copy = None;
-        }
+    let (sink, flush_each) = driver_sink();
+    let teed = super::tee::forward(stdout, sink, flush_each, copy);
+    Forwarded {
+        output: Output {
+            bytes: teed.bytes,
+            sha256: teed.sha256,
+            forwarded: teed.forwarded,
+            ended: teed.ended,
+            ..Output::default()
+        },
+        copy: teed.copy,
+        lost: teed.lost,
     }
-    output.sha256 = format!("{:x}", digest.finalize());
-    Forwarded { output, copy }
 }
 
 impl Forwarded {
@@ -941,13 +1129,25 @@ impl Forwarded {
         collect: bool,
         detailed: bool,
     ) -> (Output, Option<std::fs::File>) {
-        let Self { mut output, copy } = self;
-        let (evidence, kept) = if let Some(mut copy) = copy {
+        let Self {
+            mut output,
+            copy,
+            lost,
+        } = self;
+        let (evidence, kept) = if let Some(problem) = lost {
+            (Err(problem), None)
+        } else if let Some(mut copy) = copy {
             let evidence = copy
                 .rewind()
                 .and_then(|()| copy.try_clone())
                 .map_err(|error| format!("cannot read the private output copy: {error}"))
-                .and_then(|file| super::output::isolated(file, deadline, detailed));
+                .and_then(|file| {
+                    if output.bytes <= super::output::IN_PROCESS_LIMIT {
+                        super::output::in_process(file, deadline, detailed)
+                    } else {
+                        super::output::isolated(file, deadline, detailed)
+                    }
+                });
             let kept =
                 if collect && output.ended && evidence.as_ref().is_ok_and(|parsed| parsed.complete)
                 {
@@ -1037,13 +1237,13 @@ const SAMPLE: Duration = Duration::from_millis(200);
 
 /// Waits for a child's exit. On Linux a pidfd wakes the observer as soon as
 /// the child exits; elsewhere, or when no pidfd can be opened, it polls.
-struct Exited {
+pub(crate) struct Exited {
     #[cfg(target_os = "linux")]
     pidfd: Option<rustix::fd::OwnedFd>,
 }
 
 impl Exited {
-    fn open(pid: u32) -> Self {
+    pub(crate) fn open(pid: u32) -> Self {
         #[cfg(target_os = "linux")]
         {
             let pidfd = i32::try_from(pid)
@@ -1070,7 +1270,7 @@ impl Exited {
             reason = "the portable wait uses the same interface"
         )
     )]
-    fn wait(&self, wait: Duration) {
+    pub(crate) fn wait(&self, wait: Duration) {
         #[cfg(target_os = "linux")]
         if let Some(pidfd) = &self.pidfd {
             let timeout = rustix::event::Timespec {
@@ -1086,6 +1286,52 @@ impl Exited {
             }
         }
         std::thread::sleep(wait.min(Duration::from_millis(10)));
+    }
+}
+
+/// The running tool: this process's child, or (Linux) a tool started from a
+/// seed, whose parent is the spawner.
+enum Running {
+    Child(Child),
+    #[cfg(target_os = "linux")]
+    Seeded(super::zygote::Started),
+}
+
+impl Running {
+    fn id(&self) -> u32 {
+        match self {
+            Self::Child(child) => child.id(),
+            #[cfg(target_os = "linux")]
+            Self::Seeded(started) => started.id(),
+        }
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        match self {
+            Self::Child(child) => child.try_wait(),
+            #[cfg(target_os = "linux")]
+            Self::Seeded(started) => started.try_wait(),
+        }
+    }
+
+    fn kill(&mut self) {
+        match self {
+            Self::Child(child) => {
+                let _ = child.kill();
+            }
+            #[cfg(target_os = "linux")]
+            Self::Seeded(started) => started.kill(),
+        }
+    }
+
+    fn exited(&self) -> Exited {
+        match self {
+            Self::Child(child) => Exited::open(child.id()),
+            #[cfg(target_os = "linux")]
+            Self::Seeded(started) => Exited {
+                pidfd: started.wakeup(),
+            },
+        }
     }
 }
 
@@ -1114,16 +1360,16 @@ impl Observer {
         not(target_os = "linux"),
         allow(clippy::unused_self, reason = "only Linux tracks a cgroup leaf")
     )]
-    fn kill(&self, child: &mut Child) {
+    fn kill(&self, child: &mut Running) {
         #[cfg(target_os = "linux")]
         if let Some(leaf) = self.leaf() {
             leaf.kill();
         }
-        let _ = child.kill();
+        child.kill();
     }
 
     /// Wait for the child, enforcing the deadline, then remove what it left.
-    fn watch(self, mut child: Child) -> Watched {
+    fn watch(self, mut child: Running) -> Watched {
         let mut watched = Watched {
             status: None,
             deadline_fired: false,
@@ -1131,7 +1377,7 @@ impl Observer {
             peak: None,
         };
         let pid = child.id();
-        let exited = Exited::open(pid);
+        let exited = child.exited();
         let mut sampled = Instant::now();
         loop {
             match child.try_wait() {
@@ -1180,28 +1426,82 @@ impl Observer {
                 return count;
             }
             // Without a cgroup, descendants were reparented to this
-            // subreaper: kill and reap them.
-            let text =
-                std::fs::read_to_string(format!("/proc/self/task/{}/children", std::process::id()))
-                    .ok()?;
-            let pids: Vec<i32> = text
-                .split_whitespace()
-                .filter_map(|pid| pid.parse().ok())
-                .collect();
-            for pid in &pids {
-                if let Some(pid) = rustix::process::Pid::from_raw(*pid) {
-                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-                    let _ =
-                        rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
-                }
-            }
-            Some(pids.len() as u64)
+            // subreaper.
+            adopted_leftovers()
         }
         #[cfg(not(target_os = "linux"))]
         {
             None
         }
     }
+}
+
+/// Reap every process this subreaper adopted and count the live ones.
+///
+/// The children list includes zombies: an orphan that had already exited
+/// (`gcc` exits without reaping a `cc1plus` whose exec failed) is not a
+/// leftover, unlike a cgroup's `cgroup.procs`, which never lists exited
+/// tasks. Each adopted child is first reaped without blocking; one that had
+/// exited is gone and not counted, and one still running is a leftover and
+/// is killed and reaped. A child that exits just after that check was still
+/// running when the tool had exited, so counting it can only err towards no
+/// claim. Killing a leftover reparents its own descendants here, so the list
+/// is re-read until it is empty. `None` (unobserved, no claim) if it cannot
+/// be read or does not settle.
+#[cfg(target_os = "linux")]
+fn adopted_leftovers() -> Option<u64> {
+    use rustix::process::{Pid, Signal, WaitOptions, kill_process, waitpid};
+    const ROUNDS: usize = 64;
+    let mut live = 0u64;
+    for _ in 0..ROUNDS {
+        let pids = adopted_children()?;
+        if pids.is_empty() {
+            return Some(live);
+        }
+        for pid in pids.into_iter().filter_map(Pid::from_raw) {
+            // An unreaped child's pid cannot be reused, so signalling it is safe.
+            let exited = loop {
+                match waitpid(Some(pid), WaitOptions::NOHANG) {
+                    Err(rustix::io::Errno::INTR) => {}
+                    Ok(reaped) => break Some(reaped.is_some()),
+                    Err(_) => break None,
+                }
+            };
+            if exited == Some(true) {
+                continue;
+            }
+            live += 1;
+            if exited.is_none() {
+                // Listed but not waitable: count it and let the next round
+                // see whether it remains.
+                continue;
+            }
+            let _ = kill_process(pid, Signal::KILL);
+            while let Err(rustix::io::Errno::INTR) = waitpid(Some(pid), WaitOptions::empty()) {}
+        }
+    }
+    None
+}
+
+/// Children of every thread of this process: the kernel hands an orphan to
+/// any live thread of the subreaper.
+#[cfg(target_os = "linux")]
+fn adopted_children() -> Option<Vec<i32>> {
+    let mut pids = Vec::new();
+    for task in std::fs::read_dir("/proc/self/task").ok()? {
+        let path = task.ok()?.path().join("children");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            // A thread that exited after the listing has no children.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        pids.extend(
+            text.split_whitespace()
+                .filter_map(|pid| pid.parse::<i32>().ok()),
+        );
+    }
+    Some(pids)
 }
 
 #[cfg(test)]
@@ -1217,7 +1517,7 @@ mod tests {
             leaf: None,
         };
         let started = Instant::now();
-        let watched = observer.watch(child);
+        let watched = observer.watch(Running::Child(child));
         assert!(watched.status.is_some_and(|status| status.success()));
         assert!(!watched.deadline_fired);
         // Not held for a whole sampling interval after the exit.
@@ -1228,8 +1528,41 @@ mod tests {
             #[cfg(target_os = "linux")]
             leaf: None,
         };
-        let watched = observer.watch(child);
+        let watched = observer.watch(Running::Child(child));
         assert!(watched.deadline_fired);
+        Ok(())
+    }
+
+    /// Without a leaf, the stand-in adopts orphans as the child subreaper.
+    /// An orphan that already exited (as when `gcc` vforks a missing
+    /// `cc1plus` and exits without reaping it) is reaped, not counted; a
+    /// live one is still counted and killed. The subreaper setting is
+    /// process-wide, so both cases share one test.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_subreaper_reaps_exited_orphans_and_counts_live_ones()
+    -> Result<(), Box<dyn std::error::Error>> {
+        rustix::process::set_child_subreaper(Some(rustix::process::getpid()))?;
+        let observer = || Observer {
+            deadline: Instant::now() + Duration::from_secs(30),
+            leaf: None,
+        };
+        // `true` exits at once; `sleep` never reaps it and exits later, so
+        // the zombie grandchild is reparented to this process.
+        let child = Command::new("sh")
+            .args(["-c", "true & exec sleep 0.2"])
+            .spawn()?;
+        let watched = observer().watch(Running::Child(child));
+        assert!(watched.status.is_some_and(|status| status.success()));
+        assert_eq!(watched.leftovers, Some(0));
+        // A grandchild still running when the tool exits is a leftover.
+        let child = Command::new("sh")
+            .args(["-c", "sleep 30 & exec true"])
+            .spawn()?;
+        let watched = observer().watch(Running::Child(child));
+        assert_eq!(watched.leftovers, Some(1));
+        // It was killed and reaped: nothing remains to adopt.
+        assert_eq!(adopted_children(), Some(Vec::new()));
         Ok(())
     }
 
@@ -1351,6 +1684,53 @@ mod tests {
         Ok(())
     }
 
+    /// Lost tee evidence is a missing observation even when a private copy
+    /// exists: the output is incomplete and nothing is kept for the store.
+    #[test]
+    fn lost_tee_evidence_is_incomplete_output() -> Result<(), Box<dyn std::error::Error>> {
+        let text = br#"[{"result":[]},{"cProverStatus":"success"}]"#;
+        let spool = |name: &str| -> Result<std::fs::File, Box<dyn std::error::Error>> {
+            let path =
+                std::env::temp_dir().join(format!("sail-kani-tee-{name}-{}", std::process::id()));
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&path)?;
+            std::fs::remove_file(&path)?;
+            file.write_all(text)?;
+            Ok(file)
+        };
+        let forwarded = |copy, lost| Forwarded {
+            output: Output {
+                bytes: text.len() as u64,
+                sha256: "digest".into(),
+                forwarded: true,
+                ended: true,
+                ..Output::default()
+            },
+            copy: Some(copy),
+            lost,
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let (output, kept) = forwarded(spool("whole")?, None).analyse(deadline, true, false);
+        assert!(output.complete, "{output:?}");
+        assert!(kept.is_some());
+        let (output, kept) = forwarded(
+            spool("lost")?,
+            Some("the output evidence thread stopped".into()),
+        )
+        .analyse(deadline, true, false);
+        assert!(!output.complete);
+        assert_eq!(output.problems, ["the output evidence thread stopped"]);
+        assert!(kept.is_none());
+        let mut record = clean_run();
+        record.output = Some(output);
+        assert!(storable(&record, Some("g")).is_err());
+        Ok(())
+    }
+
     #[test]
     fn only_a_clean_completed_run_is_stored() {
         assert_eq!(storable(&clean_run(), Some("g")), Ok(()));
@@ -1407,6 +1787,7 @@ mod tests {
             fault_substitute: None,
             solver_policy: None,
             capture_checks: false,
+            harness_timeout_ms: None,
             store: None,
         };
         let args = [OsString::from("--json-ui")];

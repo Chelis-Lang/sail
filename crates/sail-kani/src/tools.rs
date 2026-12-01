@@ -235,62 +235,203 @@ const MAX_GENERATED_BYTES: u64 = 4 * 1024 * 1024;
 /// Visit every regular file below `root` with its link-free metadata.
 /// Refuses links, special files, deep or oversized trees and non-ASCII paths.
 /// The only admitted link is a top-level `toolchain` with the exact target.
+///
+/// Directories are listed and their entries' metadata read on a few
+/// threads ([`scan`]); `visit` then sees every file on this thread. The
+/// order of visits is unspecified, and every refusal of the sequential walk
+/// is still a refusal.
 fn walk(
     root: &Path,
     toolchain: Option<&Path>,
     visit: &mut dyn FnMut(&str, &Path, &std::fs::Metadata) -> Result<(), Error>,
 ) -> Result<usize, Error> {
-    let mut pending = vec![(root.to_path_buf(), 0_usize)];
-    let mut entries = 0_usize;
-    while let Some((directory, depth)) = pending.pop() {
-        if depth > 64
-            || !std::fs::symlink_metadata(&directory)
-                .map_err(refuse)?
-                .is_dir()
-        {
-            return Err(refuse("unsupported tool directory"));
-        }
-        for entry in std::fs::read_dir(&directory).map_err(refuse)? {
-            let entry = entry.map_err(refuse)?;
-            let path = entry.path();
-            entries += 1;
-            if entries > MAX_ENTRIES {
-                return Err(refuse("tool inventory exceeds its entry bound"));
-            }
-            let relative = path
-                .strip_prefix(root)
-                .map_err(refuse)?
-                .to_str()
-                .ok_or_else(|| refuse("non-UTF-8 tool path"))?
-                .to_owned();
-            if relative.len() > 4096 || !relative.is_ascii() || relative.contains('\\') {
-                return Err(refuse("unsupported tool path"));
-            }
-            // Relative to the open directory and never following a link.
-            let metadata = entry.metadata().map_err(refuse)?;
-            if relative == "toolchain"
-                && depth == 0
-                && let Some(expected) = toolchain
-            {
-                if !metadata.is_symlink()
-                    || std::fs::read_link(&path).map_err(refuse)?.as_os_str()
-                        != expected.as_os_str()
-                {
-                    return Err(refuse("staged Rust toolchain route differs"));
-                }
-                continue;
-            }
-            if metadata.is_dir() {
-                pending.push((path, depth + 1));
-                continue;
-            }
-            if !metadata.is_file() {
-                return Err(refuse("linked or special tool file"));
-            }
-            visit(&relative, &path, &metadata)?;
-        }
+    let (files, entries) = scan(root, toolchain)?;
+    for file in &files {
+        visit(&file.relative, &file.path, &file.metadata)?;
     }
     Ok(entries)
+}
+
+/// A regular file the walk found.
+struct Found {
+    relative: String,
+    path: PathBuf,
+    metadata: std::fs::Metadata,
+}
+
+/// Directories not yet listed, listings in progress and the first refusal.
+struct Pending {
+    directories: Vec<(PathBuf, usize)>,
+    active: usize,
+    refused: Option<Error>,
+}
+
+/// Threads that list a tree. Listing is metadata system calls, which run in
+/// parallel; a few threads cover a toolchain-sized tree.
+const SCAN_THREADS: usize = 8;
+
+/// Every regular file below `root` and the number of entries seen, listing
+/// directories on up to [`SCAN_THREADS`] threads.
+fn scan(root: &Path, toolchain: Option<&Path>) -> Result<(Vec<Found>, usize), Error> {
+    let pending = std::sync::Mutex::new(Pending {
+        directories: vec![(root.to_path_buf(), 0)],
+        active: 0,
+        refused: None,
+    });
+    let changed = std::sync::Condvar::new();
+    let entries = std::sync::atomic::AtomicUsize::new(0);
+    let shared = (&pending, &changed, &entries);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .clamp(1, SCAN_THREADS);
+    let mut files = std::thread::scope(|scope| {
+        let helpers: Vec<_> = (1..threads)
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .name("tool-walk".into())
+                    .spawn_scoped(scope, move || scan_worker(root, toolchain, shared))
+                    .ok()
+            })
+            .collect();
+        let mut files = scan_worker(root, toolchain, shared);
+        for helper in helpers {
+            if let Ok(found) = helper.join() {
+                files.extend(found);
+            } else {
+                pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .refused
+                    .get_or_insert_with(|| refuse("the tool walk failed"));
+            }
+        }
+        files
+    });
+    let state = pending
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(error) = state.refused {
+        return Err(error);
+    }
+    if !state.directories.is_empty() || state.active != 0 {
+        return Err(refuse("the tool walk did not finish"));
+    }
+    files.sort_unstable_by(|left, right| left.relative.cmp(&right.relative));
+    Ok((files, entries.into_inner()))
+}
+
+/// Take directories until none is pending or being listed, or one is refused.
+fn scan_worker(
+    root: &Path,
+    toolchain: Option<&Path>,
+    (pending, changed, entries): (
+        &std::sync::Mutex<Pending>,
+        &std::sync::Condvar,
+        &std::sync::atomic::AtomicUsize,
+    ),
+) -> Vec<Found> {
+    let mut files = Vec::new();
+    let mut found = Vec::new();
+    loop {
+        let (directory, depth) = {
+            let mut state = pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            loop {
+                if state.refused.is_some() {
+                    return files;
+                }
+                if let Some(next) = state.directories.pop() {
+                    state.active += 1;
+                    break next;
+                }
+                if state.active == 0 {
+                    changed.notify_all();
+                    return files;
+                }
+                state = changed
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        };
+        let listed = list(
+            root, toolchain, &directory, depth, entries, &mut files, &mut found,
+        );
+        let mut state = pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.active -= 1;
+        match listed {
+            Ok(()) => state.directories.append(&mut found),
+            Err(error) => {
+                found.clear();
+                state.refused.get_or_insert(error);
+            }
+        }
+        changed.notify_all();
+    }
+}
+
+/// List one directory: its files into `files`, its subdirectories into
+/// `directories`, with the sequential walk's checks.
+fn list(
+    root: &Path,
+    toolchain: Option<&Path>,
+    directory: &Path,
+    depth: usize,
+    entries: &std::sync::atomic::AtomicUsize,
+    files: &mut Vec<Found>,
+    directories: &mut Vec<(PathBuf, usize)>,
+) -> Result<(), Error> {
+    if depth > 64
+        || !std::fs::symlink_metadata(directory)
+            .map_err(refuse)?
+            .is_dir()
+    {
+        return Err(refuse("unsupported tool directory"));
+    }
+    for entry in std::fs::read_dir(directory).map_err(refuse)? {
+        let entry = entry.map_err(refuse)?;
+        let path = entry.path();
+        if entries.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= MAX_ENTRIES {
+            return Err(refuse("tool inventory exceeds its entry bound"));
+        }
+        let relative = path
+            .strip_prefix(root)
+            .map_err(refuse)?
+            .to_str()
+            .ok_or_else(|| refuse("non-UTF-8 tool path"))?
+            .to_owned();
+        if relative.len() > 4096 || !relative.is_ascii() || relative.contains('\\') {
+            return Err(refuse("unsupported tool path"));
+        }
+        // Relative to the open directory and never following a link.
+        let metadata = entry.metadata().map_err(refuse)?;
+        if relative == "toolchain"
+            && depth == 0
+            && let Some(expected) = toolchain
+        {
+            if !metadata.is_symlink()
+                || std::fs::read_link(&path).map_err(refuse)?.as_os_str() != expected.as_os_str()
+            {
+                return Err(refuse("staged Rust toolchain route differs"));
+            }
+            continue;
+        }
+        if metadata.is_dir() {
+            directories.push((path, depth + 1));
+            continue;
+        }
+        if !metadata.is_file() {
+            return Err(refuse("linked or special tool file"));
+        }
+        files.push(Found {
+            relative,
+            path,
+            metadata,
+        });
+    }
+    Ok(())
 }
 
 fn hash_file(path: &Path, length: u64) -> Result<String, Error> {
@@ -382,6 +523,56 @@ mod tests {
             .status()?;
         assert!(status.success(), "mkfifo failed: {status}");
         assert!(inventory(&root, &BTreeSet::new()).is_err());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_walk_visits_every_file_once_and_keeps_every_refusal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("sail-kani-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut expected = BTreeSet::new();
+        for top in 0..12 {
+            for middle in 0..5 {
+                let directory = root.join(format!("d{top}/m{middle}/leaf"));
+                std::fs::create_dir_all(&directory)?;
+                for file in 0..3 {
+                    std::fs::write(directory.join(format!("f{file}")), [top, middle, file])?;
+                    expected.insert(format!("d{top}/m{middle}/leaf/f{file}"));
+                }
+            }
+            std::fs::write(root.join(format!("d{top}/top")), b"t")?;
+            expected.insert(format!("d{top}/top"));
+        }
+        std::fs::create_dir(root.join("empty"))?;
+        let mut seen = Vec::new();
+        let entries = walk(&root, None, &mut |relative, path, metadata| {
+            assert!(metadata.is_file());
+            assert_eq!(path, root.join(relative));
+            seen.push(relative.to_owned());
+            Ok(())
+        })?;
+        // Every file once, in path order; entries count directories too.
+        assert_eq!(seen, expected.iter().cloned().collect::<Vec<_>>());
+        assert_eq!(entries, expected.len() + 12 * (1 + 5 * 2) + 1);
+        // A refusal by the visitor stops the walk with that refusal.
+        let refused = walk(&root, None, &mut |_, _, _| Err(refuse("visitor")));
+        assert!(refused.is_err_and(|error| error.to_string().contains("visitor")));
+        // A link or special file deep in any branch is still refused.
+        std::os::unix::fs::symlink(root.join("d7/top"), root.join("d7/m3/leaf/alias"))?;
+        assert!(walk(&root, None, &mut |_, _, _| Ok(())).is_err());
+        std::fs::remove_file(root.join("d7/m3/leaf/alias"))?;
+        assert!(walk(&root, None, &mut |_, _, _| Ok(())).is_ok());
+        // An unexpected top-level toolchain link is a refusal; the expected one is skipped.
+        std::os::unix::fs::symlink(root.join("d1"), root.join("toolchain"))?;
+        assert!(walk(&root, Some(&root.join("d2")), &mut |_, _, _| Ok(())).is_err());
+        let mut linked = 0;
+        walk(&root, Some(&root.join("d1")), &mut |_, _, _| {
+            linked += 1;
+            Ok(())
+        })?;
+        assert_eq!(linked, expected.len());
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
