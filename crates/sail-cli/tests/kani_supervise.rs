@@ -55,6 +55,11 @@ fn setup_full(
     setup_timed(name, script, deadline_ms, memory, store, None)
 }
 
+/// Sail's deadline for a test that never means to reach it. It counts from
+/// setup, and macOS can stall a fresh exec for tens of seconds under load, so
+/// it is far beyond any such stall.
+const UNREACHED_DEADLINE_MS: u64 = 600_000;
+
 fn setup_timed(
     name: &str,
     script: &str,
@@ -247,7 +252,11 @@ fn the_scope_launcher_requires_delegation_evidence_before_starting_the_driver()
 fn parser_allocation_failure_preserves_the_forwarded_bytes_and_tool_exit()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Write as _;
-    let run = setup("parser-memory", r#"cat "$COMPLETE"; exit 0"#, 60_000)?;
+    let run = setup(
+        "parser-memory",
+        r#"cat "$COMPLETE"; exit 0"#,
+        UNREACHED_DEADLINE_MS,
+    )?;
     let input = run.root.join("complete.json");
     let mut file = std::fs::File::create(&input)?;
     file.write_all(br#"[{"messageText":""#)?;
@@ -294,7 +303,7 @@ fn forwards_exact_bytes_and_status_and_records_complete_evidence()
     let run = setup(
         "complete",
         r#"cat "$COMPLETE"; echo err >&2; exit 0"#,
-        60_000,
+        UNREACHED_DEADLINE_MS,
     )?;
     let output = run.command("cbmc", true).output()?;
     assert_eq!(output.stdout, COMPLETE.as_bytes());
@@ -326,7 +335,11 @@ fn forwards_exact_bytes_and_status_and_records_complete_evidence()
 fn ordinary_capture_fingerprints_hidden_checks_without_changing_the_stream()
 -> Result<(), Box<dyn std::error::Error>> {
     let capture = |name, bytes: &str| -> Result<_, Box<dyn std::error::Error>> {
-        let run = setup(name, r#"cat "$COMPLETE"; echo err >&2; exit 0"#, 60_000)?;
+        let run = setup(
+            name,
+            r#"cat "$COMPLETE"; echo err >&2; exit 0"#,
+            UNREACHED_DEADLINE_MS,
+        )?;
         let path = run.directory.join("config.json");
         let mut config: Config = serde_json::from_slice(&std::fs::read(&path)?)?;
         config.capture_checks = true;
@@ -365,7 +378,11 @@ fn ordinary_capture_fingerprints_hidden_checks_without_changing_the_stream()
 /// record carries the same observation of the same document.
 #[test]
 fn small_and_large_output_are_observed_alike() -> Result<(), Box<dyn std::error::Error>> {
-    let run = setup("sizes", r#"cat "$COMPLETE"; exit 10"#, 60_000)?;
+    let run = setup(
+        "sizes",
+        r#"cat "$COMPLETE"; exit 10"#,
+        UNREACHED_DEADLINE_MS,
+    )?;
     let small = r#"[{"result":[{"description":"a","property":"h.assertion.1","status":"FAILURE"}]},{"cProverStatus":"failure"}]"#;
     // Padding inside one message keeps the document's results the same.
     let large = small.replacen(
@@ -404,7 +421,7 @@ fn small_and_large_output_are_observed_alike() -> Result<(), Box<dyn std::error:
 /// input nor its arguments; `cbmc` still does both.
 #[test]
 fn goto_instrument_skips_cbmc_only_hashing() -> Result<(), Box<dyn std::error::Error>> {
-    let run = setup("cheap", "echo instrumented; exit 0", 60_000)?;
+    let run = setup("cheap", "echo instrumented; exit 0", UNREACHED_DEADLINE_MS)?;
     let output = run.command("goto-instrument", true).output()?;
     assert_eq!(output.stdout, b"instrumented\n");
     let record = run.one()?;
@@ -420,7 +437,11 @@ fn goto_instrument_skips_cbmc_only_hashing() -> Result<(), Box<dyn std::error::E
 #[test]
 fn outside_a_sail_run_the_real_binary_replaces_the_stand_in()
 -> Result<(), Box<dyn std::error::Error>> {
-    let run = setup("plain", r#"cat "$COMPLETE"; exit 10"#, 60_000)?;
+    let run = setup(
+        "plain",
+        r#"cat "$COMPLETE"; exit 10"#,
+        UNREACHED_DEADLINE_MS,
+    )?;
     let output = run.command("cbmc", false).output()?;
     assert_eq!(output.stdout, COMPLETE.as_bytes());
     assert_eq!(output.status.code(), Some(10));
@@ -432,7 +453,7 @@ fn outside_a_sail_run_the_real_binary_replaces_the_stand_in()
 fn truncated_results_with_a_failing_exit_are_incomplete() -> Result<(), Box<dyn std::error::Error>>
 {
     let cut = r#"printf '[{"result": []}, {"messageText": "Out of memory", "messageType": "ERROR"}]\n'; exit 6"#;
-    let run = setup("cut", cut, 60_000)?;
+    let run = setup("cut", cut, UNREACHED_DEADLINE_MS)?;
     let output = run.command("cbmc", true).output()?;
     assert_eq!(output.status.code(), Some(6));
     let record = run.one()?;
@@ -449,7 +470,11 @@ fn truncated_results_with_a_failing_exit_are_incomplete() -> Result<(), Box<dyn 
 #[test]
 fn a_signal_after_complete_results_is_mirrored_and_recorded()
 -> Result<(), Box<dyn std::error::Error>> {
-    let run = setup("signal", r#"cat "$COMPLETE"; kill -KILL $$"#, 60_000)?;
+    let run = setup(
+        "signal",
+        r#"cat "$COMPLETE"; kill -KILL $$"#,
+        UNREACHED_DEADLINE_MS,
+    )?;
     let output = run.command("cbmc", true).output()?;
     assert_eq!(output.stdout, COMPLETE.as_bytes());
     assert_eq!(output.status.signal(), Some(9));
@@ -558,7 +583,7 @@ fn killed_by_the_driver(
     let run = setup_timed(
         name,
         "exec sleep 900",
-        600_000,
+        UNREACHED_DEADLINE_MS,
         1 << 30,
         false,
         Some(harness_timeout_ms),
@@ -650,7 +675,7 @@ fn left_processes_and_goto_instrument_failures_are_recorded()
     let run = setup(
         "left",
         "sleep 1000 >/dev/null 2>&1 & echo instrumented; exit 0",
-        60_000,
+        UNREACHED_DEADLINE_MS,
     )?;
     let output = run.command("goto-instrument", true).output()?;
     assert_eq!(output.stdout, b"instrumented\n");
@@ -664,7 +689,7 @@ fn left_processes_and_goto_instrument_failures_are_recorded()
 
 #[test]
 fn failed_setup_runs_the_real_binary_unsupervised() -> Result<(), Box<dyn std::error::Error>> {
-    let run = setup("setup", r#"cat "$COMPLETE"; exit 0"#, 60_000)?;
+    let run = setup("setup", r#"cat "$COMPLETE"; exit 0"#, UNREACHED_DEADLINE_MS)?;
     std::fs::remove_file(run.directory.join("config.json"))?;
     let output = run.command("cbmc", true).output()?;
     assert_eq!(output.stdout, COMPLETE.as_bytes());
@@ -729,7 +754,12 @@ fn delegated_oom(seeds: usize, memory: u64) -> Result<(), Box<dyn std::error::Er
     let hog = format!(
         "{RECORD_LEAF}\nhead -c 400000000 /dev/zero | tail > /dev/null; cat \"$COMPLETE\"; exit 0"
     );
-    let run = setup_with(&format!("oom{seeds}-{memory}"), &hog, 60_000, memory)?;
+    let run = setup_with(
+        &format!("oom{seeds}-{memory}"),
+        &hog,
+        UNREACHED_DEADLINE_MS,
+        memory,
+    )?;
     let driver = run.root.join("driver");
     std::fs::write(
         &driver,
@@ -798,7 +828,7 @@ fn goto_instrument_shares_the_driver_leaf_and_cbmc_keeps_its_own()
   echo instrumented; exit 0
 fi
 cat "$COMPLETE"; exit 0"#;
-    let run = setup("shared-leaf", script, 60_000)?;
+    let run = setup("shared-leaf", script, UNREACHED_DEADLINE_MS)?;
     let driver = run.root.join("driver");
     std::fs::write(
         &driver,
@@ -890,7 +920,7 @@ fn a_clean_run_is_stored_then_replayed_byte_for_byte() -> Result<(), Box<dyn std
         return Ok(());
     }
     let script = format!(r#"{COUNTED}; cat "$COMPLETE"; echo warning >&2; exit 0"#);
-    let run = setup_full("store", &script, 60_000, 1 << 30, true)?;
+    let run = setup_full("store", &script, UNREACHED_DEADLINE_MS, 1 << 30, true)?;
     let first = run.delegated_cbmc(None)?;
     assert_eq!(runs(&run), 1);
     assert_eq!(entries(&run), 1, "{:?}", run.records()?);
@@ -944,7 +974,7 @@ fn a_damaged_entry_is_a_miss_and_the_real_tool_runs() -> Result<(), Box<dyn std:
         return Ok(());
     }
     let script = format!(r#"{COUNTED}; cat "$COMPLETE"; exit 0"#);
-    let run = setup_full("damaged", &script, 60_000, 1 << 30, true)?;
+    let run = setup_full("damaged", &script, UNREACHED_DEADLINE_MS, 1 << 30, true)?;
     run.delegated_cbmc(None)?;
     let shard = std::fs::read_dir(
         run.root
@@ -1012,7 +1042,7 @@ fn no_fault_is_ever_stored() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn goto_instrument_is_never_stored() -> Result<(), Box<dyn std::error::Error>> {
     let script = format!("{COUNTED}; exit 0");
-    let run = setup_full("instrument", &script, 60_000, 1 << 30, true)?;
+    let run = setup_full("instrument", &script, UNREACHED_DEADLINE_MS, 1 << 30, true)?;
     run.command("goto-instrument", true).output()?;
     run.command("goto-instrument", true).output()?;
     assert_eq!(runs(&run), 2);
@@ -1154,7 +1184,7 @@ fn seeded_run(
     let run = setup_full(
         name,
         &format!("{RECORD_LEAF}\n{script}"),
-        60_000,
+        UNREACHED_DEADLINE_MS,
         1 << 30,
         store,
     )?;
@@ -1352,7 +1382,7 @@ mod macos {
         setup_state(
             name,
             script,
-            60_000,
+            UNREACHED_DEADLINE_MS,
             LIMIT,
             store,
             None,
@@ -1566,7 +1596,11 @@ mod macos {
             chain.display()
         );
         for attempt in 0..10 {
-            let run = setup(&format!("mac-chain-{attempt}"), &script, 60_000)?;
+            let run = setup(
+                &format!("mac-chain-{attempt}"),
+                &script,
+                UNREACHED_DEADLINE_MS,
+            )?;
             let output = run.command("cbmc", true).output()?;
             assert_eq!(output.stdout, COMPLETE.as_bytes());
             let record = run.one()?;
@@ -1666,7 +1700,7 @@ mod macos {
         let script = format!(
             r#"head -c {BYTES} /dev/zero | tr '\0' a; : > "${{COMPLETE%/*}}/exited"; exit 0"#
         );
-        let run = setup("mac-slow-driver", &script, 60_000)?;
+        let run = setup("mac-slow-driver", &script, UNREACHED_DEADLINE_MS)?;
         let mut child = run.command("cbmc", true).stdout(Stdio::piped()).spawn()?;
         // Wait for the tool's exit to be recorded, then longer than the bound.
         let started = std::time::Instant::now();
@@ -1725,7 +1759,7 @@ mod macos {
         let run = setup(
             "mac-orphan",
             r#"echo $$ > "$COMPLETE.child"; exec sleep 60"#,
-            60_000,
+            UNREACHED_DEADLINE_MS,
         )?;
         let mut sweep = supervise::RunSweep::new(&run.directory);
         let mut child = run.command("cbmc", true).stdout(Stdio::null()).spawn()?;
