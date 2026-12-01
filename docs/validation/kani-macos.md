@@ -75,7 +75,7 @@ Three `kani_supervise` tests failed under load because of the tests:
   now also kills the chain's process group, and the test has six minutes for
   its eight runs, each still bounded by its own assertion.
 
-Fourteen non-Kani tests (daemon, shared cache, temporal worker and service,
+Fifteen non-Kani tests (daemon, shared cache, temporal worker and service,
 symbolic, edit session, no reuse and the MCP handshake) fail on kani-mac-dev
 alone and at `main` `9da425ef` on the same host (17 and 20 of the 30 tests in
 those binaries). On this host the first exec of a fresh copy of the 99 MB

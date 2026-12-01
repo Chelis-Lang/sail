@@ -1,10 +1,46 @@
 # Release-candidate validation
 
-**Current status:** [Sail 0.3.1 is published](https://github.com/Chelis-Lang/sail/releases/tag/v0.3.1)
-(tag `v0.3.1`, `f01027f6`, 2026-11-28), with both attested native archives and
-seventeen matching crates.io packages. It links D.I.V.E. 0.2.0 from crates.io.
-The owner authorized publication once the gates passed, without a separate
-candidate stop. Earlier releases below retain their original sources and scope.
+**Current status:** the Sail 0.4.0 candidate is staged as a draft release
+(`1f5301bf`, 2026-12-01) with both attested native archives, awaiting the
+owner's approval of this exact candidate. Sail 0.3.1
+([published](https://github.com/Chelis-Lang/sail/releases/tag/v0.3.1),
+`f01027f6`, 2026-11-28) is the current release. Earlier releases below retain
+their original sources and scope.
+
+## 0.4.0 candidate
+
+Both archives were built from `1f5301bf`. Linux was built on a native
+release-lane host (c7i.8xlarge, us-east-2) inside the CI image
+`sail-ci:6c19f5c8d397b61c-core`. macOS was built on EC2 mac-m4.metal
+(us-east-2) with the pinned Sail toolchain and the verifier's minimal `1.99.1`
+plus `rust-src`. `scripts/release.sh package` assembled the four assets on the
+Mac, and `THIRD-PARTY-NOTICES` was current on both platforms. Before the
+version PR (#862), `ci/local.sh gate` passed on a native host and
+`publish-crates.py --dry-run` passed for 17 packages.
+
+| Archive | Bytes | SHA-256 |
+|---|---:|---|
+| `sail-0.4.0-x86_64-unknown-linux-gnu.tar.gz` | 78,265,026 | `73055f18b7e7350749386f609567e9b21b9e652ca400d558133b350d76d9727a` |
+| `sail-0.4.0-aarch64-apple-darwin.tar.gz` | 74,239,428 | `15662e2fadefd8ffb55d30d28ca66bb61d8a41c468b6e39d86c286cf8c8f96d5` |
+
+- Both staged trees pass the stage self-check: `sail --version` and `sail mcp`
+  report `0.4.0`, and `sail engine status` selects the bundled engine.
+- `scripts/release-smoke.sh` passes on both, with only rustup, `1.99.1` and
+  `rust-src` available and no `cargo-verus`.
+- `sail engine install --backend kani` authenticates `sail-kani-0.68.0-2`
+  (Linux) and `sail-kani-0.68.0-4` (macOS).
+- On each platform, a one-harness project returns `bounded_success` on its first
+  run (Linux 7.34 s, macOS 9.47 s) and replays its receipt on an unchanged rerun
+  (0.05 s, 0.06 s).
+- `ci/run.sh host` on the Mac at `1f5301bf`: clippy is clean and 15 tests fail.
+  All 15 are non-Kani and are the host-environment set recorded in
+  [macOS Kani validation](kani-macos.md).
+- [Attestation run 46575923955](https://github.com/Chelis-Lang/sail/actions/runs/46575923955)
+  passes against the draft, and `gh attestation verify` succeeds for both
+  archives.
+- Kani qualification is in [native Kani qualification](kani-native-qualification.md)
+  and [macOS Kani validation](kani-macos.md).
+- D.I.V.E. is unchanged at 0.2.0.
 
 ## 0.3.1 release
 
