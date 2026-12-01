@@ -1,11 +1,14 @@
 # macOS engine qualification
 
-The current compiler-read runtime is fork `47fb3be6`, manifest `ea6853a8…`,
-published as `engine-runtime-47fb3be6-macos`. Its build, engine, source-regression,
-origin, 320-input three-run determinism, anonymous-download and fresh-project
-checks pass. The [compiler-read origin record](compiler-read-origin.md) binds
-the exact artifacts and scopes; it also records the separate Mac host and
-public Sail regression checks.
+The current runtime is fork `a0e11cff`, manifest `6bdbf6c1…`, published as
+`engine-runtime-a0e11cff-macos` and pinned in `engine/verus/artifact-macos.json`
+since Sail 0.2.0. Its Mac raw fork suite, producer and native controls,
+source-engine fixtures, cancellation/restart, final factory and strict
+determinism (under ADR 0097) are recorded in the
+[corrected A0e runtime record](binary-compiler-inputs.md#corrected-a0e-runtime).
+The earlier compiler-read runtime, fork `47fb3be6` (manifest `ea6853a8…`,
+`engine-runtime-47fb3be6-macos`), is recorded in the
+[compiler-read origin record](compiler-read-origin.md).
 
 ## Historical f8589ed4 qualification
 

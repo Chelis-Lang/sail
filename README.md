@@ -23,21 +23,22 @@ instead of claiming success. Sail runs on Linux x86-64 and Apple-silicon macOS.
 Read the [Sail book](https://cproof.ai/docs/sail/) for the quickstart,
 workflows, and architecture. Its sources are maintained in this repository.
 
-Sail 0.3.1 moves its experimental native TLA+ model checking to
-[D.I.V.E.](docs/temporal-jobs.md) 0.2.0 and adds reuse across edits: replay
-of completed checks, rechecks, edit sessions and rechecks of saved
-counterexamples through `sail runtime`. Sail 0.3.0 added
-[proof health](docs/proof-health.md), CI reports with `sail report` and a
-[GitHub Action](docs/github-action.md).
+Sail 0.4.0 adds experimental [Kani](docs/kani.md) harness checks on native
+Linux x86-64 and macOS arm64: `sail verify --backend kani` gives the same
+per-check results as `cargo kani` and replays unchanged work, so an unchanged
+rerun is 5 to 54 times faster than stock Kani. Sail 0.3.1 moved native TLA+
+model checking to [D.I.V.E.](docs/temporal-jobs.md) 0.2.0 with reuse across
+edits; Sail 0.3.0 added [proof health](docs/proof-health.md), CI reports with
+`sail report` and a [GitHub Action](docs/github-action.md).
 
 ## Install
 
-Sail 0.3.1 is published as native archives and as the crates.io package
+Sail 0.4.0 is published as native archives and as the crates.io package
 `sail-solve`. The executable remains `sail`.
 
 ```sh
 rustup toolchain install 1.99.1 --profile minimal --component rust-src
-cargo +1.99.1 install sail-solve --version 0.3.1 --locked
+cargo +1.99.1 install sail-solve --version 0.4.0 --locked
 sail engine install
 ```
 
