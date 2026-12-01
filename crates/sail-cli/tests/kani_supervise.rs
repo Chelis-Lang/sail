@@ -1690,6 +1690,26 @@ mod macos {
         Ok(())
     }
 
+    /// Sail's deadline fired while the tool forks without pause leaves
+    /// nothing: the deadline sweeps until the tree is quiet.
+    #[test]
+    fn a_deadline_during_a_fork_storm_leaves_nothing() -> Result<(), Box<dyn std::error::Error>> {
+        let script = r#"R=${COMPLETE%/*}; while :; do perl -e 'sleep 1000' sail-test-marker "$R" >/dev/null 2>&1 & done"#;
+        for attempt in 0..3 {
+            let run = setup(&format!("mac-storm-{attempt}"), script, 1_000)?;
+            let output = run.command("cbmc", true).output()?;
+            assert_eq!(output.status.signal(), Some(9));
+            let record = run.one()?;
+            assert!(record.deadline_fired, "{record:?}");
+            assert_eq!(record.leftover_processes, Some(0), "{attempt}: {record:?}");
+            assert!(
+                !super::marked_running(&run)?,
+                "{attempt}: a forked process survived"
+            );
+        }
+        Ok(())
+    }
+
     /// A driver slow to read never loses output: the bound on a held-open
     /// stream applies only to a read that waits, not to forwarding blocked
     /// on the driver. The tool's output fits the pipes, so the tool exits

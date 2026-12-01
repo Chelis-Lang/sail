@@ -1690,6 +1690,12 @@ impl Tree {
         super::darwin::sweep(&self.table, scope, &self.tracked())
     }
 
+    /// End the tree at Sail's deadline or memory limit: sweep until it is
+    /// quiet. The sweep after the tool's exit still counts what is left.
+    fn end(&self, scope: &super::darwin::Scope) {
+        let _ = super::darwin::end(&self.table, scope, &self.tracked());
+    }
+
     /// Sample the tree's footprint. Above the limit the tree is ended, as
     /// a cgroup's OOM group kill would end it; near it, samples come faster.
     fn sample(&mut self, group: &Group, scope: &super::darwin::Scope, child: &mut Child) {
@@ -1704,7 +1710,7 @@ impl Tree {
         };
         if sum > limit && !self.limit_killed {
             self.limit_killed = true;
-            let _ = self.sweep(scope);
+            self.end(scope);
             let _ = child.kill();
         }
         self.interval = if sum >= limit / 4 * 3 {
@@ -1817,7 +1823,7 @@ impl Observer {
             let now = Instant::now();
             if !watched.deadline_fired && now >= self.deadline {
                 watched.deadline_fired = true;
-                let _ = tree.sweep(&self.scope());
+                tree.end(&self.scope());
                 let _ = child.kill();
             }
             if sampled.is_none_or(|at| at.elapsed() >= tree.interval) {

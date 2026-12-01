@@ -304,6 +304,34 @@ pub(super) fn sweep(table: &dyn ProcTable, scope: &Scope, tracked: &BTreeMap<u32
     Swept { killed, unobserved }
 }
 
+/// End `scope`'s tree: sweep until two sweeps in a row converge and kill
+/// nothing, at most [`ROUNDS`] sweeps. One sweep can converge before a process
+/// still being created is listed; a later sweep stops and kills it. The count
+/// is unobserved when the sweeps never settle.
+pub(super) fn end(table: &dyn ProcTable, scope: &Scope, tracked: &BTreeMap<u32, u64>) -> Swept {
+    let mut killed = 0;
+    let mut quiet = 0;
+    for _ in 0..ROUNDS {
+        let swept = sweep(table, scope, tracked);
+        killed += swept.killed;
+        quiet = if swept.count() == Some(0) {
+            quiet + 1
+        } else {
+            0
+        };
+        if quiet == 2 {
+            return Swept {
+                killed,
+                unobserved: None,
+            };
+        }
+    }
+    Swept {
+        killed,
+        unobserved: Some(format!("the tree kept changing for {ROUNDS} sweeps")),
+    }
+}
+
 enum Frozen {
     Stopped(Info),
     Skipped,
@@ -807,6 +835,10 @@ mod tests {
         chain: RefCell<Option<u32>>,
         /// This process calls `setsid` just before its identity is first read.
         setsid_on_info: Option<u32>,
+        /// A process that becomes visible at this group listing, whatever
+        /// its parent's state: a fork still in flight when a sweep settles.
+        late: RefCell<Option<(usize, Info)>>,
+        listings: std::cell::Cell<usize>,
     }
 
     fn info(process: u32, parent: u32, group: u32, start_us: u64) -> Info {
@@ -863,6 +895,11 @@ mod tests {
         fn group(&self, pgid: u32) -> Result<Vec<u32>, String> {
             if self.fail_listing {
                 return Err("listing failed".into());
+            }
+            self.listings.set(self.listings.get() + 1);
+            let due = matches!(*self.late.borrow(), Some((at, _)) if at <= self.listings.get());
+            if due && let Some((_, late)) = self.late.borrow_mut().take() {
+                self.add(late);
             }
             self.spawn_forks();
             Ok(self
@@ -1033,6 +1070,30 @@ mod tests {
                 .all(|p| p.killed)
         );
         assert_eq!(swept.killed, processes.len() as u64 - 1);
+    }
+
+    /// A process listed only after a sweep settled (a fork in flight) is a
+    /// leftover after one sweep, but the deadline's repeated sweeps end it.
+    #[test]
+    fn ending_a_tree_reaches_a_process_listed_only_after_a_sweep_settled() {
+        let tree = || {
+            let table = Fake::default();
+            table.add(info(100, 1, 100, 500));
+            table.add(info(101, 100, 100, 1_100));
+            // One sweep lists the group twice; the third listing shows it.
+            *table.late.borrow_mut() = Some((3, info(102, 101, 100, 1_200)));
+            table
+        };
+        let once = tree();
+        assert_eq!(sweep(&once, &scope(100), &BTreeMap::new()).count(), Some(1));
+        assert_eq!(sweep(&once, &scope(100), &BTreeMap::new()).count(), Some(1));
+        let ended = tree();
+        assert_eq!(end(&ended, &scope(100), &BTreeMap::new()).count(), Some(2));
+        assert!(!ended.live(101) && !ended.live(102));
+        assert_eq!(
+            sweep(&ended, &scope(100), &BTreeMap::new()).count(),
+            Some(0)
+        );
     }
 
     #[test]
