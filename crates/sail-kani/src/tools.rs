@@ -55,7 +55,7 @@ pub(crate) fn host_pins() -> Result<crate::host::Pins, Error> {
     crate::host::pins().ok_or_else(|| {
         refuse(format!(
             "no pinned Kani runtime for this host ({}); Sail supports native Linux x86-64 \
-             and macOS arm64 once their bundles are pinned",
+             and macOS arm64",
             crate::host::CURRENT.map_or("unsupported", |host| host.triple)
         ))
     })

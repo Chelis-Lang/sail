@@ -222,6 +222,15 @@ Current numbers are in [performance](performance.md).
 
 ## Experimental Kani
 
+- **On macOS arm64, standard-library check locations differ from stock
+  Kani's.** The `sail-kani-0.68.0-3` bundle's prebuilt std was compiled with
+  rustup at `/Users/ec2-user/.rustup` and stock's at `/Users/runner/.rustup`,
+  so a check located in std names a different source path and Kani lists the
+  checks in a different order. Verdicts, Sail claims and check counts match
+  stock on every fast-tier harness; Kani conformance reports these harnesses
+  as different until the bundle is rebuilt
+  ([record](validation/kani-macos.md)).
+
 - **Same-named harnesses in two workspace crates have no result.** Kani
   0.68.0's export keys each harness's results by its crate-relative name
   alone, so when `--workspace` or several `-p` packages select two crates that
