@@ -6,10 +6,10 @@ This component is part of [Sail](../../README.md). For the command-line tool,
 install the `sail-solve` package:
 
 ```sh
-cargo +1.99.1 install sail-solve --version 0.3.1 --locked
+cargo +1.99.1 install sail-solve --version 0.4.0 --locked
 ```
 
 See the [installation guide](../../docs/install.md) for runtime and toolchain setup.
 
-[Trust model](../../docs/trust.md) · [Rust API reference](https://docs.rs/sail-smtlib/0.3.1/)
+[Trust model](../../docs/trust.md) · [Rust API reference](https://docs.rs/sail-smtlib/0.4.0/)
 

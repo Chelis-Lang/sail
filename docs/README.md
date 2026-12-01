@@ -30,7 +30,7 @@ proof receipts, and replay.
 | Trust model and differences from plain Verus | [Trust](trust.md), [divergences](divergences.md) |
 | Limitations and open problems | [Known issues](known-issues.md) |
 | Error codes | [Errors](errors.md) |
-| What changed in a release | [0.3.1 release notes](release-notes/0.3.1.md), [0.3.0 release notes](release-notes/0.3.0.md), [0.2.0 release notes](release-notes/0.2.0.md), [0.1.0 release notes](release-notes/0.1.0.md), [changelog](../CHANGELOG.md) |
+| What changed in a release | [0.4.0 release notes](release-notes/0.4.0.md), [0.3.1 release notes](release-notes/0.3.1.md), [0.3.0 release notes](release-notes/0.3.0.md), [0.2.0 release notes](release-notes/0.2.0.md), [0.1.0 release notes](release-notes/0.1.0.md), [changelog](../CHANGELOG.md) |
 
 Standalone-file development: [verify, watch and MCP](standalone-verification.md)
 (available since 0.2.0; absent from 0.1.0).
@@ -46,6 +46,7 @@ them.
 | Team caching of signed solver replies over HTTP(S) | [HTTP shared cache](http-shared-cache.md) |
 | Requirement-attribution retirement and historical jobs | [Retirement and migration](requirement-assurance.md) |
 | Native temporal jobs on D.I.V.E. (experimental) | [Temporal jobs](temporal-jobs.md), [shared runtime](runtime.md#native-temporal-jobs) |
+| Kani harness checks on Linux x86-64 and macOS arm64 (experimental, 0.4.0) | [Kani](kani.md), [qualification](validation/kani-native-qualification.md) |
 
 ## Working on Sail
 
@@ -103,7 +104,7 @@ records what Sail kept and why); other experimental surfaces remain maintained.
 
 - [Mutation and rlimit reproduction preservation](validation/mutation-evidence-repros.md): historical inputs and bounded retained-output runs.
 
-- [Experimental Kani candidate](kani.md): fresh bounded hand-written harness checks; native frontend qualification pending.
+- [Experimental Kani backend](kani.md): bounded hand-written harness checks on native Linux x86-64 and macOS arm64.
 
 - [Kani CLI candidate qualification](validation/kani-cli.md): actual frontend gates and remaining limits.
 - [Kani conformance](validation/kani-conformance.md): Sail's Kani backend against direct Kani on the fast corpus, and the fault arm.

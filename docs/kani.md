@@ -1,9 +1,8 @@
 # Experimental bounded Kani checks
 
-This candidate is under qualification for v0.4.0. It is absent from every
-published release and is not yet selected. Check the installed help before use.
-The pinned original Kani backend supports native Linux x86-64 and native
-macOS arm64. Each host has its own pinned fork bundle: `sail-kani-0.68.0-2`
+The Kani backend is experimental and first ships in Sail 0.4.0. It may
+change in any release. The pinned original Kani backend supports native
+Linux x86-64 and native macOS arm64. Each host has its own pinned fork bundle: `sail-kani-0.68.0-2`
 on Linux and `sail-kani-0.68.0-4` on macOS ([macOS](#macos-arm64)).
 The [native qualification record](validation/kani-native-qualification.md)
 reports conformance and performance against stock Kani.
@@ -420,11 +419,10 @@ its evidence tier remains null.
 
 ## Experimental MCP tools
 
-These tools are experimental and unadvertised until the Kani release gates
-pass. `sail mcp` lists `kani_verify` and `kani_health` only on native Linux
+These tools are experimental. `sail mcp` lists `kani_verify` and `kani_health` only on native Linux
 x86-64 and macOS arm64, the platforms with a Kani backend; elsewhere they are
-absent from `tools/list` and unknown to `tools/call`. Use the native source
-candidate with its pinned Kani installation.
+absent from `tools/list` and unknown to `tools/call`. They need the pinned
+Kani installation (`sail engine install --backend kani`).
 These are separate from the Verus tools and share the same Kani execution path
 as the CLI. For example, pass these arguments to `kani_verify`.
 

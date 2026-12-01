@@ -4,20 +4,19 @@ Current ordering follows the owner's 2026-11-19 decision, recorded in
 [ADR 0174](decisions/0174-v030-native-temporal-scope.md), which amends
 [ADR 0109](decisions/0109-oyster-retired-v030-scope.md) and
 [ADR 0100](decisions/0100-mutation-first-roadmap.md). The latest stable release
-is **0.3.0**, native temporal checking on D.I.V.E. 0.1.0. The next release is
-**v0.3.1**, the same native temporal checking on D.I.V.E. 0.2.0, then
-**v0.4.0**, headlined by Kani (owner checkpoint, 2026-11-28,
-[ADR 0180](decisions/0180-kani-phase-scope.md)). Symbolic rechecks
+is **0.3.1**, native temporal checking on D.I.V.E. 0.2.0. The next release is
+**v0.4.0**, headlined by the experimental Kani backend (owner checkpoint,
+2026-11-28, [ADR 0180](decisions/0180-kani-phase-scope.md)). Symbolic rechecks
 (`sail runtime symbolic-check`, [#805](https://github.com/Chelis-Lang/sail/issues/805))
-ship as a point release when D.I.V.E. 0.3 lands, or inside v0.4.0 if it lands
-first ([milestone 17](https://github.com/Chelis-Lang/sail/milestone/17)).
+ship as a point release when D.I.V.E. 0.3 lands
+([milestone 17](https://github.com/Chelis-Lang/sail/milestone/17)).
 Verus mutation testing moves to v0.5.0.
 
 The active execution tracker is
 [#712](https://github.com/Chelis-Lang/sail/issues/712), superseding the
 historical 0.2.0 handover #609. The owner's 2026-11-11 confirmation that the
 whole earlier v0.3.0 program was to be completed is superseded: unfinished
-pillars move to [v0.4.0](#after-the-next-release-v040). The continuous #368
+pillars move to [later releases](#after-v040). The continuous #368
 proof lane keeps its existing boundary: affected proofs gate changes, but the
 complete service-wide theorem is not a release gate.
 
@@ -30,22 +29,20 @@ slower than stock Verus. Preserve default-mode correctness, explicit scope,
 provenance and conservative handling of uncertainty. Existing losses to stock
 remain engineering work, including cold runs. No baseline is relaxed.
 
-## Next release: v0.3.1
+## Next release: v0.4.0
 
-v0.3.1 moves native temporal checking to D.I.V.E. 0.2.0, keeps large
-simulations within the response bound, and adds the temporal edit-session,
-recheck and replay work on `main`. It changes no Verus verification behavior.
+v0.4.0 ships the experimental Kani backend on native Linux x86-64 and macOS
+arm64, with what has landed on `main` since 0.3.1. It changes no Verus
+verification behavior and keeps D.I.V.E. 0.2.0.
 
 | Item | Gate | Tracker | State |
 |---|---|---|---|
-| Native temporal checking on D.I.V.E. 0.2.0 | `dive-api`, `dive-ir`, `dive-value` and `dive-trace` resolve from crates.io at exactly 0.2.0; no Git source or `[patch]`; native conformance at the published version | [#807](https://github.com/Chelis-Lang/sail/pull/807), [#822](https://github.com/Chelis-Lang/sail/pull/822) | Implemented: resolved from crates.io at exactly 0.2.0 (#822); S7 against standard TLC passes on the candidate ([record](validation/sail-dive-0.2-vs-tlc.md)) |
-| Large simulations within the response bound | A job whose evidence exceeds 16 MiB keeps and replays the traces that fit; `SAIL4216` only when none fits | [#767](https://github.com/Chelis-Lang/sail/issues/767) | Implemented |
-| `witness-recheck` against an installed Dive | Refuses any Dive release other than the linked one with `SAIL6103` | [Errors](errors.md) | Implemented |
-| Symbolic rechecks | Not in v0.3.1; need D.I.V.E. 0.3's symbolic worker | [#805](https://github.com/Chelis-Lang/sail/issues/805) | Unlisted in `sail help runtime`; planned with D.I.V.E. 0.3 |
-| Publication | Owner approves the exact final candidate | [Releasing](releasing.md), [v0.3.1 milestone](https://github.com/Chelis-Lang/sail/milestone/16) | Version set to 0.3.1; candidate not yet built |
+| Kani backend (experimental) | Same per-check results as `cargo kani`; out-of-memory and timeouts never reported as success; warm unchanged rerun ≤1 s where receipts apply | [#135](https://github.com/Chelis-Lang/sail/issues/135) | Qualified on Linux and the macOS fast tier and fault arm ([Linux](validation/kani-native-qualification.md), [macOS](validation/kani-macos.md)); see the Kani table below |
+| Symbolic rechecks | Not in v0.4.0; need D.I.V.E. 0.3's symbolic worker | [#805](https://github.com/Chelis-Lang/sail/issues/805) | Unlisted in `sail help runtime`; planned with D.I.V.E. 0.3 |
+| Publication | Owner approves the exact final candidate | [Releasing](releasing.md), [v0.4.0 milestone](https://github.com/Chelis-Lang/sail/milestone/15) | Version set to 0.4.0; candidate being built |
 
 Unfinished groundwork on `main` (the mutation campaign model, profiling
-library modules, the Kani decoder and the cvc5 development backend) ships
+library modules and the cvc5 development backend) ships
 unadvertised. No command, MCP tool or JSON field exposes it; the cvc5 backend
 needs an undocumented development variable.
 
@@ -54,16 +51,14 @@ that it was not requested; no support work is scheduled, and the source-built
 oracle proposal in [question 50](open-questions.md) is inactive. The
 supported platforms remain Linux x86-64 and macOS on Apple silicon.
 
-## After the next release: v0.4.0
+## After v0.4.0
 
-Kani is the headline (ADR 0174 as amended 2026-11-28). The other pillars
-moved from v0.3.0 keep their gates, drop rules and trackers, and co-ship only
-if already qualified when Kani is. See the
-[v0.4.0 milestone](https://github.com/Chelis-Lang/sail/milestone/15).
+The other pillars moved from v0.3.0 did not qualify in time to co-ship with
+Kani and keep their gates, drop rules and trackers for a later release.
 
 | Pillar | Gate | Tracker | State |
 |---|---|---|---|
-| Kani backend (headline) | Re-checks only the harnesses whose program changed; same results as `cargo kani`; out-of-memory and timeouts never reported as success. Measured against one `cargo kani -j N` with a warm target; results bounded, never verified | [#135](https://github.com/Chelis-Lang/sail/issues/135); [design](design/kani-phase.md), [ADR 0180](decisions/0180-kani-phase-scope.md) | Experimental Linux x86-64 candidate, unadvertised. The optimized batch, standard corpus and fault controls passed. See [native qualification](validation/kani-native-qualification.md) for the warm matrix and platform scope. |
+| Kani: receipts for proc-macro projects; macOS replay, two-crate and determinism rows | Warm unchanged ≤1 s on proc-macro projects; the open macOS rows of [the macOS record](validation/kani-macos.md#remaining-gates) | [#135](https://github.com/Chelis-Lang/sail/issues/135) | Open after v0.4.0 |
 | Profiling and stability | Name costly quantifiers and unstable proofs from recorded sessions; no change to verdicts or plain `sail verify` bytes | [Health guide](proof-health.md) | Exact session-prefix, prefix-replay and quantifier-count groundwork merged. History, retention, the stability worker and `sail profile` are not merged |
 | Never slower than stock; cheaper changed proofs | Every measured row at or under stock on both platforms, or listed as a failed gate; lower cost for an edit in a large module | #158, #232, #558, #560, #288 | Named rows still slower; see the lanes below |
 | Reach | Simpler installation and an editor bridge | Installer, Binstall and LSP work on development branches | Not merged |
@@ -142,7 +137,7 @@ held".
 The owner decided on 2026-11-18 to fold the temporal extension into the main
 workspace and ship native temporal checking in v0.3.0
 ([ADR 0172](decisions/0172-native-temporal-in-main-workspace.md)). v0.3.0
-links D.I.V.E. 0.1.0; v0.3.1 links D.I.V.E. 0.2.0.
+links D.I.V.E. 0.1.0; v0.3.1 and v0.4.0 link D.I.V.E. 0.2.0.
 
 | Gate | State |
 |---|---|
@@ -161,6 +156,7 @@ fallback.
 | 0.1.0, 2026-10-29 | Cargo verification, managed receipts, exact solver caches, shipped vstd/replies, instant revert, replay, watch/jobs/MCP, repair and evidence commands; native archives | [Notes](release-notes/0.1.0.md), [qualification](validation/release-candidate.md) |
 | 0.2.0, 2026-11-04 | Standalone verification/repair/watch/jobs/MCP, daemon preparation, project byte budgets, hosted CI-cache recipe, consumer skill, corrected compiler-input runtime, core improvements and eighteen crates.io packages | [Notes](release-notes/0.2.0.md), [stable qualification](validation/stable-candidate.md), [feature qualification](validation/release-expansion.md) |
 | 0.3.0, 2026-11-19 | Native temporal checking on D.I.V.E. 0.1.0 (experimental), proof health, CI reports and the GitHub Action; neutral-contract surfaces removed | [Notes](release-notes/0.3.0.md), [native conformance](validation/native-temporal-dive-0.1.md), [against TLC](validation/sail-dive-vs-tlc.md) |
+| 0.3.1, 2026-11-28 | Native temporal checking on D.I.V.E. 0.2.0 with replay, rechecks and edit sessions; large simulations within the response bound | [Notes](release-notes/0.3.1.md), [against TLC](validation/sail-dive-0.2-vs-tlc.md) |
 
 The final 0.2.0 composition has complete native workflow/mutation captures and
 all 1,944 retained paired mutation steps compare Same after the separately
