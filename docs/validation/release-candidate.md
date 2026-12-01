@@ -1,13 +1,12 @@
 # Release-candidate validation
 
-**Current status:** the Sail 0.4.0 candidate is staged as a draft release
-(`1f5301bf`, 2026-12-01) with both attested native archives, awaiting the
-owner's approval of this exact candidate. Sail 0.3.1
-([published](https://github.com/Chelis-Lang/sail/releases/tag/v0.3.1),
-`f01027f6`, 2026-11-28) is the current release. Earlier releases below retain
-their original sources and scope.
+**Current status:** [Sail 0.4.0 is published](https://github.com/Chelis-Lang/sail/releases/tag/v0.4.0)
+(tag `v0.4.0`, `1f5301bf`, 2026-12-01). It has both attested native archives
+and seventeen matching crates.io packages, and it links D.I.V.E. 0.2.0 from
+crates.io. The owner approved this exact candidate before publication. Earlier
+releases below keep their original sources and scope.
 
-## 0.4.0 candidate
+## 0.4.0 release
 
 Both archives were built from `1f5301bf`. Linux was built on a native
 release-lane host (c7i.8xlarge, us-east-2) inside the CI image
@@ -40,6 +39,17 @@ version PR (#862), `ci/local.sh gate` passed on a native host and
   archives.
 - Kani qualification is in [native Kani qualification](kani-native-qualification.md)
   and [macOS Kani validation](kani-macos.md).
+- Immediately before publication, the downloaded release assets matched these
+  checksums, and `gh attestation verify` succeeded for both archives again.
+- [Crate publication run 46662259559](https://github.com/Chelis-Lang/sail/actions/runs/46662259559)
+  passes from the tag. All seventeen packages are on crates.io at 0.4.0.
+  `cargo install sail-solve --version 0.4.0 --locked`, run into a fresh root
+  with an empty Cargo home and a minimal environment, resolves `dive-api` and
+  `dive-ir` 0.2.0 from crates.io and installs `sail`, `sail-kani-supervise`,
+  `sail-runtime-worker` and `sail-solve-z3`. The installed `sail --version`
+  prints `sail 0.4.0`.
+- The release body comes from the notes as revised after the candidate
+  (#864). The archives and their source commit are unchanged.
 - D.I.V.E. is unchanged at 0.2.0.
 
 ## 0.3.1 release

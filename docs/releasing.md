@@ -517,7 +517,8 @@ qualifying the macOS runtime against it).
      curl -fsSL "https://codeload.github.com/Chelis-Lang/sail/tar.gz/$rev" | sha256sum
      ```
 
-     The owner approves each site deploy.
+     These ship with every release under its approval; no separate site
+     approval is needed.
    - Check that the repository homepage
      (`gh repo view Chelis-Lang/sail --json homepageUrl`) and the README's
      book link serve the new release's book.

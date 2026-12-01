@@ -10,6 +10,7 @@
 
 - [Cargo projects](workspace-verification.md)
 - [Standalone files](standalone-verification.md)
+- [Kani harnesses](kani.md)
 - [Undo in Cargo projects](instant-revert.md)
 - [Proof repair](proof-repair-walkthrough.md)
 - [Proof health](proof-health.md)
