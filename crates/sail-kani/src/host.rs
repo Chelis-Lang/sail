@@ -55,7 +55,7 @@ pub const MACOS_AARCH64: Host = Host {
     triple: "aarch64-apple-darwin",
     suffix: "macos-aarch64",
     pin_name: "macos",
-    runtime_release: "sail-kani-0.68.0-3",
+    runtime_release: "sail-kani-0.68.0-4",
     pins: Some(Pins {
         fork_bundle: include_str!("../resources/engine/kani/fork-bundle-macos.json"),
         toolchain: include_str!("../resources/engine/kani/toolchain-macos.json"),

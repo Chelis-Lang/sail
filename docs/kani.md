@@ -4,7 +4,7 @@ This candidate is under qualification for v0.4.0. It is absent from every
 published release and is not yet selected. Check the installed help before use.
 The pinned original Kani backend supports native Linux x86-64 and native
 macOS arm64. Each host has its own pinned fork bundle: `sail-kani-0.68.0-2`
-on Linux and `sail-kani-0.68.0-3` on macOS ([macOS](#macos-arm64)).
+on Linux and `sail-kani-0.68.0-4` on macOS ([macOS](#macos-arm64)).
 
 Prepare the original tools with Python 3.11 or newer available:
 

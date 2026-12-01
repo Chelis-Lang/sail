@@ -199,8 +199,10 @@ are byte-identical to release 1.
 ## Amendment 2026-11-30: macOS arm64 bundle
 
 macOS arm64 is required for v0.4.0 (ADR 0180's amendment). The fork's
-aarch64-apple-darwin bundle ships on a new tag, `sail-kani-0.68.0-3`, built
-from the same fork source; `sail-kani-0.68.0-2`'s assets are never changed.
+aarch64-apple-darwin bundle ships on a new tag, `sail-kani-0.68.0-4`, built
+from the same fork source under the same `/Users/runner` paths as stock's
+release build (the earlier `-3` build used the build host's home directory and
+is superseded); `sail-kani-0.68.0-2`'s assets are never changed.
 Sail pins each host's bundle separately and selects the pin for the host it
 was built for. The determinism claim (byte-identical CBMC input across
 repeated builds) is re-validated on an EC2 Mac before the pin is accepted,

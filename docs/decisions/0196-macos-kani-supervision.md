@@ -167,8 +167,11 @@ does, but the stand-in never supervises it. Private Apple APIs that would close 
 not used.
 
 **Platform fork asset.** The aarch64-apple-darwin fork bundle ships on a new
-tag, `sail-kani-0.68.0-3`; release `-2` is never mutated. ADR 0187's
-determinism claim is re-validated on the Mac.
+tag, `sail-kani-0.68.0-4`; release `-2` is never mutated. ADR 0187's
+determinism claim is re-validated on the Mac. Its first build, `-3`, was
+compiled with rustup and Cargo under the build host's home directory, so its
+standard-library check locations differed from stock's; `-4` is the same
+source built under stock's `/Users/runner` paths, and `-3` is superseded.
 
 ## Consequences
 
