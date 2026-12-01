@@ -23,10 +23,10 @@ instead of claiming success. Sail runs on Linux x86-64 and Apple-silicon macOS.
 Read the [Sail book](https://cproof.ai/docs/sail/) for the quickstart,
 workflows, and architecture. Its sources are maintained in this repository.
 
-Sail 0.4.0 adds experimental [Kani](docs/kani.md) harness checks on native
-Linux x86-64 and macOS arm64: `sail verify --backend kani` gives the same
-per-check results as `cargo kani` and replays unchanged work, so an unchanged
-rerun is 5 to 54 times faster than stock Kani. Sail 0.3.1 moved native TLA+
+Sail 0.4.0 runs [Kani](docs/kani.md) harnesses on native Linux x86-64 and
+macOS arm64: `sail verify --backend kani` gives the same per-check results as
+`cargo kani` and replays work it has already proved, so an unchanged rerun is
+5 to 54 times faster than stock Kani. Sail 0.3.1 moved native TLA+
 model checking to [D.I.V.E.](docs/temporal-jobs.md) 0.2.0 with reuse across
 edits; Sail 0.3.0 added [proof health](docs/proof-health.md), CI reports with
 `sail report` and a [GitHub Action](docs/github-action.md).
