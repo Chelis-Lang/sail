@@ -68,6 +68,21 @@ RESOURCES = {
     ),
 }
 
+# Per-host Kani pins beyond Linux (ADR 0196). Each is copied into the same
+# packages as the Linux pins once its source exists, and a copy without a
+# source is reported as unexpected.
+HOST_PINS = {
+    "sail-cli": ("engine/kani/fork-bundle-macos.json", "engine/kani/toolchain-macos.json"),
+    "sail-kani": ("engine/kani/fork-bundle-macos.json", "engine/kani/toolchain-macos.json"),
+}
+
+
+def sources_of(crate):
+    """The crate's listed sources, then its host pins that exist."""
+    present = tuple(pin for pin in HOST_PINS.get(crate, ()) if (ROOT / pin).is_file())
+    return RESOURCES[crate] + present
+
+
 # Cargo excludes nested packages; a metadata-only copied manifest must not
 # retain the Cargo.toml filename that marks its directory as a package.
 RESOURCE_NAMES = {
@@ -83,7 +98,8 @@ def main() -> int:
     errors = []
     count = 0
     try:
-        for crate, sources in RESOURCES.items():
+        for crate in RESOURCES:
+            sources = sources_of(crate)
             directory = ROOT / "crates" / crate / "resources"
             expected = {directory / RESOURCE_NAMES.get(source, source) for source in sources}
             for source in sources:

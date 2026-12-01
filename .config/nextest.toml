@@ -5,3 +5,9 @@ fail-fast = false
 fail-fast = false
 failure-output = "immediate-final"
 slow-timeout = { period = "60s", terminate-after = 3 }
+
+# Eight supervised runs, each bounded by its own assertion; macOS can stall
+# each fresh exec under a full workspace run (ADR 0196's record).
+[[profile.ci.overrides]]
+filter = "binary(kani_supervise) & test(a_chain_holding_the_output_does_not_hold_the_stand_in)"
+slow-timeout = { period = "60s", terminate-after = 6 }

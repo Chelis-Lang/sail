@@ -15,6 +15,8 @@ import tarfile
 import tomllib
 
 HOST = "x86_64-unknown-linux-gnu"
+# Hosts whose nightly payload Sail pins (ADR 0196); a pin names its own.
+HOSTS = {"x86_64-unknown-linux-gnu": "linux", "aarch64-apple-darwin": "macos"}
 DATE = "2026-08-21"
 MANIFEST_SHA256 = "3c30cc655a7549d0b30015cd032f949e8723da5ad039f672d04520bbaea4e76d"
 PACKAGES = {"cargo", "rustc", "rust-std", "rustc-dev", "llvm-tools-preview", "rust-src"}
@@ -64,8 +66,8 @@ def load_pin(pin_file, manifest_file):
         not isinstance(pin, dict)
         or set(pin) != {"schema_version", "purpose", "host", "toolchain", "rustc_version", "manifest_url", "manifest_sha256", "components"}
         or type(pin["schema_version"]) is not int or pin["schema_version"] != 1
-        or pin["host"] != HOST
-        or pin["toolchain"] != f"nightly-{DATE}-{HOST}"
+        or pin["host"] not in HOSTS
+        or pin["toolchain"] != f"nightly-{DATE}-{pin['host']}"
         or pin["rustc_version"] != "rustc 1.100.0-nightly (8925ea358 2026-08-20)"
         or pin["manifest_url"] != f"https://static.rust-lang.org/dist/{DATE}/channel-rust-nightly.toml"
         or pin["manifest_sha256"] != MANIFEST_SHA256
@@ -81,8 +83,9 @@ def load_pin(pin_file, manifest_file):
         if package not in PACKAGES or package in seen:
             raise ValueError("duplicate or unsupported Rust component")
         seen.add(package)
-        expected_component = f"rust-std-{HOST}" if package == "rust-std" else package
-        target = manifest["pkg"][package]["target"]["*" if package == "rust-src" else HOST]
+        host = pin["host"]
+        expected_component = f"rust-std-{host}" if package == "rust-std" else package
+        target = manifest["pkg"][package]["target"]["*" if package == "rust-src" else host]
         if (
             row["component"] != expected_component or not target["available"]
             or row["url"] != target["xz_url"] or row["archive_sha256"] != target["xz_hash"]
@@ -166,7 +169,7 @@ def verify_installed(root, pin, files):
     if not root.is_dir():
         raise ValueError("Rust sysroot is not a directory")
     metadata = {"lib/rustlib/components", "lib/rustlib/rust-installer-version", "lib/rustlib/multirust-channel-manifest.toml", "lib/rustlib/multirust-config.toml"}
-    metadata.update(f"lib/rustlib/manifest-{r['package']}" + ("" if r["package"] == "rust-src" else f"-{HOST}") for r in pin["components"])
+    metadata.update(f"lib/rustlib/manifest-{r['package']}" + ("" if r["package"] == "rust-src" else f"-{pin.get('host', HOST)}") for r in pin["components"])
     seen = set()
     generated = {}
     for directory, dirs, names in os.walk(root, followlinks=False, onerror=traversal_error):
@@ -202,7 +205,8 @@ def verify_installed(root, pin, files):
 def main():
     """Verify supplied original archives, optionally an installed prefix."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pin", type=Path, default=Path(__file__).resolve().parents[1] / "engine/kani/toolchain-linux.json")
+    native = {("linux", "x86_64"): "linux", ("darwin", "arm64"): "macos"}.get((sys.platform, os.uname().machine), "linux")
+    parser.add_argument("--pin", type=Path, default=Path(__file__).resolve().parents[1] / f"engine/kani/toolchain-{native}.json")
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--archives", type=Path, required=True)
     parser.add_argument("--sysroot", type=Path)

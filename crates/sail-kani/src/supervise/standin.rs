@@ -84,6 +84,12 @@ pub(super) fn run(tool: &'static str, args: &[OsString]) -> ExitCode {
     ) {
         Ok(session) => session.run(),
         Err(reason) => {
+            // A stand-in that formed its group keeps naming it, so the run
+            // still sweeps what the unsupervised tool leaves.
+            #[cfg(target_os = "macos")]
+            if rustix::process::getpgrp() == rustix::process::getpid() {
+                record.process_group = Some(record.pid);
+            }
             record.supervised = false;
             record.unsupervised.push(reason);
             record.finished = true;
@@ -354,7 +360,7 @@ fn storable(record: &Record, goto_now: Option<&str>) -> Result<(), String> {
         return Err(format!("terminated by signal {signal}"));
     }
     let code = record.exit_code.ok_or("exit status not observed")?;
-    if record.memory == Some(Memory::Cgroup)
+    if record.memory == Some(super::CONTAINED)
         && (record.oom_events != Some(0) || record.oom_kill_events != Some(0))
     {
         return Err("memory events not clean".into());
@@ -372,7 +378,7 @@ fn storable(record: &Record, goto_now: Option<&str>) -> Result<(), String> {
     ) {
         return Err("CBMC status and exit do not agree".into());
     }
-    if record.memory != Some(Memory::Cgroup) || record.memory_peak_bytes.is_none() {
+    if record.memory != Some(super::CONTAINED) || record.memory_peak_bytes.is_none() {
         return Err("peak memory not observed".into());
     }
     if goto_now.is_none() || goto_now != record.goto_sha256.as_deref() {
@@ -384,6 +390,41 @@ fn storable(record: &Record, goto_now: Option<&str>) -> Result<(), String> {
 fn store(path: &Path, record: &Record) -> Result<(), String> {
     let bytes = serde_json::to_vec(record).map_err(|error| error.to_string())?;
     replace(path, &bytes).map_err(|error| format!("evidence record: {error}"))
+}
+
+/// Whether the run's memory state is this host's contained mode, the only
+/// one that admits the store and remembered-best.
+fn contained(cgroup: &Cgroup) -> bool {
+    if cfg!(target_os = "macos") {
+        matches!(cgroup, Cgroup::Sampled { .. })
+    } else {
+        matches!(cgroup, Cgroup::Delegated { .. })
+    }
+}
+
+/// The memory mode of a process outside any cgroup leaf: sampled under a
+/// sampled run on macOS, otherwise unavailable.
+fn leafless_memory(cgroup: &Cgroup) -> Memory {
+    if cfg!(target_os = "macos") && matches!(cgroup, Cgroup::Sampled { .. }) {
+        Memory::Sampled
+    } else {
+        Memory::Unavailable
+    }
+}
+
+/// Write the first record. On macOS the stand-in names its process group in
+/// it and only then forms the group, so no tool ever runs in a group the run
+/// cannot find (ADR 0196).
+fn first_store(path: &Path, record: &mut Record) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        record.process_group = Some(record.pid);
+    }
+    store(path, record)?;
+    #[cfg(target_os = "macos")]
+    rustix::process::setpgid(None, None)
+        .map_err(|error| format!("cannot form a process group: leftovers unobserved: {error}"))?;
+    Ok(())
 }
 
 fn hash(path: &Path) -> Option<String> {
@@ -536,7 +577,7 @@ impl<'a> Session<'a> {
         let cgroup = super::read_cgroup(directory).unwrap_or(Cgroup::Unavailable {
             reason: "no cgroup state recorded for the run".into(),
         });
-        store(path, &record)?;
+        first_store(path, &mut record)?;
         // The GOTO digest keys the store and checks a selected solver's input;
         // nothing reads it for another tool, so its input is not reread.
         if tool == "cbmc" {
@@ -552,7 +593,7 @@ impl<'a> Session<'a> {
             program = PathBuf::from(substitute);
             record.fault_substituted = true;
         }
-        let memory_delegated = matches!(cgroup, Cgroup::Delegated { .. });
+        let memory_delegated = contained(&cgroup);
         let (selected_args, plan) = if tool == "cbmc" {
             plan_cbmc(
                 &config,
@@ -600,15 +641,15 @@ impl<'a> Session<'a> {
                 record.memory = Some(Memory::Cgroup);
                 cbmc_leaf(tool, Path::new(root), directory, &config, &record)?
             }
-            Cgroup::Unavailable { .. } => {
-                record.memory = Some(Memory::Unavailable);
+            // Never written on Linux: a foreign state is no containment.
+            Cgroup::Unavailable { .. } | Cgroup::Sampled { .. } => {
+                record.memory = Some(leafless_memory(&cgroup));
                 (None, None, None)
             }
         };
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = &cgroup;
-            record.memory = Some(Memory::Unavailable);
+            record.memory = Some(leafless_memory(&cgroup));
         }
         let mut session = Self {
             tool,
@@ -720,17 +761,6 @@ impl<'a> Session<'a> {
                 .push("cannot adopt descendants: leftovers unobserved".into());
             self.record.supervised = false;
         }
-        #[cfg(target_os = "macos")]
-        {
-            let limit = rustix::process::getrlimit(rustix::process::Resource::Data);
-            let _ = rustix::process::setrlimit(
-                rustix::process::Resource::Data,
-                rustix::process::Rlimit {
-                    current: Some(self.config.harness_memory_max),
-                    maximum: limit.maximum,
-                },
-            );
-        }
         local(self.command(stderr).spawn())
     }
 
@@ -814,6 +844,8 @@ impl<'a> Session<'a> {
         let (stderr, errors) =
             capture.map_or((None, None), |(writer, relay)| (Some(writer), Some(relay)));
         let started = Instant::now();
+        #[cfg(target_os = "macos")]
+        let not_before_us = super::darwin::now_us();
         let (child, stdout) = match self.spawn(stderr) {
             Ok(spawned) => spawned,
             Err(error) => {
@@ -842,17 +874,35 @@ impl<'a> Session<'a> {
             deadline: self.deadline,
             #[cfg(target_os = "linux")]
             leaf: self.leaf.as_ref().map(|leaf| leaf.path.clone()),
+            #[cfg(target_os = "macos")]
+            group: Group {
+                pgid: self.record.pid,
+                own: self.record.pid,
+                not_before_us,
+                limit: (self.record.memory == Some(Memory::Sampled))
+                    .then_some(self.config.harness_memory_max),
+                only_child: true,
+            },
         };
         let monitor = std::thread::Builder::new()
             .name("watch".into())
             .spawn(move || (observer.watch(child), started.elapsed()));
-        let forwarded = stdout
-            .filter(|_| self.tool == "cbmc")
-            .map(|stdout| forward(stdout, &self.path.with_extension("stdout")));
+        let stdout = stdout.filter(|_| self.tool == "cbmc");
+        #[cfg(not(target_os = "macos"))]
+        let forwarded = stdout.map(|stdout| forward(stdout, &self.path.with_extension("stdout")));
+        #[cfg(target_os = "macos")]
+        let forwarding = stdout.map(|stdout| Forwarding::start(stdout, &self.path));
         let joined = match monitor {
             Ok(handle) => handle.join().ok(),
             Err(_) => None,
         };
+        // macOS: once the tool is reaped and its tree swept, a process the
+        // sweep could not end may still hold the tool's output open. A read
+        // of it waits only a short while; then the stream is incomplete,
+        // which is no claim, instead of waiting on that process past Sail's
+        // deadline.
+        #[cfg(target_os = "macos")]
+        let forwarded = forwarding.map(Forwarding::end);
         let Some((watched, elapsed)) = joined else {
             self.record.supervised = false;
             self.record
@@ -866,12 +916,26 @@ impl<'a> Session<'a> {
         self.record.deadline_fired = watched.deadline_fired;
         self.record.leftover_processes = watched.leftovers;
         self.record.memory_peak_bytes = watched.peak;
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(reason) = watched.unsupervised {
+                self.record.supervised = false;
+                self.record.unsupervised.push(reason);
+            }
+            if let Some((oom, oom_kill)) = watched.events {
+                self.record.oom_events = Some(oom);
+                self.record.oom_kill_events = Some(oom_kill);
+            }
+        }
         let (output, captured) = forwarded.map_or((None, None), |forwarded| {
             let detailed = self.config.capture_checks || self.config.solver_policy.is_some();
             let (output, captured) = forwarded.analyse(self.deadline, collect, detailed);
             (Some(output), captured)
         });
+        #[cfg(not(target_os = "macos"))]
         let errors = errors.and_then(|relay| relay.join().ok().flatten());
+        #[cfg(target_os = "macos")]
+        let errors = errors.and_then(|(relay, reads)| join_unless_held(relay, &reads).flatten());
         self.record.output = output;
         self.finish(watched.status, captured.zip(errors))
     }
@@ -922,7 +986,7 @@ impl<'a> Session<'a> {
         let record = &mut self.record;
         record.output = Some(output);
         record.memory = Some(header.memory);
-        if header.memory == Memory::Cgroup {
+        if header.memory == super::CONTAINED {
             record.oom_events = Some(0);
             record.oom_kill_events = Some(0);
         }
@@ -1093,7 +1157,7 @@ fn driver_sink() -> (Box<dyn std::io::Write>, bool) {
 
 /// Forward each byte to the driver before it reaches the digest or the
 /// private copy for integrity evidence ([`super::tee`]).
-fn forward(stdout: Box<dyn std::io::Read + Send>, path: &Path) -> Forwarded {
+fn forward(stdout: impl std::io::Read, path: &Path) -> Forwarded {
     let copy = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -1118,6 +1182,118 @@ fn forward(stdout: Box<dyn std::io::Read + Send>, path: &Path) -> Forwarded {
         copy: teed.copy,
         lost: teed.lost,
     }
+}
+
+/// macOS: how long a read of the tool's streams may wait, once its tree has
+/// been swept. After the sweep every byte the tool wrote is already in the
+/// pipe, so a read that waits this long waits on a process the sweep could
+/// not end (a fork-and-exit chain, or an escapee). A write to the driver is
+/// never cut short: the driver is the one reading.
+#[cfg(target_os = "macos")]
+const HELD_OPEN_GRACE: Duration = Duration::from_secs(5);
+
+/// macOS: reads of one stream, counted twice each: once as a read starts and
+/// once as it returns. An odd count is a read in progress.
+#[cfg(target_os = "macos")]
+type Reads = std::sync::Arc<std::sync::atomic::AtomicU64>;
+
+/// macOS: a stream whose reads are counted in [`Reads`].
+#[cfg(target_os = "macos")]
+struct Counted<R> {
+    inner: R,
+    reads: Reads,
+}
+
+#[cfg(target_os = "macos")]
+impl<R: std::io::Read> std::io::Read for Counted<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        use std::sync::atomic::Ordering;
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let read = self.inner.read(buffer);
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        read
+    }
+}
+
+/// macOS: forwarding on its own thread, so the stand-in can stop waiting for
+/// it. If no thread can be started it runs inline, as on Linux.
+#[cfg(target_os = "macos")]
+enum Forwarding {
+    Thread(std::thread::JoinHandle<Option<Forwarded>>, Reads),
+    Done(Forwarded),
+}
+
+#[cfg(target_os = "macos")]
+impl Forwarding {
+    /// Forward `stdout`, with its private copy beside `path`.
+    fn start(stdout: Box<dyn std::io::Read + Send>, path: &Path) -> Self {
+        let copy = path.with_extension("stdout");
+        let reads = Reads::default();
+        // The stream reaches the thread through a channel, so it is still
+        // ours to forward inline if the thread cannot start or receive it.
+        let (sender, receiver) = std::sync::mpsc::channel::<Box<dyn std::io::Read + Send>>();
+        let threaded = copy.clone();
+        let counted = reads.clone();
+        let spawned = std::thread::Builder::new()
+            .name("forward".into())
+            .spawn(move || {
+                receiver.recv().ok().map(|stdout| {
+                    let stdout = Counted {
+                        inner: stdout,
+                        reads: counted,
+                    };
+                    forward(stdout, &threaded)
+                })
+            });
+        match spawned {
+            Ok(handle) => match sender.send(stdout) {
+                Ok(()) => Self::Thread(handle, reads),
+                Err(std::sync::mpsc::SendError(stdout)) => Self::Done(forward(stdout, &copy)),
+            },
+            Err(_) => Self::Done(forward(stdout, &copy)),
+        }
+    }
+
+    /// What forwarding saw once the stream ends; or, if a read waits
+    /// [`HELD_OPEN_GRACE`] first, an incomplete stream with its evidence
+    /// lost, which is no claim.
+    fn end(self) -> Forwarded {
+        match self {
+            Self::Done(forwarded) => forwarded,
+            Self::Thread(handle, reads) => join_unless_held(handle, &reads)
+                .flatten()
+                .unwrap_or_else(|| Forwarded {
+                    output: Output::default(),
+                    copy: None,
+                    lost: Some(
+                        "the tool's standard output was held open after its processes were \
+                             swept"
+                            .into(),
+                    ),
+                }),
+        }
+    }
+}
+
+/// macOS: `handle`'s result once its thread ends, or `None` once one read
+/// of its stream has waited [`HELD_OPEN_GRACE`]. A thread left waiting ends
+/// with the process.
+#[cfg(target_os = "macos")]
+fn join_unless_held<T>(handle: std::thread::JoinHandle<T>, reads: &Reads) -> Option<T> {
+    use std::sync::atomic::Ordering;
+    let mut seen = reads.load(Ordering::SeqCst);
+    let mut since = Instant::now();
+    while !handle.is_finished() {
+        let count = reads.load(Ordering::SeqCst);
+        if count != seen {
+            seen = count;
+            since = Instant::now();
+        } else if count % 2 == 1 && since.elapsed() >= HELD_OPEN_GRACE {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    handle.join().ok()
 }
 
 impl Forwarded {
@@ -1196,23 +1372,35 @@ fn retain_bytes(kept: &mut Option<Vec<u8>>, bytes: &[u8]) {
     }
 }
 
+/// The stderr relay's thread, and on macOS its counted reads.
+#[cfg(not(target_os = "macos"))]
+type Relay = std::thread::JoinHandle<Option<Vec<u8>>>;
+#[cfg(target_os = "macos")]
+type Relay = (std::thread::JoinHandle<Option<Vec<u8>>>, Reads);
+
 /// Start optional stderr capture before starting the real tool.
-fn stderr_capture() -> Option<(
-    std::io::PipeWriter,
-    std::thread::JoinHandle<Option<Vec<u8>>>,
-)> {
+fn stderr_capture() -> Option<(std::io::PipeWriter, Relay)> {
     let (reader, writer) = std::io::pipe().ok()?;
+    #[cfg(target_os = "macos")]
+    let reads = Reads::default();
+    #[cfg(target_os = "macos")]
+    let reader = Counted {
+        inner: reader,
+        reads: reads.clone(),
+    };
     let handle = std::thread::Builder::new()
         .name("stderr".into())
         .spawn(move || relay(reader))
         .ok()?;
+    #[cfg(target_os = "macos")]
+    let handle = (handle, reads);
     Some((writer, handle))
 }
 
 /// Copy the tool's standard error to the driver unchanged and keep it for
 /// the store. `None` when a write failed or it exceeded the entry bound; the
 /// stream is still drained, so the tool never blocks on it.
-fn relay(mut stderr: std::io::PipeReader) -> Option<Vec<u8>> {
+fn relay(mut stderr: impl std::io::Read) -> Option<Vec<u8>> {
     let mut kept = Some(Vec::new());
     let mut sink = std::io::stderr();
     let mut buffer = vec![0_u8; 1 << 16];
@@ -1233,10 +1421,14 @@ fn relay(mut stderr: std::io::PipeReader) -> Option<Vec<u8>> {
 }
 
 /// How often the observer samples a process's resident size.
-const SAMPLE: Duration = Duration::from_millis(200);
+const SAMPLE: Duration = Duration::from_millis(super::SAMPLE_INTERVAL_MS);
+/// macOS: how often it samples once the tree is near its limit.
+#[cfg(target_os = "macos")]
+const SAMPLE_NEAR_LIMIT: Duration = Duration::from_millis(50);
 
 /// Waits for a child's exit. On Linux a pidfd wakes the observer as soon as
 /// the child exits; elsewhere, or when no pidfd can be opened, it polls.
+/// The macOS observer waits on its fork-tracking queue instead.
 pub(crate) struct Exited {
     #[cfg(target_os = "linux")]
     pidfd: Option<rustix::fd::OwnedFd>,
@@ -1306,6 +1498,7 @@ impl Running {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
         match self {
             Self::Child(child) => child.try_wait(),
@@ -1314,6 +1507,7 @@ impl Running {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn kill(&mut self) {
         match self {
             Self::Child(child) => {
@@ -1324,6 +1518,7 @@ impl Running {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn exited(&self) -> Exited {
         match self {
             Self::Child(child) => Exited::open(child.id()),
@@ -1339,6 +1534,26 @@ struct Observer {
     deadline: Instant,
     #[cfg(target_os = "linux")]
     leaf: Option<PathBuf>,
+    #[cfg(target_os = "macos")]
+    group: Group,
+}
+
+/// macOS: the process group the tool runs in (ADR 0196).
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+struct Group {
+    /// The group: the stand-in's pid, or the tool's in a unit test.
+    pgid: u32,
+    /// The stand-in, never signalled (0: none).
+    own: u32,
+    /// Taken just before the tool was spawned, microseconds.
+    not_before_us: u64,
+    /// The sampled-memory limit, when memory is sampled.
+    limit: Option<u64>,
+    /// The tool is this process's only child, so the peak of its reaped
+    /// children covers the tool and every descendant the tool waited for.
+    /// False in unit tests, whose process reaps many children.
+    only_child: bool,
 }
 
 struct Watched {
@@ -1346,6 +1561,12 @@ struct Watched {
     deadline_fired: bool,
     leftovers: Option<u64>,
     peak: Option<u64>,
+    /// macOS: why tracking or observing the tree failed, if it did.
+    #[cfg(target_os = "macos")]
+    unsupervised: Option<String>,
+    /// macOS sampled memory: the `oom` and `oom_kill` counts, when observed.
+    #[cfg(target_os = "macos")]
+    events: Option<(u64, u64)>,
 }
 
 impl Observer {
@@ -1356,6 +1577,7 @@ impl Observer {
             .map(|path| super::cgroup::Leaf { path: path.clone() })
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[cfg_attr(
         not(target_os = "linux"),
         allow(clippy::unused_self, reason = "only Linux tracks a cgroup leaf")
@@ -1369,6 +1591,7 @@ impl Observer {
     }
 
     /// Wait for the child, enforcing the deadline, then remove what it left.
+    #[cfg(not(target_os = "macos"))]
     fn watch(self, mut child: Running) -> Watched {
         let mut watched = Watched {
             status: None,
@@ -1411,6 +1634,7 @@ impl Observer {
     }
 
     /// Count and kill processes the tool left behind.
+    #[cfg(not(target_os = "macos"))]
     #[cfg_attr(
         not(target_os = "linux"),
         allow(clippy::unused_self, reason = "only Linux tracks a cgroup leaf")
@@ -1432,6 +1656,248 @@ impl Observer {
         #[cfg(not(target_os = "linux"))]
         {
             None
+        }
+    }
+}
+
+/// macOS: the tool's tree as one watch sees it (ADR 0196).
+#[cfg(target_os = "macos")]
+struct Tree {
+    table: super::darwin::Libproc,
+    tracker: Option<super::darwin::Tracker>,
+    /// Why the tree is not fully observed, if it is not.
+    problem: Option<String>,
+    /// The largest sampled footprint sum over the tree.
+    sum_peak: u64,
+    /// Every footprint sample was read.
+    sum_observed: bool,
+    /// The sampled sum exceeded the limit and the tree was killed.
+    limit_killed: bool,
+    /// The current sampling interval.
+    interval: Duration,
+}
+
+#[cfg(target_os = "macos")]
+impl Tree {
+    fn tracked(&self) -> std::collections::BTreeMap<u32, u64> {
+        self.tracker
+            .as_ref()
+            .map(|tracker| tracker.tracked.clone())
+            .unwrap_or_default()
+    }
+
+    fn sweep(&self, scope: &super::darwin::Scope) -> super::darwin::Swept {
+        super::darwin::sweep(&self.table, scope, &self.tracked())
+    }
+
+    /// End the tree at Sail's deadline or memory limit: sweep until it is
+    /// quiet. The sweep after the tool's exit still counts what is left.
+    fn end(&self, scope: &super::darwin::Scope) {
+        let _ = super::darwin::end(&self.table, scope, &self.tracked());
+    }
+
+    /// Sample the tree's footprint. Above the limit the tree is ended, as
+    /// a cgroup's OOM group kill would end it; near it, samples come faster.
+    fn sample(&mut self, group: &Group, scope: &super::darwin::Scope, child: &mut Child) {
+        let Ok(sum) = super::darwin::footprint(&self.table, group.pgid, group.own, &self.tracked())
+        else {
+            self.sum_observed = false;
+            return;
+        };
+        self.sum_peak = self.sum_peak.max(sum);
+        let Some(limit) = group.limit else {
+            return;
+        };
+        if sum > limit && !self.limit_killed {
+            self.limit_killed = true;
+            self.end(scope);
+            let _ = child.kill();
+        }
+        self.interval = if sum >= limit / 4 * 3 {
+            SAMPLE_NEAR_LIMIT
+        } else {
+            SAMPLE
+        };
+    }
+
+    /// Wait up to `wait` for the tool's exit or a fork.
+    fn wait(&mut self, wait: Duration) {
+        match self.tracker.as_mut() {
+            Some(tracker) => {
+                tracker.wait(&self.table, wait);
+            }
+            None => std::thread::sleep(wait.min(Duration::from_millis(10))),
+        }
+    }
+}
+
+/// Fault injection only (contributor builds): a named macOS supervision
+/// failure to inject, `tracking`, `footprint` or `lifetime`. Each can only take evidence
+/// away; a released build never reads it.
+#[cfg(target_os = "macos")]
+fn supervision_fault() -> Option<String> {
+    #[cfg(feature = "fault-injection")]
+    return std::env::var("SAIL_KANI_FAULT_SUPERVISION").ok();
+    #[cfg(not(feature = "fault-injection"))]
+    None
+}
+
+/// macOS: whether the child has exited, observed without reaping it.
+#[cfg(target_os = "macos")]
+fn exited(pid: u32) -> Result<bool, String> {
+    use rustix::process::{Pid, WaitId, WaitIdOptions};
+    let pid = i32::try_from(pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or("the tool's pid is out of range")?;
+    loop {
+        match rustix::process::waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        ) {
+            Ok(status) => return Ok(status.is_some()),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(format!("cannot wait for the tool: {error}")),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Observer {
+    /// The sweep scope of the tool's group.
+    fn scope(&self) -> super::darwin::Scope {
+        super::darwin::Scope {
+            pgid: self.group.pgid,
+            own: self.group.own,
+            uid: super::darwin::own_uid(),
+            not_before_us: self.group.not_before_us,
+            mismatch: super::darwin::Mismatch::Unobserved,
+        }
+    }
+
+    /// Wait for the child, enforcing the deadline over its whole tree, then
+    /// remove what it left (ADR 0196). The exit is observed without reaping,
+    /// so the tool's pid and group stay pinned through the leftover sweep.
+    fn watch(self, child: Running) -> Watched {
+        use super::darwin::{Libproc, Lookup, ProcTable as _, Tracker};
+        // On macOS every tool is this process's child.
+        let Running::Child(mut child) = child;
+        let mut watched = Watched {
+            status: None,
+            deadline_fired: false,
+            leftovers: None,
+            peak: None,
+            unsupervised: None,
+            events: None,
+        };
+        let pid = child.id();
+        let fault = supervision_fault();
+        let started = if fault.as_deref() == Some("tracking") {
+            Err("injected fault: cannot track forks".into())
+        } else {
+            Tracker::new(&Libproc, pid, self.group.not_before_us)
+        };
+        let (tracker, problem) = match started {
+            Ok(tracker) => (Some(tracker), None),
+            Err(error) => (None, Some(error)),
+        };
+        let mut tree = Tree {
+            table: Libproc,
+            tracker,
+            problem,
+            sum_peak: 0,
+            sum_observed: fault.as_deref() != Some("footprint"),
+            limit_killed: false,
+            interval: SAMPLE,
+        };
+        let mut sampled: Option<Instant> = None;
+        let exit_observed = loop {
+            match exited(pid) {
+                Ok(true) => break true,
+                Ok(false) => {}
+                Err(error) => {
+                    tree.problem.get_or_insert(error);
+                    break false;
+                }
+            }
+            let now = Instant::now();
+            if !watched.deadline_fired && now >= self.deadline {
+                watched.deadline_fired = true;
+                tree.end(&self.scope());
+                let _ = child.kill();
+            }
+            if sampled.is_none_or(|at| at.elapsed() >= tree.interval) {
+                sampled = Some(Instant::now());
+                tree.sample(&self.group, &self.scope(), &mut child);
+            }
+            // Wake at the child's exit, a fork, the next sample or the deadline.
+            let interval = tree.interval;
+            let mut wait = interval.saturating_sub(sampled.map_or(interval, |at| at.elapsed()));
+            if !watched.deadline_fired {
+                wait = wait.min(self.deadline.saturating_duration_since(now));
+            }
+            tree.wait(wait);
+        };
+        // The tool is a zombie: its lifetime peak is still readable.
+        let lifetime = match tree.table.lifetime_peak(pid) {
+            Lookup::Found(_) if fault.as_deref() == Some("lifetime") => None,
+            Lookup::Found(bytes) => Some(bytes),
+            Lookup::Gone | Lookup::Failed(_) => None,
+        };
+        let swept = tree.sweep(&self.scope());
+        if let Some(reason) = tree
+            .tracker
+            .as_ref()
+            .and_then(|tracker| tracker.failed.clone())
+        {
+            tree.problem.get_or_insert(reason);
+        }
+        watched.leftovers = if tree.problem.is_none() {
+            swept.count()
+        } else {
+            None
+        };
+        watched.status = if exit_observed {
+            child.wait().ok()
+        } else {
+            // Without an observed exit the status is unobserved: end the
+            // tool and reap it, but record nothing.
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        };
+        self.memory(&mut watched, &tree, lifetime);
+        watched.unsupervised = tree.problem;
+        watched
+    }
+
+    /// The peak and the sampled-memory events, once the tool is reaped.
+    fn memory(&self, watched: &mut Watched, tree: &Tree, lifetime: Option<u64>) {
+        // The largest resident size of the reaped tool and of every
+        // descendant it waited for (bytes on macOS). Resident size leaves
+        // out compressed and swapped pages, so it never stands in for the
+        // tool's footprint; it only raises the peak, which catches a spike
+        // in a waited-for descendant between samples.
+        let reaped = self
+            .group
+            .only_child
+            .then(|| {
+                nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_CHILDREN)
+                    .ok()
+                    .and_then(|usage| u64::try_from(usage.max_rss()).ok())
+            })
+            .flatten()
+            .filter(|bytes| *bytes > 0);
+        let sampled = (tree.sum_observed && tree.sum_peak > 0).then_some(tree.sum_peak);
+        watched.peak = [lifetime, sampled, reaped].into_iter().flatten().max();
+        // Sampled memory: observed only when every sample and the tool's
+        // lifetime footprint were.
+        if let Some(limit) = self.group.limit
+            && tree.sum_observed
+            && lifetime.is_some()
+            && let Some(peak) = watched.peak
+        {
+            watched.events = Some((u64::from(peak > limit), u64::from(tree.limit_killed)));
         }
     }
 }
@@ -1508,13 +1974,34 @@ fn adopted_children() -> Option<Vec<i32>> {
 mod tests {
     use super::*;
 
+    /// A child for the observer. On macOS it leads a group of its own, as a
+    /// stand-in's group would hold it, so a sweep never reaches the tests.
+    fn test_child(command: &mut Command) -> std::io::Result<Child> {
+        #[cfg(target_os = "macos")]
+        command.process_group(0);
+        command.spawn()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn test_group(child: &Child) -> Group {
+        Group {
+            pgid: child.id(),
+            own: 0,
+            not_before_us: 0,
+            limit: None,
+            only_child: false,
+        }
+    }
+
     #[test]
     fn the_observer_wakes_when_the_child_exits() -> Result<(), Box<dyn std::error::Error>> {
-        let child = Command::new("sleep").arg("0.05").spawn()?;
+        let child = test_child(Command::new("sleep").arg("0.05"))?;
         let observer = Observer {
             deadline: Instant::now() + Duration::from_secs(30),
             #[cfg(target_os = "linux")]
             leaf: None,
+            #[cfg(target_os = "macos")]
+            group: test_group(&child),
         };
         let started = Instant::now();
         let watched = observer.watch(Running::Child(child));
@@ -1522,11 +2009,13 @@ mod tests {
         assert!(!watched.deadline_fired);
         // Not held for a whole sampling interval after the exit.
         assert!(started.elapsed() < SAMPLE + Duration::from_millis(150));
-        let child = Command::new("sleep").arg("30").spawn()?;
+        let child = test_child(Command::new("sleep").arg("30"))?;
         let observer = Observer {
             deadline: Instant::now() + Duration::from_millis(100),
             #[cfg(target_os = "linux")]
             leaf: None,
+            #[cfg(target_os = "macos")]
+            group: test_group(&child),
         };
         let watched = observer.watch(Running::Child(child));
         assert!(watched.deadline_fired);
@@ -1566,13 +2055,79 @@ mod tests {
         Ok(())
     }
 
+    /// macOS: the tool's group is swept after its exit, before it is reaped.
+    /// An exited grandchild is not a leftover; a live one is, and one that
+    /// left the group with `setsid` is still found by fork tracking.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_group_sweep_counts_live_descendants_only() -> Result<(), Box<dyn std::error::Error>> {
+        let watch = |script: &str| -> std::io::Result<Watched> {
+            let child = test_child(Command::new("sh").args(["-c", script]))?;
+            let observer = Observer {
+                deadline: Instant::now() + Duration::from_secs(30),
+                group: test_group(&child),
+            };
+            Ok(observer.watch(Running::Child(child)))
+        };
+        let watched = watch("true & exec sleep 0.2")?;
+        assert!(watched.status.is_some_and(|status| status.success()));
+        assert_eq!(watched.unsupervised, None);
+        assert_eq!(watched.leftovers, Some(0));
+        assert!(watched.peak.is_some_and(|peak| peak > 0));
+        let watched = watch("sleep 30 & exec true")?;
+        assert_eq!(watched.leftovers, Some(1));
+        // A child that leaves the group under a live parent is tracked.
+        let watched = watch(
+            "perl -e 'use POSIX; if (fork() == 0) { POSIX::setsid(); sleep 30; exit 0 } sleep 1'",
+        )?;
+        assert_eq!(watched.unsupervised, None);
+        assert_eq!(watched.leftovers, Some(1));
+        Ok(())
+    }
+
+    /// macOS sampled memory: a tree above the limit is killed and both
+    /// events are recorded; a spike over the limit that ends before a
+    /// sample is still caught by the tool's lifetime peak.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sampled_memory_kills_above_the_limit_and_sees_a_spike()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let watch = |script: &str| -> std::io::Result<Watched> {
+            let child = test_child(Command::new("perl").args(["-e", script]))?;
+            let observer = Observer {
+                deadline: Instant::now() + Duration::from_secs(60),
+                group: Group {
+                    limit: Some(64 << 20),
+                    ..test_group(&child)
+                },
+            };
+            Ok(observer.watch(Running::Child(child)))
+        };
+        let hog = watch("my $x = 'a' x (256 << 20); sleep 30;")?;
+        assert_eq!(hog.events, Some((1, 1)), "{:?}", hog.peak);
+        assert!(hog.status.is_some_and(|status| status.code().is_none()));
+        let spike = watch("{ my $x = 'a' x (256 << 20); } exit 0;")?;
+        // A sample inside the spike ends the process; otherwise it exits and
+        // the lifetime peak reports the spike. Either is out of memory.
+        if spike.events == Some((1, 1)) {
+            assert!(spike.status.is_some_and(|status| status.code().is_none()));
+        } else {
+            assert!(spike.status.is_some_and(|status| status.success()));
+            assert_eq!(spike.events, Some((1, 0)), "{:?}", spike.peak);
+        }
+        assert!(spike.peak.is_some_and(|peak| peak > 64 << 20));
+        let small = watch("my $x = 'a' x (1 << 20); exit 0;")?;
+        assert_eq!(small.events, Some((0, 0)), "{:?}", small.peak);
+        Ok(())
+    }
+
     type Change = Box<dyn Fn(&mut Record)>;
 
     fn clean_run() -> Record {
         Record {
             tool: "cbmc".into(),
             supervised: true,
-            memory: Some(Memory::Cgroup),
+            memory: Some(super::super::CONTAINED),
             exit_code: Some(10),
             oom_events: Some(0),
             oom_kill_events: Some(0),

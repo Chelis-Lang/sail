@@ -178,7 +178,7 @@ impl Findings {
             self.reasons
                 .push("cbmc ran without its own memory leaf".into());
         }
-        if record.memory == Some(Memory::Cgroup)
+        if record.memory.is_some_and(Memory::contained)
             && (record.oom_events.is_none() || record.oom_kill_events.is_none())
         {
             self.reasons
@@ -208,10 +208,10 @@ impl Findings {
             Some(count) => self.reasons.push(format!(
                 "{count} processes were left behind by {tool} and killed"
             )),
-            None if cfg!(target_os = "linux") => self
+            // Never clean without positive evidence, on any platform.
+            None => self
                 .reasons
                 .push(format!("processes left by {tool} were not observed")),
-            None => {}
         }
     }
 
@@ -310,7 +310,7 @@ impl Supervision {
     }
 
     /// The unique supervised CBMC record for the harness, when available.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn cbmc_record(&self, goto_file: &Path) -> Option<&Record> {
         let goto = instrumented(goto_file);
         let goto = goto.canonicalize().unwrap_or(goto);
@@ -347,7 +347,9 @@ impl Supervision {
             None => findings
                 .reasons
                 .push("the run's cgroup state was not recorded".into()),
-            Some(Cgroup::Delegated { .. } | Cgroup::Unavailable { .. }) => {}
+            Some(
+                Cgroup::Delegated { .. } | Cgroup::Unavailable { .. } | Cgroup::Sampled { .. },
+            ) => {}
         }
         for problem in &self.unreadable {
             findings
@@ -360,8 +362,18 @@ impl Supervision {
             .filter(|record| record.goto_file == goto)
             .collect();
         let cbmc: Vec<&&Record> = mine.iter().filter(|record| record.tool == "cbmc").collect();
+        let sampled_run = matches!(self.cgroup, Some(Cgroup::Sampled { .. }));
         for record in &mine {
             findings.process(record, driver_timeout);
+            // Sampled memory is evidence only under a sampled run, and a
+            // sampled run's evidence is only sampled memory (ADR 0196).
+            let sampled = record.memory == Some(Memory::Sampled);
+            if record.finished && sampled != sampled_run {
+                findings.reasons.push(format!(
+                    "{} memory supervision {:?} does not match the run's",
+                    record.tool, record.memory
+                ));
+            }
         }
         let [cbmc] = cbmc.as_slice() else {
             findings.reasons.push(format!(

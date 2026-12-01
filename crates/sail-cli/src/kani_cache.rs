@@ -19,7 +19,10 @@ pub(crate) fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> 
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn pack(args: &[String]) -> Result<String, String> {
     use std::collections::BTreeMap;
     use std::path::Path;
@@ -54,7 +57,10 @@ fn pack(args: &[String]) -> Result<String, String> {
     )
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
 fn pack(_args: &[String]) -> Result<String, String> {
-    Err("the pinned Kani runtime supports native Linux x86-64".into())
+    Err("the pinned Kani runtime supports native Linux x86-64 and macOS arm64".into())
 }

@@ -20,10 +20,8 @@ pub struct Stage {
 }
 
 pub(super) fn expected() -> Result<BTreeMap<String, Payload>, Error> {
-    let pin: serde_json::Value = serde_json::from_str(include_str!(
-        "../../resources/engine/kani/fork-bundle-linux.json"
-    ))
-    .map_err(refuse)?;
+    let pin: serde_json::Value =
+        serde_json::from_str(super::host_pins()?.fork_bundle).map_err(refuse)?;
     serde_json::from_value(
         pin.get("files")
             .cloned()

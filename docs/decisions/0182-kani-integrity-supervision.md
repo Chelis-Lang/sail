@@ -151,9 +151,11 @@ the harness is no claim. If the supervisor is missing beside `sail`, or the
 run's supervision directory cannot be made, Sail refuses the run
 (`SAIL6341`).
 
-**macOS.** The supervisor is Unix code. On macOS it records exit status and
-signal and applies `RLIMIT_DATA` as the per-harness limit, and memory
-supervision is reported unavailable. Kani itself is not yet supported there.
+**macOS.** [ADR 0196](0196-macos-kani-supervision.md) gives macOS its own
+mechanism for the same rule: a process group per stand-in, `kqueue` fork
+tracking, a freeze/verify/kill sweep, a run-level sweep of the recorded
+groups, and sampled-footprint memory supervision. The `RLIMIT_DATA` limit is
+gone.
 
 **Fault injection.** A build with the `kani-fault-injection` feature honours
 `SAIL_KANI_FAULT_CBMC`: the supervisor runs that program instead of the real
@@ -341,3 +343,19 @@ each leaf is used once. After the driver, Sail stops the spawner, which
 discards unclaimed seeds, before counting the scope's leftovers. The fault
 arm's substitute starts from seeds like the real tool.
 `SAIL_KANI_SPAWNER=0` turns the spawner off.
+
+## Amendment 2026-11-30: macOS
+
+[ADR 0196](0196-macos-kani-supervision.md) brings the rule to macOS arm64.
+Two changes apply everywhere:
+
+- A leftover count that was not observed is no claim on every platform. The
+  rule always required the count to be observed and zero; off Linux the
+  verdict had accepted a missing count.
+- The record gains an optional `process_group`, the run state a `sampled`
+  variant and the memory mode a `sampled` value. None of them is written on
+  Linux, so Linux documents are unchanged byte for byte.
+
+The `RLIMIT_DATA` limit the macOS stand-in applied to itself is removed: it
+did not bound the tool's mmap-backed memory, and its result was ignored.
+The seeded CBMC start above is Linux-only; macOS starts each tool directly.

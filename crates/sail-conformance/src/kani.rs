@@ -15,24 +15,24 @@
 //! [`compare::KaniVerdict`]. Sail making no claim where direct Kani claims
 //! one is a downgrade, counted on its own and never as `same`.
 //!
-//! The runner (`runner`, Linux only) drives both sides. The Sail side is an
+//! The runner (`runner`, Linux and macOS) drives both sides. The Sail side is an
 //! adapter: today it is one `sail verify --backend kani` call per harness;
 //! a batch executor replaces only that adapter. The fault arm (`fault`)
 //! installs a stand-in `cbmc` and requires that no fault ever yields a
 //! Sail success or a cached result.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod batch;
 pub mod compare;
 pub mod corpus;
 pub mod record;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod strict_json;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod fault;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod runner;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod stock;
 
 pub use compare::{KaniComparison, KaniVerdict, classify, compare};
@@ -42,7 +42,30 @@ pub use record::{Arm, Claim, KaniRunRecord, NoClaim};
 /// fork runtime (ADR 0187).
 #[must_use]
 pub fn runtime_name() -> String {
-    format!("{}-linux-x86_64", sail_kani::tools::RUNTIME_RELEASE)
+    format!(
+        "{}-{}",
+        sail_kani::tools::RUNTIME_RELEASE,
+        sail_kani::host::SUFFIX
+    )
+}
+
+/// The default directory under Sail's cache for stock Kani 0.68.0, the
+/// conformance oracle, on this host.
+#[must_use]
+pub fn stock_runtime_name() -> String {
+    format!("kani-stock-0.68.0-{}", sail_kani::host::SUFFIX)
+}
+
+/// The directory a stock run stages that oracle in, on this host.
+#[must_use]
+pub fn stock_stage_name() -> String {
+    format!("stock-stage-0.68.0-{}", sail_kani::host::SUFFIX)
+}
+
+/// The repository path of this host's stock Kani pin.
+#[must_use]
+pub fn stock_pin() -> String {
+    sail_kani::host::stock_pin()
 }
 
 /// The directory under Sail's `kani/` cache where its CLI stages that runtime;
@@ -74,7 +97,7 @@ impl Error {
             message: message.into(),
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn arm(message: impl Into<String>) -> Self {
         Self {
             code: "SAIL6322",

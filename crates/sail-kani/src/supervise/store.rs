@@ -257,7 +257,7 @@ pub(crate) fn bundle_kissat(bin: &Path, tool_path: Option<&OsStr>) -> Result<Str
 }
 
 /// The expected identity in an attested record. This does not inspect PATH.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn pinned_kissat_identity() -> Option<String> {
     crate::tools::bundle_file_sha256("bin/kissat")
         .map(|digest| format!("external-unique:kissat:{digest}"))
@@ -613,7 +613,7 @@ impl Store {
         if header.kind != ENTRY_KIND
             || header.version != VERSION
             || header.key != key
-            || header.memory != Memory::Cgroup
+            || header.memory != super::CONTAINED
             || !matches!(header.exit_code, 0 | 10)
         {
             return Err("entry header does not match".into());

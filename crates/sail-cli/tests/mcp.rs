@@ -249,14 +249,23 @@ exit 1
             "start_repair_validation",
             "runtime_capabilities",
             "runtime_execute",
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            #[cfg(any(
+                all(target_os = "linux", target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            ))]
             "kani_verify",
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            #[cfg(any(
+                all(target_os = "linux", target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            ))]
             "kani_health",
         ]
     );
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     {
         let invalid_kani = c.tool("kani_verify", &json!({"unknown": true}));
         assert_eq!(invalid_kani["isError"], true, "{invalid_kani}");

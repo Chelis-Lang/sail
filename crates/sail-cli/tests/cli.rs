@@ -567,3 +567,37 @@ fn every_command_has_help() {
     );
     assert_eq!(sail(&["help", "frobnicate"]).status.code(), Some(2));
 }
+
+/// Kani runtime setup reports its failures under `SAIL6306`, with any coded
+/// inner error after the prefix; only the Python check's `SAIL6308` stands
+/// alone. Linux's bytes are pinned to those before macOS support.
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn kani_setup_errors_keep_their_sail6306_prefix() {
+    let root = std::env::temp_dir().join(format!("sail-kani-setup-err-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(std::fs::create_dir_all(&root).is_ok());
+    let output = Command::new(env!("CARGO_BIN_EXE_sail"))
+        .args(["engine", "status", "--backend", "kani"])
+        .env("SAIL_CACHE_DIR", root.join("cache"))
+        .output()
+        .unwrap_or_else(|e| unreachable!("cannot run sail: {e}"));
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            stderr,
+            "error[SAIL6306]: Kani runtime setup: error[SAIL6303]: tool payload authentication: \
+             No such file or directory (os error 2)\n"
+        );
+    } else {
+        assert!(
+            stderr.starts_with("error[SAIL6306]: Kani runtime setup: "),
+            "{stderr}"
+        );
+    }
+}

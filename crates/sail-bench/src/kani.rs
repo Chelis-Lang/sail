@@ -209,13 +209,13 @@ fn tools(
         .join("rust")
         .canonicalize()
         .map_err(|error| format!("install Sail's Kani runtime before benchmarking: {error}"))?;
-    let stock_runtime =
-        stock_runtime.unwrap_or_else(|| sail_cache.join("kani-stock-0.68.0-linux-x86_64"));
+    let stock_runtime = stock_runtime
+        .unwrap_or_else(|| sail_cache.join(sail_conformance::kani::stock_runtime_name()));
     let stage = sail_conformance::kani::stock::stage(
-        &repo_root.join("engine/kani/bundle-linux.json"),
+        &repo_root.join(sail_conformance::kani::stock_pin()),
         &stock_runtime,
         &rust,
-        &cache.join("stock-stage-0.68.0-linux-x86_64"),
+        &cache.join(sail_conformance::kani::stock_stage_name()),
     )
     .map_err(|error| error.to_string())?;
     let direct = Direct {

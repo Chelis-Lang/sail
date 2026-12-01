@@ -17,6 +17,13 @@ bundle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bundle)
 PIN = Path(__file__).resolve().parent.parent / "engine/kani/bundle-linux.json"
 FORK_PIN = PIN.with_name("fork-bundle-linux.json")
+MAC = "aarch64-apple-darwin"
+
+
+def for_host(pin, host):
+    """The same pin's identity fields for another pinned host."""
+    url = pin["url"].replace(pin["host"], host)
+    return dict(pin, host=host, rust_toolchain=f"nightly-2026-08-21-{host}", url=url)
 
 
 class BundleTests(unittest.TestCase):
@@ -47,6 +54,10 @@ class BundleTests(unittest.TestCase):
                 output.addfile(member, io.BytesIO(data) if data else None)
         pin["archive_bytes"] = archive.stat().st_size
         pin["archive_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        # Downloads install only a pin for the host that runs them.
+        native = bundle.native_host()
+        if native and native != pin["host"]:
+            pin = for_host(pin, native)
         return archive, pin
 
     def refused(self, archive, pin):
@@ -212,6 +223,45 @@ class BundleTests(unittest.TestCase):
         tag = "sail-kani-0.68.0-2"
         path.write_text(json.dumps(dict(fork, release_tag=tag, url=fork["url"].replace(fork["release_tag"], tag))))
         self.assertEqual(bundle.load_pin(path)["release_tag"], tag)
+
+    def test_each_host_pin_names_its_own_toolchain_and_urls(self):
+        stock, fork = bundle.load_pin(PIN), bundle.load_pin(FORK_PIN)
+        path = self.root / "pin.json"
+        for pin in [stock, fork]:
+            path.write_text(json.dumps(for_host(pin, MAC)))
+            self.assertEqual(bundle.load_pin(path)["host"], MAC)
+            # Each identity field must name the same host.
+            for field in ["rust_toolchain", "url"]:
+                path.write_text(json.dumps(dict(for_host(pin, MAC), **{field: pin[field]})))
+                with self.assertRaises(ValueError):
+                    bundle.load_pin(path)
+            path.write_text(json.dumps(for_host(pin, "x86_64-apple-darwin")))
+            with self.assertRaises(ValueError):
+                bundle.load_pin(path)
+        self.assertEqual(bundle.STOCK_URLS[MAC], "https://github.com/model-checking/kani/releases/download/kani-0.68.0/kani-0.68.0-aarch64-apple-darwin.tar.gz")
+        native = bundle.native_host()
+        for host in bundle.HOSTS:
+            if host == native:
+                bundle.require_native({"host": host})
+            else:
+                with self.assertRaises(ValueError):
+                    bundle.require_native({"host": host})
+
+    def test_publication_never_replaces_an_existing_destination(self):
+        if bundle.native_host() is None:
+            self.skipTest("no-replace publication is implemented for the pinned hosts")
+        stage = self.root / "stage"
+        stage.mkdir()
+        (stage / "file").write_text("new")
+        destination = self.root / "existing"
+        destination.mkdir()
+        (destination / "file").write_text("old")
+        with self.assertRaises(OSError):
+            bundle.publish(stage, destination)
+        self.assertEqual((destination / "file").read_text(), "old")
+        bundle.publish(stage, self.root / "fresh")
+        self.assertEqual((self.root / "fresh/file").read_text(), "new")
+        self.assertFalse(stage.exists())
 
     def test_download_stream_uses_same_authentication(self):
         archive, pin = self.fixture()

@@ -280,7 +280,7 @@ so CI, `ci/local.sh` and native hosts build the image with no token or secret.
 **Testing tiers** (charter §Engineering practice). CI runs only the fast
 tier, and every CI job must finish well inside 10 minutes. Anything longer
 is local-only, and `ci/run.sh` refuses to run it in CI (ADR 0013):
-- *Fast (CI, every PR):* the six required checks above.
+- *Fast (CI, every ready PR):* the six required checks above.
 - *Acceptance proofs (local):* `ci/local.sh proofs` and `ci/local.sh
   refinements`. Run them before merging changes to the proved models, the
   production bodies they refine, or their checkers.

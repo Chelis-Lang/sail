@@ -29,6 +29,7 @@ def helper(name):
 
 rust = helper("kani-toolchain")
 bundle = helper("kani-bundle")
+BUNDLE = bundle
 
 
 def materialize_component(archive, row, files, root, retained):
@@ -112,18 +113,16 @@ def install(bundle_archive, bundle_pin, archives, rust_pin, destination):
 def main():
     """Prepare supplied pinned archives; downloading and product setup stay separate."""
     parser = argparse.ArgumentParser(description=__doc__)
-    base = Path(__file__).resolve().parents[1] / "engine/kani"
-    # The fork bundle is Sail's runtime; bundle-linux.json is stock Kani, the
-    # conformance oracle (ADR 0187).
-    parser.add_argument("--bundle-pin", type=Path, default=base / "fork-bundle-linux.json")
-    parser.add_argument("--rust-pin", type=Path, default=base / "toolchain-linux.json")
+    # The fork bundle is Sail's runtime; bundle-<os>.json is stock Kani, the
+    # conformance oracle (ADR 0187). Each host has its own pins (ADR 0196).
+    parser.add_argument("--bundle-pin", type=Path, default=BUNDLE.default_pin("fork-bundle"))
+    parser.add_argument("--rust-pin", type=Path, default=BUNDLE.default_pin("toolchain"))
     parser.add_argument("--bundle-archive", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--archives", type=Path, required=True)
     parser.add_argument("--destination", type=Path, required=True)
     args = parser.parse_args()
-    if sys.platform != "linux" or os.uname().machine != "x86_64":
-        raise ValueError("original payload installation supports native Linux x86-64 only")
+    BUNDLE.require_native(BUNDLE.load_pin(args.bundle_pin))
     result = install(args.bundle_archive, bundle.load_pin(args.bundle_pin), args.archives,
                      rust.load_pin(args.rust_pin, args.manifest), args.destination)
     print(json.dumps(result, sort_keys=True))

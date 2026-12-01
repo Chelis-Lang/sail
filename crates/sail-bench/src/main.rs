@@ -1030,7 +1030,7 @@ fn main() -> ExitCode {
         Some("repair") => repair_cmd(args.get(1..).unwrap_or_default()),
         Some("hits") => hits_cmd(args.get(1..).unwrap_or_default()),
         Some("mutants") => sail_bench::mutants::main(args.get(1..).unwrap_or_default()),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some("kani") => sail_bench::kani::main(args.get(1..).unwrap_or_default()),
         _ => Err(USAGE.to_owned()),
     };

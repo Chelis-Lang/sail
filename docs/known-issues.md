@@ -44,6 +44,14 @@ artifact comparison. Production routing and reuse are unimplemented, so the
 selected-runtime prerequisite (#232) stays failed. No artifact-equality check has
 been relaxed. See the [bounded record](validation/anvil-vstd-artifacts.md).
 
+## Experimental Kani platform scope
+
+The pinned Kani runtimes support native Linux x86-64 and native macOS arm64.
+Both pass fast-tier conformance; the s2n-quic-core history replay, standard
+corpus and big-project timings ran on Linux only.
+See the [native qualification record](validation/kani-native-qualification.md)
+and the [macOS record](validation/kani-macos.md).
+
 ## Builtin diagnostic source paths
 
 The selected Mac fork can print a different builtin definition source path than
@@ -221,6 +229,28 @@ Current numbers are in [performance](performance.md).
   ([#814](https://github.com/Chelis-Lang/sail/issues/814)).
 
 ## Experimental Kani
+
+- **Projects that build proc macros get no receipts.** Sail cannot
+  authenticate a proc macro's reads, so every run of such a project refuses a
+  receipt (`SAIL6361`); lading_throttle, x86_64, s2n-quic-core and
+  Firecracker are all affected. The CBMC result store still replays unchanged
+  harnesses, but the driver and compiler run each time, so an unchanged rerun
+  takes 1.7–223 s there instead of 0.1 s. Lifting this is planned for a later
+  release ([record](validation/kani-native-qualification.md)).
+- **A first run with nothing to reuse is slower than `cargo kani`.** Cold runs
+  are 1–5% slower on projects of 6 s or more. A fixed per-run cost weighs more
+  on short projects: run-modes, which takes 1–3.5 s, was 13–20% slower at the
+  qualification head and about 9% slower at `-j1` after the cold-start
+  changes. A seed run, which also writes the store and receipts, adds a few
+  percent more ([record](validation/kani-native-qualification.md#cold-overhead-after-859-and-860)).
+- **On macOS a fork-and-exit chain can outlive its run.** A process chain in
+  which each member forks and exits at once always has a live member that the
+  sweep may not reach. Sail then records the leftover count as unobserved,
+  which is no claim, never a clean run, but the chain can keep running after
+  Sail exits ([ADR 0196](decisions/0196-macos-kani-supervision.md)).
+- **Building Sail on macOS with Xcode alone is untested.** Builds are tested
+  with the Command Line Tools. With Xcode alone, set
+  `SDKROOT=$(xcrun --show-sdk-path)` ([guide](kani.md#macos-arm64)).
 
 - **Same-named harnesses in two workspace crates have no result.** Kani
   0.68.0's export keys each harness's results by its crate-relative name

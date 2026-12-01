@@ -2,7 +2,7 @@
 //!
 //! Sail runs its fork bundle. The direct arm runs stock Kani 0.68.0 from a
 //! stage laid out like Sail's: every file of the stock bundle, checked
-//! against `engine/kani/bundle-linux.json`, and a `toolchain` link to the
+//! against the host's `engine/kani/bundle-<os>.json`, and a `toolchain` link to the
 //! same Rust payload Sail's own stage links to. The two stages then differ
 //! only in the three files the fork changes and in their path, which the
 //! comparison maps to one token.
@@ -93,7 +93,7 @@ fn verify(stage: &Path, pin: &Pin, rust: &Path) -> Result<(), Error> {
 }
 
 /// The stock stage at `destination`, built on first use from `runtime`'s
-/// `bundle` (as `ci/kani-fetch.py --bundle-pin engine/kani/bundle-linux.json`
+/// `bundle` (as `ci/kani-fetch.py --bundle-pin engine/kani/bundle-<os>.json`
 /// installs it) and linked to `rust`, Sail's own Rust payload. An existing
 /// stage is checked byte for byte before every run.
 ///

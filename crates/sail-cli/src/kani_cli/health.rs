@@ -34,6 +34,7 @@ pub(super) fn harness(
             peak_memory_bytes.map(|_| match memory {
                 Memory::Cgroup => "cgroup_peak",
                 Memory::Unavailable | Memory::DriverLeaf => "sampled_process_rss",
+                Memory::Sampled => "sampled_footprint",
             }),
         ),
         Verdict::NoClaim { .. } => (None, None, None),

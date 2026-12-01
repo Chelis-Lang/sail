@@ -97,3 +97,10 @@ The owner decided:
 S8 (verify-rust-std sample), S9 (macOS arm64) and S10 (autoharness reach) do
 not gate the phase. S9 runs during qualification; if it fails, the release is
 Linux-only and labelled.
+
+## Amendment 2026-11-30: macOS arm64 is required
+
+The owner requires Kani on macOS arm64 in v0.4.0. That replaces the fallback
+above: a failed S9 no longer leaves the release Linux-only; S9's problems
+must be fixed. The mechanism is [ADR 0196](0196-macos-kani-supervision.md),
+and macOS qualification gates the release like Linux's.

@@ -17,7 +17,10 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod health;
 
 /// Longest admitted child-process budget, in milliseconds (24 hours).
@@ -45,7 +48,13 @@ struct Options {
 
 impl Options {
     /// The original single-harness shape: one exact harness, no `--jobs`.
-    #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(any(
+        test,
+        any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )
+    ))]
     fn single(&self) -> bool {
         self.harnesses.len() == 1 && self.jobs.is_none()
     }
@@ -293,14 +302,20 @@ pub(crate) fn verify(args: &[String], out: &mut dyn Write, err: &mut dyn Write) 
 /// report's `evidence_tier`: `bounded` exactly when the bounded-evidence
 /// record carries the tier (a supervised success or counterexample), `null`
 /// for every no-claim and tierless result.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn evidence_tier(
     evidence: &sail_api::bounded::Evidence,
 ) -> Option<sail_api::output::EvidenceTierName> {
     evidence.tier.map(Into::into)
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn outcome_name(outcome: sail_kani::Outcome) -> &'static str {
     match outcome {
         sail_kani::Outcome::BoundedSuccess => "bounded_success",
@@ -314,14 +329,18 @@ fn outcome_name(outcome: sail_kani::Outcome) -> &'static str {
 /// The sealed tool stage, checked per call by metadata. A missing, stale or
 /// contradicted manifest falls back to full authentication and a new seal.
 /// Either way the stage is confirmed when this returns.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn stage(root: &std::path::Path) -> Result<(sail_kani::tools::Stage, PathBuf), String> {
     use sail_kani::tools::{Stage, Tools};
     let release = sail_kani::tools::RUNTIME_RELEASE;
-    let runtime = root.join(format!("{release}-linux-x86_64"));
+    let suffix = sail_kani::host::SUFFIX;
+    let runtime = root.join(format!("{release}-{suffix}"));
     let (bundle, rust) = (runtime.join("bundle"), runtime.join("rust"));
-    let stage_path = root.join(format!("stage-{release}-linux-x86_64"));
-    let manifest = root.join(format!("stage-{release}-linux-x86_64.manifest.json"));
+    let stage_path = root.join(format!("stage-{release}-{suffix}"));
+    let manifest = root.join(format!("stage-{release}-{suffix}.manifest.json"));
     if let Ok(stage) = Stage::open(&stage_path, &bundle, &rust, &manifest) {
         return Ok((stage, manifest));
     }
@@ -340,7 +359,10 @@ fn stage(root: &std::path::Path) -> Result<(sail_kani::tools::Stage, PathBuf), S
 /// The run's cancellation flag: set on SIGINT, and at the end of stdin when
 /// the `sail mcp` server that started the run asks for that (see
 /// [`cancel_at_end_of`]).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn cancellation() -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>, String> {
     use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
     let cancel = Arc::new(AtomicBool::new(false));
@@ -356,7 +378,10 @@ fn cancellation() -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>, Strin
 /// Cancels, as SIGINT does, once `input` ends or fails. `sail mcp` sets
 /// [`sail_mcp::KANI_STOP_ON_STDIN_EOF`] and holds the only write end of this
 /// run's stdin, so a server that exits or is killed stops its Kani runs.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn cancel_at_end_of(
     mut input: impl std::io::Read + Send + 'static,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -367,7 +392,10 @@ fn cancel_at_end_of(
     })
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
     use sail_kani::execution::{Check, Jobs, Request, Target};
     use std::time::Duration;
@@ -478,7 +506,10 @@ fn execute(options: &Options, out: &mut dyn Write) -> Result<u8, String> {
 
 /// The receipt store (ADR 0189), unless receipts are off. A store problem
 /// only turns them off, with the reason.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn receipts(
     options: &Options,
     root: &std::path::Path,
@@ -503,10 +534,16 @@ fn receipts(
 }
 
 /// A line saying memory was not supervised, when it was not.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn memory_note(cgroup: Option<&sail_kani::supervise::Cgroup>) -> String {
     match cgroup {
-        Some(sail_kani::supervise::Cgroup::Delegated { .. }) => String::new(),
+        Some(
+            sail_kani::supervise::Cgroup::Delegated { .. }
+            | sail_kani::supervise::Cgroup::Sampled { .. },
+        ) => String::new(),
         Some(sail_kani::supervise::Cgroup::Unavailable { reason }) => format!(
             "warning[SAIL6342]: memory supervision unavailable ({reason}); exit, signal, output and deadline were supervised\n"
         ),
@@ -515,7 +552,10 @@ fn memory_note(cgroup: Option<&sail_kani::supervise::Cgroup>) -> String {
 }
 
 /// The JSON result document of a batch.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn batch_document(
     options: &Options,
     batch: &sail_kani::execution::Batch,
@@ -546,7 +586,10 @@ fn batch_document(
 }
 
 /// A line saying what the result store did, when the run used it.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn store_note(store: &sail_kani::execution::StoreSummary, receipt_hit: bool) -> String {
     if store.used {
         let label = if receipt_hit {
@@ -563,7 +606,10 @@ fn store_note(store: &sail_kani::execution::StoreSummary, receipt_hit: bool) -> 
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn harness_document(
     options: &Options,
     checked: &sail_kani::execution::Checked,
@@ -612,7 +658,10 @@ fn harness_document(
 
 /// Print a batch and choose its exit: 0 when every harness is a bounded
 /// success, 2 when any harness has no admitted observation, otherwise 1.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn report(
     options: &Options,
     batch: &sail_kani::execution::Batch,
@@ -702,7 +751,10 @@ fn report(
     Ok(code)
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn single(
     options: &Options,
     capture: &sail_kani::execution::Captured,
@@ -765,7 +817,10 @@ fn single(
     Ok(u8::from(!success))
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn label_solver_policy(result: &mut serde_json::Value, policy: sail_kani::SolverPolicy) {
     if policy == sail_kani::SolverPolicy::RememberedBest {
         result["solver_policy"] = serde_json::json!("remembered-best");
@@ -773,7 +828,10 @@ fn label_solver_policy(result: &mut serde_json::Value, policy: sail_kani::Solver
 }
 
 /// The last line of a text report: what the results may be used for.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn authority(receipt: &sail_kani::receipts::Status) -> std::borrow::Cow<'static, str> {
     if let Some(signer) = receipt.signer() {
         format!("Replayed from a signed CI receipt for the exact request and source closure (signer {signer}).").into()
@@ -787,7 +845,10 @@ fn authority(receipt: &sail_kani::receipts::Status) -> std::borrow::Cow<'static,
 /// The solver CBMC ran and what chose it, by Kani's precedence: `--solver`
 /// over `#[kani::solver]` over the default, `CaDiCaL`. Kissat is the bundle's
 /// external `bin/kissat`; `CaDiCaL` and `MiniSat` are built into CBMC.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn solver(
     arguments: &[sail_kani::arguments::Argument],
     attributes: &sail_kani::Attributes,
@@ -818,9 +879,12 @@ fn solver(
     solver
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
 fn execute(_options: &Options, _out: &mut dyn Write) -> Result<u8, String> {
-    Err("the pinned experimental Kani backend supports native Linux x86-64".into())
+    Err("the pinned experimental Kani backend supports native Linux x86-64 and macOS arm64".into())
 }
 
 #[cfg(test)]
@@ -831,7 +895,10 @@ mod tests {
     }
 
     /// The MCP lifeline: the run is cancelled only once its stdin ends.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     #[test]
     fn end_of_stdin_cancels_the_run() -> std::io::Result<()> {
         use std::io::Write as _;

@@ -446,11 +446,9 @@ fn goto_instrument_in_the_driver_leaf_keeps_the_verdict() -> Result<(), Box<dyn 
     let mut left = shared();
     left.leftover_processes = Some(1);
     assert!(!judged("shared-left", &[left, clean("cbmc", 2)])?.clean());
-    if cfg!(target_os = "linux") {
-        let mut unobserved = shared();
-        unobserved.leftover_processes = None;
-        assert!(!judged("shared-unobserved", &[unobserved, clean("cbmc", 2)])?.clean());
-    }
+    let mut unobserved = shared();
+    unobserved.leftover_processes = None;
+    assert!(!judged("shared-unobserved", &[unobserved, clean("cbmc", 2)])?.clean());
     let mut cbmc = clean("cbmc", 2);
     cbmc.memory = Some(Memory::DriverLeaf);
     let verdict = judged("cbmc-shared", &[shared(), cbmc])?;
@@ -533,4 +531,142 @@ fn the_timeout_mark_does_not_change_a_finished_record() -> Result<(), Box<dyn st
     std::fs::remove_dir_all(root)?;
     assert!(verdict.clean(), "{verdict:?}");
     Ok(())
+}
+
+/// Leftovers that were not observed are never clean, for either tool and on
+/// every platform: success needs the count positively observed as zero.
+#[test]
+fn unobserved_leftovers_are_no_claim_on_every_platform() -> Result<(), Box<dyn std::error::Error>> {
+    for tool in ["cbmc", "goto-instrument"] {
+        let mut unobserved = clean(tool, 1);
+        unobserved.leftover_processes = None;
+        let mut records = vec![unobserved];
+        if tool != "cbmc" {
+            records.push(clean("cbmc", 2));
+        }
+        let verdict = judged(&format!("unobserved-{tool}"), &records)?;
+        assert!(
+            verdict.message().is_some_and(
+                |text| text.contains(&format!("processes left by {tool} were not observed"))
+            ),
+            "{verdict:?}"
+        );
+    }
+    Ok(())
+}
+
+/// `records` judged under a run state of `state`.
+fn judged_under(
+    name: &str,
+    state: &Cgroup,
+    records: &[Record],
+) -> Result<Verdict, Box<dyn std::error::Error>> {
+    let root = directory(name)?;
+    write_cgroup(&root, state)?;
+    for record in records {
+        std::fs::write(
+            super::records(&root).join(format!("{}-{}.json", record.tool, record.pid)),
+            serde_json::to_vec(record)?,
+        )?;
+    }
+    let verdict = Supervision::load(&root).judge(Path::new(GOTO), Some(7));
+    std::fs::remove_dir_all(root)?;
+    Ok(verdict)
+}
+
+fn sampled(tool: &str, pid: u32) -> Record {
+    Record {
+        memory: Some(Memory::Sampled),
+        ..clean(tool, pid)
+    }
+}
+
+const SAMPLED_RUN: Cgroup = Cgroup::Sampled {
+    interval_ms: 200,
+    limit: 2 << 30,
+};
+
+/// macOS sampled memory (ADR 0196): clean only with observed, zero events
+/// under a sampled run, and every record of a sampled run sampled.
+#[test]
+fn sampled_memory_needs_observed_events_and_a_sampled_run() -> Result<(), Box<dyn std::error::Error>>
+{
+    let both = [sampled("goto-instrument", 1), sampled("cbmc", 2)];
+    let verdict = judged_under("sampled-clean", &SAMPLED_RUN, &both)?;
+    assert!(
+        matches!(
+            verdict,
+            Verdict::Clean {
+                memory: Memory::Sampled,
+                ..
+            }
+        ),
+        "{verdict:?}"
+    );
+    // The limit kill and a peak over the limit are out of memory.
+    for change in [
+        |r: &mut Record| r.oom_kill_events = Some(1),
+        |r: &mut Record| r.oom_events = Some(1),
+    ] {
+        let mut cbmc = sampled("cbmc", 2);
+        change(&mut cbmc);
+        let verdict = judged_under("sampled-oom", &SAMPLED_RUN, &[cbmc])?;
+        assert_eq!(outcome(&verdict), Some(Outcome::OutOfMemory), "{verdict:?}");
+    }
+    // Unobserved events, as after a failed footprint read, are no claim.
+    for change in [
+        |r: &mut Record| r.oom_events = None,
+        |r: &mut Record| r.oom_kill_events = None,
+    ] {
+        let mut cbmc = sampled("cbmc", 2);
+        change(&mut cbmc);
+        let verdict = judged_under("sampled-unobserved", &SAMPLED_RUN, &[cbmc])?;
+        assert!(!verdict.clean(), "{verdict:?}");
+    }
+    // Mixed modes are refused both ways.
+    for (state, records) in [
+        (SAMPLED_RUN, vec![clean("cbmc", 2)]),
+        (
+            SAMPLED_RUN,
+            vec![sampled("cbmc", 2), clean("goto-instrument", 1)],
+        ),
+        (
+            SAMPLED_RUN,
+            vec![Record {
+                memory: Some(Memory::Unavailable),
+                ..sampled("cbmc", 2)
+            }],
+        ),
+        (
+            Cgroup::Delegated {
+                root: "/sys/fs/cgroup/test.scope".into(),
+            },
+            vec![sampled("cbmc", 2)],
+        ),
+        (
+            Cgroup::Unavailable {
+                reason: "none".into(),
+            },
+            vec![sampled("cbmc", 2)],
+        ),
+    ] {
+        let verdict = judged_under("sampled-mixed", &state, &records)?;
+        assert!(!verdict.clean(), "{state:?} {records:?}: {verdict:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn only_cgroup_and_sampled_memory_are_contained() {
+    assert!(Memory::Cgroup.contained());
+    assert!(Memory::Sampled.contained());
+    assert!(!Memory::Unavailable.contained());
+    assert!(!Memory::DriverLeaf.contained());
+    // The store keeps exactly one mode per host.
+    let host = if cfg!(target_os = "macos") {
+        Memory::Sampled
+    } else {
+        Memory::Cgroup
+    };
+    assert_eq!(crate::supervise::CONTAINED, host);
 }
