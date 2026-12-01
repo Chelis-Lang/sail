@@ -553,10 +553,12 @@ fn killed_by_the_driver(
     kill_after: std::time::Duration,
 ) -> Result<Run, Box<dyn std::error::Error>> {
     use std::os::unix::process::CommandExt as _;
+    // Sail's deadline counts from setup and must not fire before the
+    // driver's kill, even when macOS stalls the stand-in's first exec.
     let run = setup_timed(
         name,
-        "exec sleep 60",
-        60_000,
+        "exec sleep 900",
+        600_000,
         1 << 30,
         false,
         Some(harness_timeout_ms),
@@ -1530,9 +1532,19 @@ mod macos {
     /// End `run`'s marked chain, which no sweep may have stopped.
     fn end_chain(run: &super::Run) -> Result<(), Box<dyn std::error::Error>> {
         let pattern = format!("sail-test-marker {}", run.root.display());
+        // The chain forks a new process each step, so a listing-then-kill
+        // `pkill` can miss it until it ends by itself. Its members stay in
+        // the stand-in's group, which the group kill reaches at once; the
+        // group exists while a marked member runs, so its id is not reused.
+        let group = run.one().ok().and_then(|record| record.process_group);
         let started = std::time::Instant::now();
         while super::marked_running(run)? && started.elapsed() < std::time::Duration::from_secs(300)
         {
+            if let Some(group) = group {
+                let _ = Command::new("kill")
+                    .args(["-KILL", "--", &format!("-{group}")])
+                    .status();
+            }
             let _ = Command::new("pkill")
                 .args(["-KILL", "-f", &pattern])
                 .status();
