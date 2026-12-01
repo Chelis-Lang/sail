@@ -1,8 +1,11 @@
-# Experimental bounded Kani checks
+# Kani harnesses
 
-The Kani backend is experimental and first ships in Sail 0.4.0. It may
-change in any release. The pinned original Kani backend supports native
-Linux x86-64 and native macOS arm64. Each host has its own pinned fork bundle: `sail-kani-0.68.0-2`
+`sail verify --backend kani` runs a project's [Kani](https://model-checking.github.io/kani/)
+harnesses with the same per-check results as `cargo kani`, and replays work it
+has already done: an unchanged project returns from a receipt, and an edited
+one reruns only the harnesses whose checker input changed. It is new in Sail
+0.4.0, and its options may still change. It supports native Linux x86-64 and
+native macOS arm64. Each host has its own pinned fork bundle: `sail-kani-0.68.0-2`
 on Linux and `sail-kani-0.68.0-4` on macOS ([macOS](#macos-arm64)).
 The [native qualification record](validation/kani-native-qualification.md)
 reports conformance and performance against stock Kani.
