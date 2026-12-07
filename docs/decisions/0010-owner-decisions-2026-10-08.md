@@ -100,3 +100,10 @@ The owner authorized publishing Sail as `sail-solve` and using crates.io for
 future releases. ADR 0098 supersedes the crate-publication restriction above
 for the explicitly selected public dependency set. Tooling and private
 extensions retain `publish = false`.
+
+## Update 2026-12-07: copyright holder
+
+The owner named Jeffrey Kent as the copyright holder in `LICENSE` and every
+crate `LICENSE`, matching Dive, De Lore Is and Botty Shop. The licence stays
+MIT and the contribution policy is unchanged. Releases already published keep
+the holder they shipped with.
