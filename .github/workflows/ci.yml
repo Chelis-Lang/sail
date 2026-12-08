@@ -2,7 +2,7 @@ name: ci
 
 # Hosted CI runs once per merge-ready head (ADR 0195). A ready (non-draft)
 # PR to main or the release branch runs the six required checks; a draft PR
-# runs nothing, and `CI completion` fails until it is marked ready. A PR that
+# runs nothing and its run stays green until it is marked ready. A PR that
 # changes only docs/, book/ or top-level Markdown skips the solver,
 # conformance, end-to-end and GitHub Action jobs; the workspace gate and book
 # still run. A push to main runs only when dependency, toolchain or image
@@ -48,16 +48,11 @@ env:
 jobs:
   completion:
     name: CI completion
-    if: ${{ always() && github.event_name == 'pull_request' }}
+    if: ${{ always() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
     needs: [no-ai-authorship, image, workspace-gate, solver-tests, end-to-end, conformance, book]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require a ready pull request
-        if: ${{ github.event.pull_request.draft }}
-        run: |
-          echo "::error::Draft pull requests do not run CI; mark it ready for review to run the required checks."
-          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

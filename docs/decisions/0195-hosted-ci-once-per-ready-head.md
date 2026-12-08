@@ -39,9 +39,9 @@ Measured on 2026-11-30 with read-only `gh api` calls:
 
 `.github/workflows/ci.yml`:
 
-1. **Draft PRs run nothing.** Every job is skipped for a draft, and `CI
-   completion` fails with an explicit message, so a draft head can never look
-   mergeable. `ready_for_review` triggers the full run.
+1. **Draft PRs run nothing.** Every job is skipped for a draft, including
+   `CI completion`, so a draft push sends no failure notification (owner,
+   2026-12-08). GitHub does not merge a draft. `ready_for_review` triggers the full run.
 2. **Documentation-only PRs** (`ci/change-scope.sh`: every changed path under
    `docs/`, `book/` or a top-level `*.md`) run the authorship check, image,
    workspace gate (which includes link checks and the benchmarks page), book
