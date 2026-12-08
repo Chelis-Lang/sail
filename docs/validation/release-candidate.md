@@ -1,10 +1,57 @@
 # Release-candidate validation
 
-**Current status:** [Sail 0.4.0 is published](https://github.com/Chelis-Lang/sail/releases/tag/v0.4.0)
-(tag `v0.4.0`, `1f5301bf`, 2026-12-01). It has both attested native archives
+**Current status:** [Sail 0.4.1 is published](https://github.com/jeffreykentjr/sail/releases/tag/v0.4.1)
+(tag `v0.4.1`, `ffea052d`, 2026-12-08). It has both attested native archives
 and seventeen matching crates.io packages, and it links D.I.V.E. 0.2.0 from
-crates.io. The owner approved this exact candidate before publication. Earlier
-releases below keep their original sources and scope.
+crates.io. It is 0.4.0 at the repository's new address, published under the
+owner's approval of a point release once its gates passed. Earlier releases
+below keep their original sources and scope.
+
+## 0.4.1 release
+
+
+Sail 0.4.1 is 0.4.0 at the repository's new address, `jeffreykentjr/sail`,
+with no runtime changes. Both archives were built from `ffea052d`. Linux was
+built on a local x86-64 host inside the CI image
+`sail-ci:6c19f5c8d397b61c-core`. macOS was built on EC2 mac2.metal
+(eu-west-1, macOS 27.2.1) with the pinned Sail toolchain and the verifier's
+minimal `1.99.1` plus `rust-src`; no US region had Mac capacity.
+`scripts/release.sh package` assembled the four assets on the Mac, and
+`THIRD-PARTY-NOTICES` was current on both platforms. Before the version PR
+(#876), `ci/run.sh gate` passed in the CI image, `ci/run.sh host` passed on
+the Mac (clippy clean, 1740 tests, none failed) and
+`publish-crates.py --dry-run` passed for 17 packages.
+
+| Archive | Bytes | SHA-256 |
+|---|---:|---|
+| `sail-0.4.1-x86_64-unknown-linux-gnu.tar.gz` | 78,282,056 | `9eff4c6696f15f8633a4c3272e7b1b301820ef64dca2a77c20e7cf3434ddc8cc` |
+| `sail-0.4.1-aarch64-apple-darwin.tar.gz` | 74,271,881 | `e8922ad27339ed9c150ebdba13f5d8ead8472480e5065b8464a4f5745dff9cfa` |
+
+- Both staged trees pass the stage self-check: `sail --version` and `sail mcp`
+  report `0.4.1`, and `sail engine status` selects the bundled engine.
+- `scripts/release-smoke.sh` passes on both: Linux in a fresh Ubuntu 24.04
+  container and macOS in a fresh directory, each with only rustup, `1.99.1`
+  and `rust-src` and no `cargo-verus`. Both serve the shipped vstd proof on
+  the first verify and accept `repair-check` through the bundled engine.
+- [Attestation run 48135490912](https://github.com/jeffreykentjr/sail/actions/runs/48135490912)
+  passes against the draft, and
+  `gh attestation verify --repo jeffreykentjr/sail` succeeds for both
+  archives. The draft's downloaded assets match these checksums.
+- The candidate's `scripts/install.py --version 0.4.1 --require-attestation`
+  and the action's install step with its default version install the Linux
+  archive from the draft and report `sail 0.4.1`. The same installer
+  installs 0.4.0, which the installer tagged `v0.4.0` now refuses
+  (`SAIL4215`: its attestation check names only `Chelis-Lang/sail`).
+- Immediately before publication, the release assets matched these
+  checksums, and `gh attestation verify` succeeded for both archives again.
+- [Crate publication run 48139629772](https://github.com/jeffreykentjr/sail/actions/runs/48139629772)
+  passes from the tag. All seventeen packages are on crates.io at 0.4.1.
+  `cargo +1.99.1 install sail-solve --version 0.4.1 --locked`, run into a
+  fresh root with an empty Cargo home and a minimal environment, resolves
+  `dive-api` and `dive-ir` 0.2.0 from crates.io and installs `sail`,
+  `sail-kani-supervise`, `sail-runtime-worker` and `sail-solve-z3`. The
+  installed `sail --version` prints `sail 0.4.1`.
+- D.I.V.E. is unchanged at 0.2.0.
 
 ## 0.4.0 release
 

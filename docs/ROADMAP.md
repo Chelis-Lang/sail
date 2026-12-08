@@ -4,7 +4,7 @@ Current ordering follows the owner's 2026-11-19 decision, recorded in
 [ADR 0174](decisions/0174-v030-native-temporal-scope.md), which amends
 [ADR 0109](decisions/0109-oyster-retired-v030-scope.md) and
 [ADR 0100](decisions/0100-mutation-first-roadmap.md). The latest stable release
-is **0.4.1**, which is 0.4.0 (2026-12-01) at the repository's new address,
+is **0.4.1** (2026-12-08), which is 0.4.0 (2026-12-01) at the repository's new address,
 `jeffreykentjr/sail`. 0.4.0 brought Kani harnesses into Sail (owner
 checkpoint 2026-11-28, [ADR 0180](decisions/0180-kani-phase-scope.md)). Symbolic rechecks
 (`sail runtime symbolic-check`, [#805](https://github.com/jeffreykentjr/sail/issues/805))
