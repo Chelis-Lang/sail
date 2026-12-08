@@ -111,7 +111,7 @@ In PR mode:
 - Protection is applied by `cargo xtask protect-main`, which is idempotent.
 
 **Hosted CI runs once per merge-ready head** (ADR 0195). Iterate locally and
-open PRs as drafts: a draft runs no hosted jobs, and its `CI completion` fails
+open PRs as drafts: a draft runs no hosted jobs and its run stays green
 until it is marked ready for review. Mark the PR ready once the local gate
 passes; avoid pushing again to a ready PR unless review or a red check needs
 it. Never use `workflow_dispatch` to exercise CI.
