@@ -14,7 +14,7 @@
   answered 2026-10-15.
 - **Source:** owner direction, 2026-10-15.
 - **Tracking:** milestone *M10: Verification runtime*, umbrella issue
-  [#146](https://github.com/Chelis-Lang/sail/issues/146). Ordering
+  [#146](https://github.com/jeffreykentjr/sail/issues/146). Ordering
   against other post-release work is in the [roadmap](../ROADMAP.md#after-010-parked).
 
 Sail today serves Verus. It runs Sail's Verus (built from the fork,
@@ -367,25 +367,25 @@ crates and edges are decisions (ADR) and enter `xtask/src/layering.rs`.
 ### Tracking issues
 
 The broader program remains under
-[#146](https://github.com/Chelis-Lang/sail/issues/146). Mutation (#140/#141)
+[#146](https://github.com/jeffreykentjr/sail/issues/146). Mutation (#140/#141)
 has the next-release milestone; performance uses M11. Other rows are maintained
 implemented scope or future/deferred capabilities, as their issues record.
 
 | Current disposition | Item | Issue |
 |---|---|---|
-| Next-release headline | Verus-aware mutator | [#140](https://github.com/Chelis-Lang/sail/issues/140) |
-| Next-release headline | Per-function campaigns through CLI/JSON/MCP | [#141](https://github.com/Chelis-Lang/sail/issues/141) |
-| First executable task | Native Unknown diagnosis | [#664](https://github.com/Chelis-Lang/sail/issues/664) |
-| Later pilot | Kani on a real ordinary Rust crate | [#135](https://github.com/Chelis-Lang/sail/issues/135) |
-| Removed in v0.3.0 | Neutral runtime syntax and IR | [#127](https://github.com/Chelis-Lang/sail/issues/127) |
-| Maintain bounded implementation | Versioned request/results, tiers and ITF | [#128](https://github.com/Chelis-Lang/sail/issues/128) |
-| Removed in v0.3.0 | Verus profile-one/two lowering | [#130](https://github.com/Chelis-Lang/sail/issues/130) |
-| Removed in v0.3.0 | Source-job requirement assurance | [#143](https://github.com/Chelis-Lang/sail/issues/143) |
-| Maintain bounded implementation | Embedded runtime and SDK; wider configuration deferred | [#144](https://github.com/Chelis-Lang/sail/issues/144) |
-| Maintain Z3; cvc5/handles deferred | SMT-LIB service | [#137](https://github.com/Chelis-Lang/sail/issues/137) |
-| Maintain internal extension; packaging held | Native temporal interface / execution | [#129](https://github.com/Chelis-Lang/sail/issues/129), [#139](https://github.com/Chelis-Lang/sail/issues/139) |
-| Deferred future option | Kernel provers, Vermilion, Creusot, Prusti | [#131](https://github.com/Chelis-Lang/sail/issues/131), [#132](https://github.com/Chelis-Lang/sail/issues/132), [#133](https://github.com/Chelis-Lang/sail/issues/133), [#134](https://github.com/Chelis-Lang/sail/issues/134) |
-| Deferred future option | Sampled tier, certificates, cross-backend portfolios, Dafny | [#136](https://github.com/Chelis-Lang/sail/issues/136), [#138](https://github.com/Chelis-Lang/sail/issues/138), [#142](https://github.com/Chelis-Lang/sail/issues/142), [#145](https://github.com/Chelis-Lang/sail/issues/145) |
+| Next-release headline | Verus-aware mutator | [#140](https://github.com/jeffreykentjr/sail/issues/140) |
+| Next-release headline | Per-function campaigns through CLI/JSON/MCP | [#141](https://github.com/jeffreykentjr/sail/issues/141) |
+| First executable task | Native Unknown diagnosis | [#664](https://github.com/jeffreykentjr/sail/issues/664) |
+| Later pilot | Kani on a real ordinary Rust crate | [#135](https://github.com/jeffreykentjr/sail/issues/135) |
+| Removed in v0.3.0 | Neutral runtime syntax and IR | [#127](https://github.com/jeffreykentjr/sail/issues/127) |
+| Maintain bounded implementation | Versioned request/results, tiers and ITF | [#128](https://github.com/jeffreykentjr/sail/issues/128) |
+| Removed in v0.3.0 | Verus profile-one/two lowering | [#130](https://github.com/jeffreykentjr/sail/issues/130) |
+| Removed in v0.3.0 | Source-job requirement assurance | [#143](https://github.com/jeffreykentjr/sail/issues/143) |
+| Maintain bounded implementation | Embedded runtime and SDK; wider configuration deferred | [#144](https://github.com/jeffreykentjr/sail/issues/144) |
+| Maintain Z3; cvc5/handles deferred | SMT-LIB service | [#137](https://github.com/jeffreykentjr/sail/issues/137) |
+| Maintain internal extension; packaging held | Native temporal interface / execution | [#129](https://github.com/jeffreykentjr/sail/issues/129), [#139](https://github.com/jeffreykentjr/sail/issues/139) |
+| Deferred future option | Kernel provers, Vermilion, Creusot, Prusti | [#131](https://github.com/jeffreykentjr/sail/issues/131), [#132](https://github.com/jeffreykentjr/sail/issues/132), [#133](https://github.com/jeffreykentjr/sail/issues/133), [#134](https://github.com/jeffreykentjr/sail/issues/134) |
+| Deferred future option | Sampled tier, certificates, cross-backend portfolios, Dafny | [#136](https://github.com/jeffreykentjr/sail/issues/136), [#138](https://github.com/jeffreykentjr/sail/issues/138), [#142](https://github.com/jeffreykentjr/sail/issues/142), [#145](https://github.com/jeffreykentjr/sail/issues/145) |
 
 ## Decisions to record
 

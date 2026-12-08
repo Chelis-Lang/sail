@@ -61,7 +61,7 @@ covers the same restore on a fresh runner with this commit's Sail.
 
 Before it drove the action, the workflow passed on four
 independent Ubuntu 24.04 runners using attested published Sail 0.1.0
-([hosted run](https://github.com/Chelis-Lang/sail/actions/runs/41381191209)).
+([hosted run](https://github.com/jeffreykentjr/sail/actions/runs/41381191209)).
 The managed fixture takes 11.69 s cold and 0.69 s after restore, with Current
 evidence and zero verifier invocations. The solver-only fixture records genuine
 hits for its own function, but takes 16.84 s after restore against 16.21 s cold;
@@ -80,7 +80,7 @@ releases that include `sail report` (0.3.0 and later):
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: Chelis-Lang/sail/action@v0.4.0
+      - uses: jeffreykentjr/sail/action@v0.4.0
 ```
 
 Without the action, for example with Sail 0.2.0, this workflow persists the solver replies for every project, and the Cargo
@@ -104,7 +104,7 @@ jobs:
       - name: Install Sail
         run: |
           TARGET=x86_64-unknown-linux-gnu
-          base="https://github.com/Chelis-Lang/sail/releases/download/v$SAIL_VERSION"
+          base="https://github.com/jeffreykentjr/sail/releases/download/v$SAIL_VERSION"
           curl -fLO "$base/sail-$SAIL_VERSION-$TARGET.tar.gz"
           curl -fLO "$base/sail-$SAIL_VERSION-$TARGET.tar.gz.sha256"
           sha256sum -c "sail-$SAIL_VERSION-$TARGET.tar.gz.sha256"
@@ -272,7 +272,7 @@ times, then the caches were restored into a fresh clone:
 So `target/`, `results/` and `projects/` all survive a new runner.
 
 ² Measured on main `f33da950` with and without the content-identity change
-([#428](https://github.com/Chelis-Lang/sail/pull/428)), same host type and
+([#428](https://github.com/jeffreykentjr/sail/pull/428)), same host type and
 method. The first run on a new runner reads every installed tool once, about
 0.15 s; later runs reuse a per-machine memo.
 
@@ -377,12 +377,12 @@ revision under trusted workflow control. Pin both action references below to
 the revision you reviewed.
 
 ```yaml
-- uses: Chelis-Lang/sail/action/temporal-cache@<revision>
+- uses: jeffreykentjr/sail/action/temporal-cache@<revision>
   with:
     mode: restore
     public-key: ${{ vars.SAIL_TEMPORAL_PUBLIC_KEY }}
 # Run the installed Sail shared runtime on your temporal job here.
-- uses: Chelis-Lang/sail/action/temporal-cache@<revision>
+- uses: jeffreykentjr/sail/action/temporal-cache@<revision>
   if: github.event_name == 'push' && github.ref == 'refs/heads/main'
   with:
     mode: save

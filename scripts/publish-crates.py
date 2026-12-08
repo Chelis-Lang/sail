@@ -91,7 +91,7 @@ def registry_version(name, version):
     # Every selected package has a validated sail-* name, hence length > 3.
     url = f"https://index.crates.io/{name[:2]}/{name[2:4]}/{name}"
     request = Request(url, headers={
-        "User-Agent": "sail-crate-publisher (https://github.com/Chelis-Lang/sail)",
+        "User-Agent": "sail-crate-publisher (https://github.com/jeffreykentjr/sail)",
         "Cache-Control": "no-cache",
     })
     for attempt in range(6):

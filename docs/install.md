@@ -6,7 +6,7 @@ Actual archive checks and their limits are recorded in the
 Sail currently supports Linux x86-64 with glibc 2.39 or newer (Ubuntu 24.04,
 for example), and Apple-silicon macOS. It ships its own Verus and pinned Z3.
 Your existing Verus installation is left alone. Sail is distributed as
-prebuilt archives on [GitHub releases](https://github.com/Chelis-Lang/sail/releases)
+prebuilt archives on [GitHub releases](https://github.com/jeffreykentjr/sail/releases)
 under the MIT licence. Stable `sail-solve 0.4.0` is also published to crates.io;
 its package and installation qualification is recorded in the
 [crate-publication gate](validation/crates-io.md). The native archives and
@@ -111,7 +111,7 @@ on `PATH`:
 ```sh
 VERSION=0.4.0                      # the release you are installing
 TARGET=x86_64-unknown-linux-gnu    # or aarch64-apple-darwin
-base="https://github.com/Chelis-Lang/sail/releases/download/v$VERSION"
+base="https://github.com/jeffreykentjr/sail/releases/download/v$VERSION"
 curl -fLO "$base/sail-$VERSION-$TARGET.tar.gz"
 curl -fLO "$base/sail-$VERSION-$TARGET.tar.gz.sha256"
 shasum -a 256 -c "sail-$VERSION-$TARGET.tar.gz.sha256"   # or: sha256sum -c
@@ -184,11 +184,11 @@ them off `vstd`, pass `--fwd-verus-args-to roots` before `--`, as with stock:
 The `.sha256` file comes from the same release as its archive, so it detects
 a damaged download but not a replaced one. Each release archive also carries
 a GitHub [artifact attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations)
-signed for `Chelis-Lang/sail`'s release workflow. To check a downloaded
+signed for `jeffreykentjr/sail`'s release workflow. To check a downloaded
 archive yourself, with GitHub CLI signed in:
 
 ```sh
-gh attestation verify sail-VERSION-TARGET.tar.gz --repo Chelis-Lang/sail
+gh attestation verify sail-VERSION-TARGET.tar.gz --repo jeffreykentjr/sail
 ```
 
 It must report a verified attestation for the archive's SHA-256. Check the

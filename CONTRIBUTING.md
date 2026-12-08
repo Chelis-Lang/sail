@@ -12,7 +12,7 @@ The issue tracker is open, and we welcome bug reports, feature requests, and que
 
 ## Forks
 
-This project is released under the MIT License. You are free to fork, modify, and redistribute it under the terms in [LICENSE](https://github.com/Chelis-Lang/sail/blob/main/LICENSE).
+This project is released under the MIT License. You are free to fork, modify, and redistribute it under the terms in [LICENSE](https://github.com/jeffreykentjr/sail/blob/main/LICENSE).
 
 ## Security
 

@@ -6,13 +6,13 @@ Current ordering follows the owner's 2026-11-19 decision, recorded in
 [ADR 0100](decisions/0100-mutation-first-roadmap.md). The latest stable release
 is **0.4.0** (2026-12-01), which brings Kani harnesses into Sail (owner
 checkpoint 2026-11-28, [ADR 0180](decisions/0180-kani-phase-scope.md)). Symbolic rechecks
-(`sail runtime symbolic-check`, [#805](https://github.com/Chelis-Lang/sail/issues/805))
+(`sail runtime symbolic-check`, [#805](https://github.com/jeffreykentjr/sail/issues/805))
 ship as a point release when D.I.V.E. 0.3 lands
-([milestone 17](https://github.com/Chelis-Lang/sail/milestone/17)).
+([milestone 17](https://github.com/jeffreykentjr/sail/milestone/17)).
 Verus mutation testing moves to v0.5.0.
 
 The active execution tracker is
-[#712](https://github.com/Chelis-Lang/sail/issues/712), superseding the
+[#712](https://github.com/jeffreykentjr/sail/issues/712), superseding the
 historical 0.2.0 handover #609. The owner's 2026-11-11 confirmation that the
 whole earlier v0.3.0 program was to be completed is superseded: unfinished
 pillars move to [later releases](#after-v040). The continuous #368
@@ -36,7 +36,7 @@ verification behavior and keeps D.I.V.E. 0.2.0.
 
 | Item | Gate | Tracker | State |
 |---|---|---|---|
-| Kani backend | Same per-check results as `cargo kani`; out-of-memory and timeouts never reported as success; warm unchanged rerun ≤1 s where receipts apply | [#135](https://github.com/Chelis-Lang/sail/issues/135) | Shipped in 0.4.0 ([Linux](validation/kani-native-qualification.md), [macOS](validation/kani-macos.md)); see the Kani table below |
+| Kani backend | Same per-check results as `cargo kani`; out-of-memory and timeouts never reported as success; warm unchanged rerun ≤1 s where receipts apply | [#135](https://github.com/jeffreykentjr/sail/issues/135) | Shipped in 0.4.0 ([Linux](validation/kani-native-qualification.md), [macOS](validation/kani-macos.md)); see the Kani table below |
 | Publication | Owner approves the exact final candidate | [Release record](validation/release-candidate.md) | Published 2026-12-01 |
 
 Unfinished groundwork on `main` (the mutation campaign model, profiling
@@ -56,13 +56,13 @@ Kani and keep their gates, drop rules and trackers for a later release.
 
 | Pillar | Gate | Tracker | State |
 |---|---|---|---|
-| Kani: receipts for proc-macro projects; macOS replay, two-crate and determinism rows | Warm unchanged ≤1 s on proc-macro projects; the open macOS rows of [the macOS record](validation/kani-macos.md#remaining-gates) | [#135](https://github.com/Chelis-Lang/sail/issues/135) | Open after v0.4.0 |
+| Kani: receipts for proc-macro projects; macOS replay, two-crate and determinism rows | Warm unchanged ≤1 s on proc-macro projects; the open macOS rows of [the macOS record](validation/kani-macos.md#remaining-gates) | [#135](https://github.com/jeffreykentjr/sail/issues/135) | Open after v0.4.0 |
 | Profiling and stability | Name costly quantifiers and unstable proofs from recorded sessions; no change to verdicts or plain `sail verify` bytes | [Health guide](proof-health.md) | Exact session-prefix, prefix-replay and quantifier-count groundwork merged. History, retention, the stability worker and `sail profile` are not merged |
 | Never slower than stock; cheaper changed proofs | Every measured row at or under stock on both platforms, or listed as a failed gate; lower cost for an edit in a large module | #158, #232, #558, #560, #288 | Named rows still slower; see the lanes below |
 | Reach | Simpler installation and an editor bridge | Installer, Binstall and LSP work on development branches | Not merged |
 | cvc5 and the SMT-LIB service | cvc5 in the supported SMT runtime with per-solver conformance and unchanged Z3 bytes | #137 | Development backend merged (#741), unadvertised; Mac qualification open |
 
-Later, v0.5.0 ([milestone 18](https://github.com/Chelis-Lang/sail/milestone/18)): Verus mutation testing (#140, #141, [#664](https://github.com/Chelis-Lang/sail/issues/664); [brief](design/verus-mutation-release.md)).
+Later, v0.5.0 ([milestone 18](https://github.com/jeffreykentjr/sail/milestone/18)): Verus mutation testing (#140, #141, [#664](https://github.com/jeffreykentjr/sail/issues/664); [brief](design/verus-mutation-release.md)).
 
 ## Performance and acceptance lanes
 
@@ -83,7 +83,7 @@ also benefits mutation campaigns.
 
 ## Backends: Kani, then solvers, Loom and Creusot
 
-Kani ([#135](https://github.com/Chelis-Lang/sail/issues/135)) is the v0.4.0
+Kani ([#135](https://github.com/jeffreykentjr/sail/issues/135)) is the v0.4.0
 headline ([ADR 0180](decisions/0180-kani-phase-scope.md), amending ADR 0174).
 The [design](design/kani-phase.md) gives the argument, the reuse layers, the
 correctness contract, the spike wave and the workstreams. The unadvertised

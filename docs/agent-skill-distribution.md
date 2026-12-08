@@ -9,7 +9,7 @@ does not require a Sail source checkout.
 Install it with:
 
 ```sh
-npx skills add Chelis-Lang/sail --skill sail-verification
+npx skills add jeffreykentjr/sail --skill sail-verification
 ```
 
 The skill does not install the Sail runtime. Use [installation](install.md) for

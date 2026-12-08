@@ -4,7 +4,7 @@ This staged core contains the cache data operations checked directly by stock
 Verus. The native memory tier, disk writer, daemon, cache format, solver keys and
 default verdict path keep their existing implementations. Native adoption is a
 separate change. The [acceptance design](evidence-acceptance-core.md) and its
-single [work tracker](https://github.com/Chelis-Lang/sail/issues/368) retain the
+single [work tracker](https://github.com/jeffreykentjr/sail/issues/368) retain the
 unfinished service proof.
 
 The seven modules own real Rust records and collections:

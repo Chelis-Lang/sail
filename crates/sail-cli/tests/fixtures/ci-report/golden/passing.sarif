@@ -22,7 +22,7 @@
       "results": [],
       "tool": {
         "driver": {
-          "informationUri": "https://github.com/Chelis-Lang/sail",
+          "informationUri": "https://github.com/jeffreykentjr/sail",
           "name": "sail",
           "rules": [],
           "version": "0.2.0"

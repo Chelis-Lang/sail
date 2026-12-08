@@ -36,7 +36,7 @@ release_python="${SAIL_RELEASE_PYTHON:-python3}"
 "$release_python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else "release tooling requires Python 3.12 or newer; set SAIL_RELEASE_PYTHON")'
 cd "$(dirname "$0")/.."
 
-repo="Chelis-Lang/sail"
+repo="jeffreykentjr/sail"
 die() { echo "release: $*" >&2; exit 1; }
 
 # The runtime variant directory a sail binary looks for beside itself

@@ -3,12 +3,12 @@ description: >-
   Verify a Verus project with Sail, cache its solver replies and proof
   receipts between runs, and report the result as a job summary, annotations
   and SARIF.
-author: Chelis-Lang
+author: Jeffrey Kent
 branding:
   icon: check-circle
   color: blue
 
-# Usage: uses: Chelis-Lang/sail/action@<tag>. The guide is docs/github-action.md.
+# Usage: uses: jeffreykentjr/sail/action@<tag>. The guide is docs/github-action.md.
 # The steps live in sail_action.py so they can be tested off GitHub
 # (scripts/test-github-action.py).
 

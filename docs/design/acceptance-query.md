@@ -4,7 +4,7 @@
 replay, publication and disk-envelope operations. The bounded simulations do
 not establish a whole-service origin or I/O theorem.** This component of the
 [evidence-acceptance design](evidence-acceptance-core.md) is tracked by
-[#346](https://github.com/Chelis-Lang/sail/issues/346). The source-sharing
+[#346](https://github.com/jeffreykentjr/sail/issues/346). The source-sharing
 boundary and dependency edges are recorded in [ADR 0079](../decisions/0079-source-shared-acceptance-refinements.md).
 Solver input and corpus sources are unchanged.
 

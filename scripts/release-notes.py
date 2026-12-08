@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REPO = 'Chelis-Lang/sail'
+REPO = 'jeffreykentjr/sail'
 NOTES_DIR = 'docs/release-notes'
 LINK = re.compile(r'(\]\()([^)\s]+)(\))')
 UNFINISHED = re.compile(r'placeholder|^> \*\*Draft\.\*\*', re.I | re.M)

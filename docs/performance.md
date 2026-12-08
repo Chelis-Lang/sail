@@ -48,7 +48,7 @@ the new versioned archives, fresh installation/replay controls and release
 gates. The exact rc.1 archives also preserve the original fifteen-edit and
 Anvil catalogue's 114 raw samples/platform and passing execution audits
 ([record](validation/release-expansion.md#recovered-incidental-edit-qualification)).
-This candidate was approved and [published as 0.2.0](https://github.com/Chelis-Lang/sail/releases/tag/v0.2.0).
+This candidate was approved and [published as 0.2.0](https://github.com/jeffreykentjr/sail/releases/tag/v0.2.0).
 
 The earlier [combined candidate record](validation/v020-performance.md) covers
 an earlier source and observer setup. The [broader evaluation](performance-evaluation.md)

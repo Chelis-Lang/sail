@@ -21,7 +21,7 @@ out="${2:?usage: ci/github-action-archive.sh E2E_BIN_TAR OUT_DIR}"
 target=x86_64-unknown-linux-gnu
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
 # In CI this is the repository the workflow runs in, under whichever owner.
-repository="${GITHUB_REPOSITORY:-Chelis-Lang/sail}"
+repository="${GITHUB_REPOSITORY:-jeffreykentjr/sail}"
 base="${SAIL_ACTION_BASE_RELEASE:-$(gh release list --repo "$repository" --exclude-drafts \
   --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')}"
 base="${base#v}"

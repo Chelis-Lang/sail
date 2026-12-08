@@ -122,7 +122,7 @@ class ArtifactTests(unittest.TestCase):
         self.assertTrue(artifact.asset_url(committed).startswith(
             "https://github.com/" + artifact.fork_repo() + "/releases/download/engine-runtime-"
             + committed["fork_commit"][:8] + "-"))
-        for field, value in [("repo", "Chelis-Lang/sail"), ("repo", "attacker/verus"),
+        for field, value in [("repo", "jeffreykentjr/sail"), ("repo", "attacker/verus"),
                              ("release_tag", "engine-runtime-00000000-linux"),
                              ("release_tag", "engine-runtime-" + committed["fork_commit"][:8] + "-linux/../x"),
                              ("asset", "../engine.tar.gz"), ("asset", "a?b=c")]:

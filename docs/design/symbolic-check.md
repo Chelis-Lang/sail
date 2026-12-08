@@ -3,8 +3,8 @@
 These commands are not part of the installed Sail 0.3.1 product and are not
 listed in `sail help runtime`. They need a Dive installation that carries the
 symbolic proof worker, which D.I.V.E. 0.2.0 does not ship. They become
-supported with D.I.V.E. 0.3 (Chelis-Lang/dive#1417, Sail
-[#805](https://github.com/Chelis-Lang/sail/issues/805)). Until then
+supported with D.I.V.E. 0.3 (jeffreykentjr/dive#1417, Sail
+[#805](https://github.com/jeffreykentjr/sail/issues/805)). Until then
 `sail runtime symbolic-check` still runs against a development Dive that
 provides the worker, and its tests run against fixture workers.
 
@@ -105,7 +105,7 @@ sweeps and checked all 323 transition obligations in the new process. Both
 paths used about 109 MiB peak RSS. On the original 20-client lock server,
 a request-guard edit took 0.354 s both ways. These are medians of three
 end-to-end runs on a dedicated Linux c7i.4xlarge.
-[Inputs, commands and individual results](https://github.com/Chelis-Lang/dive/blob/main/conformance/reports/perf/2026-11-21-named-property-proofs.json).
+[Inputs, commands and individual results](https://github.com/jeffreykentjr/dive/blob/main/conformance/reports/perf/2026-11-21-named-property-proofs.json).
 
 For expensive named-property transition checks, a compatible Dive installation
 can reuse individually authenticated closure obligations in a new Sail process.
@@ -114,7 +114,7 @@ session. Dive rebinds the edited modules, discharges Init and the property, and
 compares the lowered transition functions against the certified predicate.
 The ordinary unkeyed mode rechecks each image. Five-transaction KVS saved
 150 ms per restriction edit in a fresh process. TCommit's cheap images favored
-unkeyed verification. [Setup and trust boundary](https://github.com/Chelis-Lang/dive/blob/main/docs/user/symbolic.md#reuse-certified-action-obligations-in-another-process) · [Measured edit histories](../validation/temporal-reuse-s7.md#cross-process-action-closure-in-multi-module-models).
+unkeyed verification. [Setup and trust boundary](https://github.com/jeffreykentjr/dive/blob/main/docs/user/symbolic.md#reuse-certified-action-obligations-in-another-process) · [Measured edit histories](../validation/temporal-reuse-s7.md#cross-process-action-closure-in-multi-module-models).
 
 Use `--strategy finite-induction` to save or recheck a complete finite
 certificate from an installed Dive that supports this strategy. Sail keeps

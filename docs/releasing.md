@@ -11,7 +11,7 @@ Do not create
 a release branch, tag or draft merely because a sprint validation completes.
 
 Published releases are on the repository's
-[Releases](https://github.com/Chelis-Lang/sail/releases) page; the
+[Releases](https://github.com/jeffreykentjr/sail/releases) page; the
 [install guide](install.md) downloads, checks and installs them. The
 [release record](validation/release-candidate.md) binds the qualified
 artifacts of the current release and lists earlier candidates as history.
@@ -26,7 +26,7 @@ or change machine-local research mode. See the
 [compiler-boundary record](validation/vstd-compile-boundary.md).
 
 Sail ships prebuilt binaries for Linux and macOS as GitHub release assets on
-`Chelis-Lang/sail`. Each archive includes the repair engine runtime. The
+`jeffreykentjr/sail`. Each archive includes the repair engine runtime. The
 release script creates a **draft** and never publishes one; publishing is a
 separate step that follows a verified attestation of both archives.
 
@@ -155,12 +155,12 @@ build-provenance attestation, signed by the manual
 [`attest-release`](../.github/workflows/attest-release.yml) workflow. Given a
 release tag, the workflow downloads that release's archives, checks them
 against their `.sha256` files and attests each archive's SHA-256 for
-`Chelis-Lang/sail` with `actions/attest-build-provenance`. It builds,
+`jeffreykentjr/sail` with `actions/attest-build-provenance`. It builds,
 uploads and publishes nothing. The archives are still built locally, so the
 attestation binds each archive's digest to this repository's workflow run; it
 does not claim that GitHub built the archive. `scripts/install.py` and the
 [install guide](install.md#verify-provenance) verify it with
-`gh attestation verify ARCHIVE --repo Chelis-Lang/sail`.
+`gh attestation verify ARCHIVE --repo jeffreykentjr/sail`.
 
 The workflow runs against the **draft** release, before anything is
 published: its `contents: write` permission lets it read draft assets. The
@@ -442,7 +442,7 @@ install and then compares file stats (ADR 0043).
 ## Procedure
 
 Prerequisites: an Apple-silicon Mac with this repository, `gh` signed in with
-access to `Chelis-Lang/sail`, AWS credentials for `scripts/perf-host.sh`,
+access to `jeffreykentjr/sail`, AWS credentials for `scripts/perf-host.sh`,
 `rustup`, and the pinned stock Verus (`cargo xtask fetch-verus`, for
 qualifying the macOS runtime against it).
 
@@ -514,13 +514,13 @@ qualifying the macOS runtime against it).
 
      ```sh
      rev="$(git rev-parse vVERSION^{commit})"
-     curl -fsSL "https://codeload.github.com/Chelis-Lang/sail/tar.gz/$rev" | sha256sum
+     curl -fsSL "https://codeload.github.com/jeffreykentjr/sail/tar.gz/$rev" | sha256sum
      ```
 
      These ship with every release under its approval; no separate site
      approval is needed.
    - Check that the repository homepage
-     (`gh repo view Chelis-Lang/sail --json homepageUrl`) and the README's
+     (`gh repo view jeffreykentjr/sail --json homepageUrl`) and the README's
      book link serve the new release's book.
    - Re-export the skill's registry bundles from the tagged source and
      record their source commit, per
@@ -583,14 +583,14 @@ qualifying the macOS runtime against it).
    verification says, and one `sail repair-check` through the engine to be
    accepted, with no engine fault.
 6. Wait for the `attest-release` run against the draft to succeed (start it
-   with `gh workflow run attest-release.yml --repo Chelis-Lang/sail -f
+   with `gh workflow run attest-release.yml --repo jeffreykentjr/sail -f
    tag=vVERSION` if the script did not), then verify both archives:
 
    ```sh
    gh attestation verify dist/sail-VERSION-x86_64-unknown-linux-gnu.tar.gz \
-     --repo Chelis-Lang/sail
+     --repo jeffreykentjr/sail
    gh attestation verify dist/sail-VERSION-aarch64-apple-darwin.tar.gz \
-     --repo Chelis-Lang/sail
+     --repo jeffreykentjr/sail
    ```
 
    Record the run id and both results in the
@@ -599,7 +599,7 @@ qualifying the macOS runtime against it).
    qualification results, user-visible changes and unresolved limitations.
    Stop before final publication. Both successful qualification and explicit
    owner approval of that candidate are required. After approval, publish the
-   draft (`gh release edit vVERSION --repo Chelis-Lang/sail --draft=false`).
+   draft (`gh release edit vVERSION --repo jeffreykentjr/sail --draft=false`).
    A failed or missing attestation blocks publication; fix it on the draft.
    The published release triggers its matching crate upload. General permission
    to prepare candidates or maintain crate publishing does not replace this

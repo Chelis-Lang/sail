@@ -4,7 +4,7 @@ Status: checkpoint passed on 2026-11-28; building. Every gating spike passed: [S
 
 This document covers first-class Kani support, where it sits against other backends and solvers, and when neutral spec frontends come back. Kani on Sail is a large performance opportunity with a narrower shape than "cache Kani as Sail caches Verus": it says where the gain is, where it is not, and what is measured before building.
 
-Sources: this repository, the D.I.V.E. repository, the `feat/v030-kani-cli` and `spike/v030-kani` branches, the pilot record on [#135](https://github.com/Chelis-Lang/sail/issues/135), Kani 0.68.0 source and issues, and the Kani ASE 2026 (arXiv 2607.01504) and verify-rust-std NFM 2026 (arXiv 2606.17374) papers.
+Sources: this repository, the D.I.V.E. repository, the `feat/v030-kani-cli` and `spike/v030-kani` branches, the pilot record on [#135](https://github.com/jeffreykentjr/sail/issues/135), Kani 0.68.0 source and issues, and the Kani ASE 2026 (arXiv 2607.01504) and verify-rust-std NFM 2026 (arXiv 2606.17374) papers.
 
 ## 1. How Kani works
 

@@ -1,7 +1,7 @@
 # Acceptance proof work and PR findings
 
 The [design](evidence-acceptance-core.md) defines the unfinished acceptance
-proof. [Issue 368](https://github.com/Chelis-Lang/sail/issues/368) is its single
+proof. [Issue 368](https://github.com/jeffreykentjr/sail/issues/368) is its single
 GitHub work tracker. The component obligations remain in the design and
 [production refinement guide](acceptance-production-refinements.md); separate tickets
 are not needed for each unfinished component.
@@ -21,15 +21,15 @@ registered proof programs.
 
 | Issue | Reported main behavior | Current status |
 |---|---|---|
-| [419](https://github.com/Chelis-Lang/sail/issues/419) | Explicit environment validation resamples ambient configuration homes | Fixed by merged PR 542; issue closed |
-| [432](https://github.com/Chelis-Lang/sail/issues/432) | Source tokenization repeatedly copies the remaining input | Fixed by merged PR 542; issue closed |
-| [435](https://github.com/Chelis-Lang/sail/issues/435) | Compiler-visible Sail settings can differ from plain Verus | Owner accepts the bounded integration exception in ADR 0088 / PR 550; no private transport is selected |
-| [475](https://github.com/Chelis-Lang/sail/issues/475) | Prepared checkouts share Cargo target fingerprints | Fixed by merged PR 542; issue closed |
-| [477](https://github.com/Chelis-Lang/sail/issues/477) | Bounded failure capture selects old command files before producer evidence | Fixed by merged PR 545; issue closed. Collector acceptance does not reproduce the separate original intermittent replay failure |
-| [514](https://github.com/Chelis-Lang/sail/issues/514) | The source guard mistakes a `.union(` expression for a declaration | Fixed by merged PR 542; issue closed |
-| [532](https://github.com/Chelis-Lang/sail/issues/532) | The reviewed proof-import lexer excludes identifier digits | Fixed by merged PR 542; issue closed |
-| [537](https://github.com/Chelis-Lang/sail/issues/537) | Control admission permits a proof-only false assertion with unchanged native behavior | Fixed by merged PR 542; issue closed |
-| [540](https://github.com/Chelis-Lang/sail/issues/540) | Full local E2E leaks generated-file source into a stock oracle without its build script | Fixed by merged PR 542; issue closed |
+| [419](https://github.com/jeffreykentjr/sail/issues/419) | Explicit environment validation resamples ambient configuration homes | Fixed by merged PR 542; issue closed |
+| [432](https://github.com/jeffreykentjr/sail/issues/432) | Source tokenization repeatedly copies the remaining input | Fixed by merged PR 542; issue closed |
+| [435](https://github.com/jeffreykentjr/sail/issues/435) | Compiler-visible Sail settings can differ from plain Verus | Owner accepts the bounded integration exception in ADR 0088 / PR 550; no private transport is selected |
+| [475](https://github.com/jeffreykentjr/sail/issues/475) | Prepared checkouts share Cargo target fingerprints | Fixed by merged PR 542; issue closed |
+| [477](https://github.com/jeffreykentjr/sail/issues/477) | Bounded failure capture selects old command files before producer evidence | Fixed by merged PR 545; issue closed. Collector acceptance does not reproduce the separate original intermittent replay failure |
+| [514](https://github.com/jeffreykentjr/sail/issues/514) | The source guard mistakes a `.union(` expression for a declaration | Fixed by merged PR 542; issue closed |
+| [532](https://github.com/jeffreykentjr/sail/issues/532) | The reviewed proof-import lexer excludes identifier digits | Fixed by merged PR 542; issue closed |
+| [537](https://github.com/jeffreykentjr/sail/issues/537) | Control admission permits a proof-only false assertion with unchanged native behavior | Fixed by merged PR 542; issue closed |
+| [540](https://github.com/jeffreykentjr/sail/issues/540) | Full local E2E leaks generated-file source into a stock oracle without its build script | Fixed by merged PR 542; issue closed |
 
 The 514/532 probes extend otherwise-supported source/import syntax; main's
 existing 25 captured programs do not contain those cases. Issue 537 has an

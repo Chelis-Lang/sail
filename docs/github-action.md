@@ -11,7 +11,7 @@ the exit code of `sail verify`. The action does not change a verdict:
 24.04 runners: on every pull request, the optional `GitHub Action (cold)`
 and `GitHub Action (restored)` jobs in [CI](../.github/workflows/ci.yml)
 run it on [a small fixture](../ci/github-action-fixture). In
-[run 42801635198](https://github.com/Chelis-Lang/sail/actions/runs/42801635198),
+[run 42801635198](https://github.com/jeffreykentjr/sail/actions/runs/42801635198),
 the cold job verified the fixture in 47.4 s, vstd included. A fresh runner
 then restored the exact cache keys and verified in 0.9 s, reusing 2 targets
 from receipts with no verifier run. A broken lemma then failed the action
@@ -20,7 +20,7 @@ located the error. That test installs
 the current commit's Sail, not a published release. Sail 0.2.0 does not have
 `sail report`, and the action stops with an error when it finds a Sail
 without it. The first release the action works with is 0.3.0. Its default `sail-version` is the
-release it ships with, so `uses: Chelis-Lang/sail/action@v0.4.0` installs
+release it ships with, so `uses: jeffreykentjr/sail/action@v0.4.0` installs
 Sail 0.4.0.
 
 ## Usage
@@ -40,13 +40,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # per-file commit times; see restore-mtime
-      - uses: Chelis-Lang/sail/action@v0.4.0
+      - uses: jeffreykentjr/sail/action@v0.4.0
         with:
           args: --lib
 ```
 
 The action lives in the `action/` directory of the Sail repository, so the
-reference is `Chelis-Lang/sail/action@<tag>`. GitHub Marketplace lists
+reference is `jeffreykentjr/sail/action@<tag>`. GitHub Marketplace lists
 only actions whose `action.yml` is at the repository root, so this action
 is not listed there. Pin a release tag, or a commit SHA for an immutable
 reference.
@@ -208,7 +208,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: Chelis-Lang/sail/action@v0.4.0
+      - uses: jeffreykentjr/sail/action@v0.4.0
         with:
           baseline-branch: main
 ```
@@ -229,7 +229,7 @@ permissions:
 
     steps:
       - uses: actions/checkout@v4
-      - uses: Chelis-Lang/sail/action@v0.4.0
+      - uses: jeffreykentjr/sail/action@v0.4.0
         with:
           upload-sarif: true
 ```
