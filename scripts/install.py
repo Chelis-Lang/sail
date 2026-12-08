@@ -16,7 +16,10 @@ import tempfile
 import urllib.request
 import urllib.error
 
-REPOSITORY = "Chelis-Lang/sail"
+# The repository moved from the second name to the first. Archives released
+# before the move are attested for the old name, later ones for the new, so
+# both are accepted: the current name first, then the former one.
+REPOSITORIES = ("jeffreykentjr/sail", "Chelis-Lang/sail")
 
 
 def target():
@@ -35,22 +38,31 @@ def download(version, name, directory):
     if shutil.which("gh") and subprocess.run(
         ["gh", "auth", "status"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     ).returncode == 0:
-        subprocess.run(["gh", "release", "download", "v" + version, "--repo", REPOSITORY,
-                        "--pattern", name, "--pattern", name + ".sha256",
-                        "--dir", str(directory)], check=True)
+        for repository in REPOSITORIES:
+            last = repository == REPOSITORIES[-1]
+            # Only the last repository's failure is the user's to read.
+            result = subprocess.run(["gh", "release", "download", "v" + version, "--repo", repository,
+                                     "--pattern", name, "--pattern", name + ".sha256",
+                                     "--dir", str(directory)],
+                                    stderr=None if last else subprocess.DEVNULL, check=last)
+            if result.returncode == 0:
+                break
     else:
-        base = "https://github.com/" + REPOSITORY + "/releases/download/v" + version + "/"
-        for filename in (name, name + ".sha256"):
+        for repository in REPOSITORIES:
+            base = "https://github.com/" + repository + "/releases/download/v" + version + "/"
             try:
-                with urllib.request.urlopen(base + filename, timeout=60) as response:
-                    with (directory / filename).open("wb") as output:
-                        shutil.copyfileobj(response, output)
+                for filename in (name, name + ".sha256"):
+                    with urllib.request.urlopen(base + filename, timeout=60) as response:
+                        with (directory / filename).open("wb") as output:
+                            shutil.copyfileobj(response, output)
+                break
             except urllib.error.HTTPError as error:
-                if error.code in (401, 403, 404):
+                if error.code not in (401, 403, 404):
+                    raise
+                if repository == REPOSITORIES[-1]:
                     raise ValueError("cannot download the selected version; check that it exists. "
                                      "Unpublished drafts require authenticated GitHub CLI (`gh auth login`), "
                                      "or use --archive with a downloaded archive and checksum") from error
-                raise
     return directory / name
 
 
@@ -80,7 +92,8 @@ def gh_attestation_available():
 
 
 def attest(archive, required=False):
-    """Check the archive's build-provenance attestation from this repository.
+    """Check the archive's build-provenance attestation from this repository,
+    under its current name or its former one.
 
     The adjacent checksum comes from the same release as the archive, so it
     detects corruption only. The attestation is signed for this repository's
@@ -97,13 +110,16 @@ def attest(archive, required=False):
               "comes from the same release, is checked. See the install guide to verify "
               "provenance, or pass --require-attestation.", file=sys.stderr)
         return False
-    result = subprocess.run([gh, "attestation", "verify", str(archive), "--repo", REPOSITORY],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if result.returncode != 0:
-        raise ValueError("archive attestation does not verify for " + REPOSITORY
-                         + "; nothing installed:\n" + result.stdout.strip())
-    print("Verified build-provenance attestation for " + archive.name + " from " + REPOSITORY)
-    return True
+    failures = []
+    for repository in REPOSITORIES:
+        result = subprocess.run([gh, "attestation", "verify", str(archive), "--repo", repository],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if result.returncode == 0:
+            print("Verified build-provenance attestation for " + archive.name + " from " + repository)
+            return True
+        failures.append(repository + ":\n" + result.stdout.strip())
+    raise ValueError("archive attestation does not verify for " + " or ".join(REPOSITORIES)
+                     + "; nothing installed:\n" + "\n".join(failures))
 
 
 def unpack(archive, destination, name):

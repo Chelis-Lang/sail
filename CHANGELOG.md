@@ -5,6 +5,10 @@ semantic versioning once the API is published.
 
 ## Unreleased
 
+### Changed
+
+- The installer and the GitHub Action accept a release archive attested for either `jeffreykentjr/sail` or `Chelis-Lang/sail`, and download from whichever name serves the release, so released archives keep installing when the repository moves to `jeffreykentjr/sail`.
+
 ### Planned with D.I.V.E. 0.3 (#805)
 
 These symbolic-check features need D.I.V.E.'s symbolic worker, which D.I.V.E.
