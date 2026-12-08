@@ -53,7 +53,7 @@ separate approval of the exact final release candidate. The charter's appendix r
   tracked in `docs/verus-issues/`.
 - **Where agents may file.** Agents may open issues, PRs and comments only in
   this line of work's repositories: `jeffreykentjr/sail`, the Verus fork
-  `Chelis-Lang/verus` and `Chelis-Lang/dive` (D.I.V.E.). Never in upstream
+  `Chelis-Lang/verus` and `jeffreykentjr/dive` (D.I.V.E.). Never in upstream
   Verus, Z3, corpus projects or any other repository.
   Record upstream problems locally (`docs/verus-issues/`). Whether to report
   upstream is a human decision.

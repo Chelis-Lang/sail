@@ -28,7 +28,7 @@ pub(super) fn require_release(dive: &Path, code: u8, output: &[u8]) -> Result<()
     Err(format!(
         "error[SAIL6103]: {} reports {found}, but this sail reads dive {expected} reports; \
          install the matching release with `cargo install dive-cli --locked --version {expected}` \
-         or from https://github.com/Chelis-Lang/dive/releases/tag/v{expected}",
+         or from https://github.com/jeffreykentjr/dive/releases/tag/v{expected}",
         dive.display()
     ))
 }
