@@ -120,6 +120,14 @@ opt-level = 3
 [profile.test.package.curve25519-dalek]
 opt-level = 3
 
+# The runtime re-hashes the solver executable around every query; unoptimized
+# SHA-256 made that the dominant cost of the real-solver tests (#837).
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.test.package.sha2]
+opt-level = 3
+
 [profile.release]
 debug = "line-tables-only"
 
