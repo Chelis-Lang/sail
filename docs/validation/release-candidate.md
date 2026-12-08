@@ -1,15 +1,14 @@
 # Release-candidate validation
 
-**Current status:** [Sail 0.4.0 is published](https://github.com/Chelis-Lang/sail/releases/tag/v0.4.0)
-(tag `v0.4.0`, `1f5301bf`, 2026-12-01). It has both attested native archives
+**Current status:** [Sail 0.4.1 is published](https://github.com/jeffreykentjr/sail/releases/tag/v0.4.1)
+(tag `v0.4.1`, `ffea052d`, 2026-12-08). It has both attested native archives
 and seventeen matching crates.io packages, and it links D.I.V.E. 0.2.0 from
-crates.io. The owner approved this exact candidate before publication. Earlier
-releases below keep their original sources and scope.
+crates.io. It is 0.4.0 at the repository's new address, published under the
+owner's approval of a point release once its gates passed. Earlier releases
+below keep their original sources and scope.
 
-Sail 0.4.1 is a qualified candidate (`ffea052d`): both archives are built,
-attested and verified on the draft release, and publication is pending.
+## 0.4.1 release
 
-## 0.4.1 candidate
 
 Sail 0.4.1 is 0.4.0 at the repository's new address, `jeffreykentjr/sail`,
 with no runtime changes. Both archives were built from `ffea052d`. Linux was
@@ -43,6 +42,15 @@ the Mac (clippy clean, 1740 tests, none failed) and
   archive from the draft and report `sail 0.4.1`. The same installer
   installs 0.4.0, which the installer tagged `v0.4.0` now refuses
   (`SAIL4215`: its attestation check names only `Chelis-Lang/sail`).
+- Immediately before publication, the release assets matched these
+  checksums, and `gh attestation verify` succeeded for both archives again.
+- [Crate publication run 48139629772](https://github.com/jeffreykentjr/sail/actions/runs/48139629772)
+  passes from the tag. All seventeen packages are on crates.io at 0.4.1.
+  `cargo +1.99.1 install sail-solve --version 0.4.1 --locked`, run into a
+  fresh root with an empty Cargo home and a minimal environment, resolves
+  `dive-api` and `dive-ir` 0.2.0 from crates.io and installs `sail`,
+  `sail-kani-supervise`, `sail-runtime-worker` and `sail-solve-z3`. The
+  installed `sail --version` prints `sail 0.4.1`.
 - D.I.V.E. is unchanged at 0.2.0.
 
 ## 0.4.0 release

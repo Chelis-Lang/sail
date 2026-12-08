@@ -57,10 +57,11 @@ reviews. A submission acknowledgement is not a published listing. A listing is
 not evidence that users completed verification successfully. Record these
 outcomes separately; use install counts only where the service exposes them.
 
-The canonical package describes the published Sail `0.4.0` workflows. The
-Sail 0.4.0 exports use the tagged source `v0.4.0`,
-`1f5301bff399d3eb46ddfb314b2e78cfd51fc58a`; the skill metadata version remains
+The canonical package describes the published Sail `0.4.1` workflows. The
+Sail 0.4.1 export uses the tagged source `v0.4.1`,
+`ffea052d2cd19b37aad81d62c2e9270d819cec7d`; the skill metadata version remains
 `1.0.0`. Registry wrapper versions are independent of both versions. The Sail
+0.4.0 exports used `1f5301bff399d3eb46ddfb314b2e78cfd51fc58a`; the Sail
 0.3.1 exports used `f01027f6c05896be487cd2e3630c20e6db489605`; earlier exports
 used `d8e6c3407d8194a6c39f25353364fe0eba52ea7e`.
 
@@ -72,8 +73,8 @@ requirements can change; verify the current flow before sending anything.
 
 | Channel | Route and fit | Checked disposition |
 | --- | --- | --- |
-| [ClawHub](https://docs.openclaw.ai/clawhub) | Versioned folder upload with source provenance | `1.2.0` from `1f5301bf` public and clean; owner-scoped install matches source |
-| [Tessl](https://tessl.io/registry/jeffreykent/sail-verification) | Versioned hosted package | Wrapper `1.2.0` from `1f5301bf`; clean install matches source |
+| [ClawHub](https://docs.openclaw.ai/clawhub) | Versioned folder upload with source provenance | `1.2.0` from `1f5301bf` public and clean; `1.3.0` from `ffea052d` submitted, scans pending |
+| [Tessl](https://tessl.io/registry/jeffreykent/sail-verification) | Versioned hosted package | Wrapper `1.2.0` from `1f5301bf`; not refreshed for 0.4.1 |
 | [Agent Skill Hub](https://doc.agentskillhub.dev/guide/publishing) | Public GitHub import and source refresh API | Service shut down; the refresh endpoint returns an error |
 | [skills.sh](https://www.skills.sh/docs/faq) | Public GitHub installation; genuine aggregate installs drive discovery | Clean GitHub install passed; owner-filtered search still returns no result |
 | [Skillstore](https://skillstore.io/submit) | Anonymous skill-folder submission and automated review | Original listing is public; updated-source submission is in review |
@@ -97,6 +98,17 @@ silently create accounts or buy promotion. A challenged or failed request does
 not establish that a skill is absent from an index.
 
 ## Listing state
+
+Sail 0.4.1 refresh, from `ffea052d`. The skill now links
+`jeffreykentjr/sail` and names `jeffreykentjr/sail/action@v0.4.1`:
+
+- **ClawHub:** CLI `0.25.0` submitted `1.3.0` with source repository
+  `jeffreykentjr/sail`, commit, ref `v0.4.1` and path flags. The service
+  accepted it pending its scans; `1.2.0` stays the public version until they
+  finish.
+- **Tessl:** not refreshed. The CLI on the release machine is signed out, and
+  signing in is the owner's step. The hosted wrapper is still `1.2.0` from
+  `1f5301bf`, which names the old repository.
 
 Sail 0.4.0 refresh, from `1f5301bf`:
 
