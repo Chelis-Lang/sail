@@ -6,6 +6,45 @@ and seventeen matching crates.io packages, and it links D.I.V.E. 0.2.0 from
 crates.io. The owner approved this exact candidate before publication. Earlier
 releases below keep their original sources and scope.
 
+Sail 0.4.1 is a qualified candidate (`ffea052d`): both archives are built,
+attested and verified on the draft release, and publication is pending.
+
+## 0.4.1 candidate
+
+Sail 0.4.1 is 0.4.0 at the repository's new address, `jeffreykentjr/sail`,
+with no runtime changes. Both archives were built from `ffea052d`. Linux was
+built on a local x86-64 host inside the CI image
+`sail-ci:6c19f5c8d397b61c-core`. macOS was built on EC2 mac2.metal
+(eu-west-1, macOS 27.2.1) with the pinned Sail toolchain and the verifier's
+minimal `1.99.1` plus `rust-src`; no US region had Mac capacity.
+`scripts/release.sh package` assembled the four assets on the Mac, and
+`THIRD-PARTY-NOTICES` was current on both platforms. Before the version PR
+(#876), `ci/run.sh gate` passed in the CI image, `ci/run.sh host` passed on
+the Mac (clippy clean, 1740 tests, none failed) and
+`publish-crates.py --dry-run` passed for 17 packages.
+
+| Archive | Bytes | SHA-256 |
+|---|---:|---|
+| `sail-0.4.1-x86_64-unknown-linux-gnu.tar.gz` | 78,282,056 | `9eff4c6696f15f8633a4c3272e7b1b301820ef64dca2a77c20e7cf3434ddc8cc` |
+| `sail-0.4.1-aarch64-apple-darwin.tar.gz` | 74,271,881 | `e8922ad27339ed9c150ebdba13f5d8ead8472480e5065b8464a4f5745dff9cfa` |
+
+- Both staged trees pass the stage self-check: `sail --version` and `sail mcp`
+  report `0.4.1`, and `sail engine status` selects the bundled engine.
+- `scripts/release-smoke.sh` passes on both: Linux in a fresh Ubuntu 24.04
+  container and macOS in a fresh directory, each with only rustup, `1.99.1`
+  and `rust-src` and no `cargo-verus`. Both serve the shipped vstd proof on
+  the first verify and accept `repair-check` through the bundled engine.
+- [Attestation run 48135490912](https://github.com/jeffreykentjr/sail/actions/runs/48135490912)
+  passes against the draft, and
+  `gh attestation verify --repo jeffreykentjr/sail` succeeds for both
+  archives. The draft's downloaded assets match these checksums.
+- The candidate's `scripts/install.py --version 0.4.1 --require-attestation`
+  and the action's install step with its default version install the Linux
+  archive from the draft and report `sail 0.4.1`. The same installer
+  installs 0.4.0, which the installer tagged `v0.4.0` now refuses
+  (`SAIL4215`: its attestation check names only `Chelis-Lang/sail`).
+- D.I.V.E. is unchanged at 0.2.0.
+
 ## 0.4.0 release
 
 Both archives were built from `1f5301bf`. Linux was built on a native
