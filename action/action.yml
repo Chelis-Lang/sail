@@ -3,7 +3,7 @@ description: >-
   Verify a Verus project with Sail, cache its solver replies and proof
   receipts between runs, and report the result as a job summary, annotations
   and SARIF.
-author: Chelis-Lang
+author: Jeffrey Kent
 branding:
   icon: check-circle
   color: blue
