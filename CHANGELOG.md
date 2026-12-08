@@ -5,10 +5,6 @@ semantic versioning once the API is published.
 
 ## Unreleased
 
-### Changed
-
-- The installer and the GitHub Action accept a release archive attested for either `jeffreykentjr/sail` or `Chelis-Lang/sail`, and download from whichever name serves the release, so released archives keep installing when the repository moves to `jeffreykentjr/sail`.
-
 ### Planned with D.I.V.E. 0.3 (#805)
 
 These symbolic-check features need D.I.V.E.'s symbolic worker, which D.I.V.E.
@@ -22,6 +18,20 @@ until it ships with D.I.V.E. 0.3.
 - `sail runtime symbolic-check --strategy occupancy` can recheck [portable population predicates](docs/design/symbolic-check.md#recheck-finite-safety-properties-with-a-portable-predicate) across source edits and preserve exact counts on a fresh search.
 - `sail runtime symbolic-check --strategy finite-induction` can carry a complete bounded safety certificate into a fresh session.
 - Recheck finite safety models across processes with `sail runtime symbolic-check` and a Dive installation supporting symbolic predicate transfer. Each receiving process proves the candidate against its current model.
+
+## 0.4.1
+
+Sail 0.4.1 follows the repository's move to
+[`jeffreykentjr/sail`](https://github.com/jeffreykentjr/sail). It has no new
+features: verification behavior, output and D.I.V.E. 0.2.0 are the same as in
+0.4.0. See the [release notes](docs/release-notes/0.4.1.md).
+
+- The GitHub Action is now `jeffreykentjr/sail/action@v0.4.1`. GitHub does not redirect `uses:` after a repository moves, and the installer inside the `v0.3.0` and `v0.4.0` actions checks attestations under the old name only, so workflows that use `Chelis-Lang/sail/action` must change this line.
+- The installer and the GitHub Action accept a release archive attested for either `jeffreykentjr/sail` or `Chelis-Lang/sail`, and download from whichever name serves the release. Every released archive, 0.1.0 to 0.4.0, is also attested under the new name: verify with `gh attestation verify ARCHIVE --repo jeffreykentjr/sail`.
+- Crate metadata, documentation and the consumer skill link to `jeffreykentjr/sail` and `jeffreykentjr/dive`.
+- Update `serde_json` to 1.0.157 for [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) and [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html), and move off the yanked `pin-project-lite` 0.2.17.
+- `LICENSE` and every crate licence name Jeffrey Kent as the copyright holder; the licence stays MIT. The `sail-dive` crate now carries its licence file.
+- The quickstart installs the current release instead of 0.3.0 ([#870](https://github.com/jeffreykentjr/sail/issues/870)).
 
 ## 0.4.0
 
