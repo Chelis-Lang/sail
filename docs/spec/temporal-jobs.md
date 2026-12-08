@@ -208,7 +208,7 @@ source.
 > 0.3.1. It needs a Dive installation that carries the symbolic proof worker,
 > which D.I.V.E. 0.2.0 does not ship; see
 > [symbolic rechecks](../design/symbolic-check.md) and
-> [#805](https://github.com/Chelis-Lang/sail/issues/805).
+> [#805](https://github.com/jeffreykentjr/sail/issues/805).
 
 The local `sail runtime symbolic-check` command owns a separate working
 directory and a named external Dive, selected by the caller. Proof rows have

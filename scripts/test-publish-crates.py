@@ -170,7 +170,7 @@ class ReleaseSourceControls(unittest.TestCase):
             output = Path(directory) / "output"
             environment = {
                 "SAIL_RELEASE_TAG": self.tag, "GITHUB_EVENT_NAME": event,
-                "GITHUB_SHA": self.sha, "GITHUB_REPOSITORY": "Chelis-Lang/sail",
+                "GITHUB_SHA": self.sha, "GITHUB_REPOSITORY": "jeffreykentjr/sail",
                 "GITHUB_OUTPUT": str(output),
             }
             if commit is not None:
@@ -189,7 +189,7 @@ class ReleaseSourceControls(unittest.TestCase):
     def test_release_uses_event_commit_and_ignores_dispatch_input(self):
         self.assertEqual(self.resolve(commit=self.other), "sha=" + self.sha + "\n")
         self.assertEqual(self.requests.call_args_list[1].args[0][-1],
-                         "repos/Chelis-Lang/sail/git/ref/tags/" + self.tag)
+                         "repos/jeffreykentjr/sail/git/ref/tags/" + self.tag)
 
     def test_dispatch_requires_matching_explicit_qualified_commit(self):
         self.assertEqual(self.resolve(event="workflow_dispatch", commit=self.sha), "sha=" + self.sha + "\n")

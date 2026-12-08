@@ -286,14 +286,14 @@ mod tests {
     #[test]
     fn parses_common_remote_forms() {
         for url in [
-            "https://github.com/Chelis-Lang/sail.git",
-            "https://github.com/Chelis-Lang/sail",
-            "git@github.com:Chelis-Lang/sail.git",
-            "ssh://git@github.com/Chelis-Lang/sail.git",
+            "https://github.com/jeffreykentjr/sail.git",
+            "https://github.com/jeffreykentjr/sail",
+            "git@github.com:jeffreykentjr/sail.git",
+            "ssh://git@github.com/jeffreykentjr/sail.git",
         ] {
             assert_eq!(
                 parse_github_slug(url).as_deref(),
-                Some("Chelis-Lang/sail"),
+                Some("jeffreykentjr/sail"),
                 "{url}"
             );
         }

@@ -110,7 +110,7 @@ def validate_assembly(snapshots: dict[str, bytes]) -> None:
     # Publication changes metadata only: the assembly still has one exact
     # package shape, inherited compiler settings and no extra Cargo controls.
     publication = {"publish": ["crates-io"], "readme": "README.md",
-        "homepage": "https://github.com/Chelis-Lang/sail"}
+        "homepage": "https://github.com/jeffreykentjr/sail"}
     require(set(package) == {"name", "description", "version", "edition", "rust-version", "publish", "license", "repository", "readme", "homepage"}
         and package["name"] == "sail-acceptance"
         and all(package[key] == value for key, value in publication.items())

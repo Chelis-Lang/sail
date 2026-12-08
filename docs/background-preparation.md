@@ -45,7 +45,7 @@ start, while the call waits for it on the target lock. Killing it partway would
 leave the compiler target without its build-script records, so the call itself
 would rebuild every dependency, vstd included, and instant revert could not
 apply to what that call compiled
-([#595](https://github.com/Chelis-Lang/sail/issues/595)). A preparation that
+([#595](https://github.com/jeffreykentjr/sail/issues/595)). A preparation that
 started just before your edit verifies the edited source, and the call then
 reuses that work. A preparation that ends without a Current result can still
 leave the target without those records, so the next call rebuilds the same way

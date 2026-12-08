@@ -23,7 +23,7 @@ class ReleaseNotes(unittest.TestCase):
                        '[install](../install.md#linux), [ADR](../decisions/0001-x.md), '
                        '[web](https://example.com/a) and [here](#top).\n')
             text = notes.body('9.8.7', root=root, commit='abc123')
-            base = 'https://github.com/Chelis-Lang/sail/blob/v9.8.7/'
+            base = 'https://github.com/jeffreykentjr/sail/blob/v9.8.7/'
             self.assertTrue(text.startswith('# Sail 9.8.7\n'))
             self.assertIn(f'[changelog]({base}CHANGELOG.md)', text)
             self.assertIn(f'[install]({base}docs/install.md#linux)', text)

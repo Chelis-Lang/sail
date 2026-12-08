@@ -20,7 +20,7 @@ surfaces listed below may compile different inputs under Sail and plain
 Cargo-Verus, with corresponding verdict or diagnostic differences. This is an
 accepted equivalence limit, rather than a private-transport implementation.
 See [ADR 0088](decisions/0088-compiler-visible-integration-settings.md) and
-[#435](https://github.com/Chelis-Lang/sail/issues/435).
+[#435](https://github.com/jeffreykentjr/sail/issues/435).
 
 - Solver routing: `VERUS_Z3_PATH`, `SAIL_Z3_PATH`, `SAIL_SOLVER_MODE`,
   `SAIL_DAEMON_SOCKET`, and `SAIL_PROVENANCE_DIR` when active.

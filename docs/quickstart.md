@@ -86,7 +86,7 @@ claude mcp add --transport stdio --scope project sail -- sail mcp
 Restart Claude Code to load the configuration, and check `claude mcp list` for a
 connected Sail server. Other clients can launch `sail mcp` on stdio; see the [MCP
 reference](mcp.md). The [agent
-skill](https://raw.githubusercontent.com/Chelis-Lang/sail/main/skills/sail-verification/SKILL.md)
+skill](https://raw.githubusercontent.com/jeffreykentjr/sail/main/skills/sail-verification/SKILL.md)
 teaches the verification and SMT workflows.
 
 Change `4` to `5` again, then ask the agent to verify the file, explain the failure,

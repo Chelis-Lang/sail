@@ -111,7 +111,7 @@ how Cargo resolved that closure (package versions, enabled features and
 edges), the workspace's `[profile]` table, the closure's own bytes, the
 `rust-toolchain` files and the Cargo configuration, but not the bytes of the
 workspace `Cargo.toml` and `Cargo.lock`
-([#177](https://github.com/Chelis-Lang/sail/issues/177)). Adding a
+([#177](https://github.com/jeffreykentjr/sail/issues/177)). Adding a
 dependency, a dev-dependency or a `build.rs` therefore verifies only the
 crate, as plain `cargo verus verify` does. A change that reaches vstd's
 closure (a profile setting, another version of one of its dependencies, a
@@ -139,14 +139,14 @@ on every run; a package whose recorded inputs changed is cleaned, so Cargo
 reruns its script. Only that package, and the packages that depend on it,
 lose their records: an edit to a crate whose `build.rs` declares nothing
 (Cargo then watches the whole package directory) rebuilds that crate, not vstd
-([#119](https://github.com/Chelis-Lang/sail/issues/119)). Files a build script
+([#119](https://github.com/jeffreykentjr/sail/issues/119)). Files a build script
 generates in Sail's target and the compiler includes, such as serde's
 `OUT_DIR/private.rs`, are compared by content, not across the run, so a
 project that depends on serde becomes Current on its first run
-([#120](https://github.com/Chelis-Lang/sail/issues/120)). A script that Cargo
+([#120](https://github.com/jeffreykentjr/sail/issues/120)). A script that Cargo
 never runs for the build (a dev-dependency, another platform's dependency, or
 a feature that only another workspace member enables) does not keep a run
-Unknown ([#121](https://github.com/Chelis-Lang/sail/issues/121)). See
+Unknown ([#121](https://github.com/jeffreykentjr/sail/issues/121)). See
 [freshness](freshness.md#how-a-run-decides-it-is-current) for the rules.
 
 On a native `c7i.4xlarge` (us-east-1, idle), each issue's one-function

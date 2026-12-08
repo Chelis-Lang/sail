@@ -194,7 +194,7 @@ workspace member enables. So after a run that Cargo finished (one
 `build-finished` record), coverage also does not wait for a script package of
 which Cargo reported no unit at all, compiled or fresh: nothing that run
 compiled used its output. A package Cargo reported any unit of still needs its
-script's record ([#121](https://github.com/Chelis-Lang/sail/issues/121)).
+script's record ([#121](https://github.com/jeffreykentjr/sail/issues/121)).
 
 Files that build scripts generate inside Sail's own Cargo target and that the
 compiler then reads, such as serde's `OUT_DIR/private.rs`, are build products,
@@ -205,7 +205,7 @@ and stamps); the inputs of the scripts that write them, outside the target,
 are still compared. Rustc reads a generated file only after its script has
 finished, so its content at the end of the run is the content compiled, and
 that content is bound into the proof receipts and the read-time record like
-any other input ([#120](https://github.com/Chelis-Lang/sail/issues/120)).
+any other input ([#120](https://github.com/jeffreykentjr/sail/issues/120)).
 
 ### Explicit native include directories
 
@@ -644,7 +644,7 @@ added this binding; older records take the full path, and ordinary verification
 rebuilds them.
 Unchanged inherited values retain useful replay, and a changed value returns to
 the ordinary receipt/currentness checks. See
-[#552](https://github.com/Chelis-Lang/sail/issues/552) and the
+[#552](https://github.com/jeffreykentjr/sail/issues/552) and the
 [owning qualification record](validation/compiler-read-origin.md).
 
 ## Working-directory observations

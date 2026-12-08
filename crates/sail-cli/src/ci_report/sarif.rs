@@ -149,7 +149,7 @@ pub(super) fn render(view: &View<'_>) -> String {
     }
     let mut driver = json!({
         "name": "sail",
-        "informationUri": "https://github.com/Chelis-Lang/sail",
+        "informationUri": "https://github.com/jeffreykentjr/sail",
         "rules": rules.into_iter().map(|(_, rule)| rule).collect::<Vec<_>>(),
     });
     // The version of the sail that wrote the document; a result with no

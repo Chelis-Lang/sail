@@ -1,8 +1,8 @@
 # Acceptance proof delivery handoff
 
 The production acceptance theorem remains open under
-[design tracker #368](https://github.com/Chelis-Lang/sail/issues/368).
-[PR #378](https://github.com/Chelis-Lang/sail/pull/378) preserves the unfinished
+[design tracker #368](https://github.com/jeffreykentjr/sail/issues/368).
+[PR #378](https://github.com/jeffreykentjr/sail/pull/378) preserves the unfinished
 composition checkpoint; it is not a merge candidate as a whole. Component
 proofs and selected production refinements do not establish complete service
 correctness.

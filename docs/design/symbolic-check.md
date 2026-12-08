@@ -4,7 +4,7 @@ These commands are not part of the installed Sail 0.3.1 product and are not
 listed in `sail help runtime`. They need a Dive installation that carries the
 symbolic proof worker, which D.I.V.E. 0.2.0 does not ship. They become
 supported with D.I.V.E. 0.3 (Chelis-Lang/dive#1417, Sail
-[#805](https://github.com/Chelis-Lang/sail/issues/805)). Until then
+[#805](https://github.com/jeffreykentjr/sail/issues/805)). Until then
 `sail runtime symbolic-check` still runs against a development Dive that
 provides the worker, and its tests run against fixture workers.
 

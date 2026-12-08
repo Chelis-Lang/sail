@@ -4,7 +4,7 @@
 # that tag. It builds and publishes nothing: it downloads the draft's archives,
 # checks them against their .sha256 files and attests each archive's digest
 # for this repository, so `gh attestation verify ARCHIVE --repo
-# Chelis-Lang/sail` (scripts/install.py) detects a swapped asset. Manual only:
+# jeffreykentjr/sail` (scripts/install.py) detects a swapped asset. Manual only:
 # it never runs on push or PR.
 name: Attest release
 

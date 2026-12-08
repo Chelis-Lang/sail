@@ -26,7 +26,7 @@ oracle completion (#611), and compound-field lowering/retained-read correction
 
 The full `sail-bench --lib` suite can fail its descendant-cleanup assertion on
 native Linux, reporting a live `sleep` after the leader exits
-([#749](https://github.com/Chelis-Lang/sail/issues/749)). A separate exact-main
+([#749](https://github.com/jeffreykentjr/sail/issues/749)). A separate exact-main
 run reproduces this; the isolated test and400public-execution observations
 pass. The cause remains unknown. The strict assertion remains active, and no
 cleanup policy or test has been weakened. Original failures and bounded scope
@@ -74,7 +74,7 @@ binding, full qualification and selection remain open. See the
 
 - **Sail's named integration settings are compiler-visible**
   ([ADR 0088](decisions/0088-compiler-visible-integration-settings.md),
-  [#435](https://github.com/Chelis-Lang/sail/issues/435)). The owner accepts
+  [#435](https://github.com/jeffreykentjr/sail/issues/435)). The owner accepts
   this bounded equivalence exception. The
   pinned fork and the `sail-z3` shim read these from the compiler's
   environment. Build scripts and compilers see `VERUS_Z3_PATH`,
@@ -101,7 +101,7 @@ binding, full qualification and selection remain open. See the
   field, including the inode change time, is not detected; that needs a
   privileged clock change or a filesystem without change times.
 - Native-artifact store seeding can hide a changed native linker at the same
-  `PATH` ([#187](https://github.com/Chelis-Lang/sail/issues/187)). The store
+  `PATH` ([#187](https://github.com/jeffreykentjr/sail/issues/187)). The store
   is disabled under [ADR 0053](decisions/0053-disable-unqualified-native-store.md),
   so main is not affected. Its family key now binds the bytes of the native
   tools (`cc`, `c++`, `ar`, `ld` on `PATH` and any linker or C compiler named
@@ -112,7 +112,7 @@ binding, full qualification and selection remain open. See the
 - A shim session that falls back to the pinned Z3 after a failed or timed-out
   daemon handshake records no session, so its checks can lack a recorded
   solver `source`
-  ([#683](https://github.com/Chelis-Lang/sail/issues/683)). Such a target is
+  ([#683](https://github.com/jeffreykentjr/sail/issues/683)). Such a target is
   no longer reused, so the state no longer persists; the next run verifies
   it again. What makes the handshake fail organically is not established: no
   fallback was seen at the default 10 s daemon timeout in about 80,000 shim
@@ -123,7 +123,7 @@ binding, full qualification and selection remain open. See the
   directories, which include the workspace's ancestors such as `/tmp`.
 
 The service-wide acceptance theorem is not complete
-([#368](https://github.com/Chelis-Lang/sail/issues/368), #371–#376); see the
+([#368](https://github.com/jeffreykentjr/sail/issues/368), #371–#376); see the
 [refinement guide](design/acceptance-production-refinements.md).
 
 ## Performance
@@ -154,7 +154,7 @@ Current numbers are in [performance](performance.md).
   unselected optimization experiments establish no general speedup.
 
 - **A first unchanged call can still take the slower full path**
-  ([#558](https://github.com/Chelis-Lang/sail/issues/558)) when post-return
+  ([#558](https://github.com/jeffreykentjr/sail/issues/558)) when post-return
   preparation has not completed. Preparation ships in 0.2.0; an immediate call
   does not wait for it. Historical macOS 0.1.0 measurements (`0.1.0-rc.7`)
   recorded Anvil 2.11 s
@@ -163,28 +163,28 @@ Current numbers are in [performance](performance.md).
   0.04–0.09 s on macOS and 0.03–0.06 s on Linux
   ([ADR 0082](decisions/0082-unchanged-call-replay.md)).
 - **Unchanged calls that do not replay pay setup cost**
-  ([#560](https://github.com/Chelis-Lang/sail/issues/560)). When replay misses (for
+  ([#560](https://github.com/jeffreykentjr/sail/issues/560)). When replay misses (for
   example after a `touch`, a recent ctime or different arguments), or for
   forced jobs, which never replay, unchanged Anvil takes 1.63 s against
   stock's 0.25 s on macOS 0.1.0, with no verifier run. Unchanged `SAIL3112` setups
   took about 0.9 s on Anvil in 0.1.0. The qualified native-Cargo candidate
   measures 0.312 s Linux / 0.407 s Mac while remaining Unknown and no-reuse
-  ([#561](https://github.com/Chelis-Lang/sail/issues/561),
+  ([#561](https://github.com/jeffreykentjr/sail/issues/561),
   [scope and remaining gates](validation/unsupported-cargo-fallback.md)).
 - **Tiny-project edits cost more than stock**
-  ([#560](https://github.com/Chelis-Lang/sail/issues/560)). Input checks, receipts and
+  ([#560](https://github.com/jeffreykentjr/sail/issues/560)). Input checks, receipts and
   complete reports add a fraction of a second to edits of small projects;
   one-line edits of the measured real projects are faster than stock.
 - **macOS cold Anvil is not faster than stock**
-  ([#232](https://github.com/Chelis-Lang/sail/issues/232),
-  [#466](https://github.com/Chelis-Lang/sail/pull/466)): on 0.1.0 its median
+  ([#232](https://github.com/jeffreykentjr/sail/issues/232),
+  [#466](https://github.com/jeffreykentjr/sail/pull/466)): on 0.1.0 its median
   is 0.9 s slower on 100 s (100.3 s against 99.4 s), with overlapping ranges.
   Linux cold medians are faster on all four measured rc.7 projects.
   The later complete 0.2.0 composition measures 98.94 s Sail / 96.87 s stock
   (+2.07 s), with disjoint ranges; the regression remains active
   ([record](validation/release-expansion.md)).
 - **Vest reverts sometimes miss the restore fast path in 0.2.0 and earlier**
-  ([#595](https://github.com/Chelis-Lang/sail/issues/595)). In two of six
+  ([#595](https://github.com/jeffreykentjr/sail/issues/595)). In two of six
   0.1.0 macOS rounds the Vest revert and fix revert took about 12 s instead of
   1.1 s, with every check served from the solver cache; a Linux baseline
   reproduced it. Cause: a call killed a background preparation that had
@@ -206,11 +206,11 @@ Current numbers are in [performance](performance.md).
   first-Serve checks on both platforms ([record](validation/cache-path-selection.md)).
   Use a physical cache path with 0.1.0.
 - **A miss re-solves the whole bucket**
-  ([#158](https://github.com/Chelis-Lang/sail/issues/158)). Editing one
+  ([#158](https://github.com/jeffreykentjr/sail/issues/158)). Editing one
   function re-sends its module's whole solver session; on Anvil one bucket
   costs about 66 s.
 - **The shipped vstd proof is not used with `rustc-dev`**
-  ([#264](https://github.com/Chelis-Lang/sail/issues/264)). Its libraries are
+  ([#264](https://github.com/jeffreykentjr/sail/issues/264)). Its libraries are
   loaded by rustc, so the proof does not match; `SAIL3138` names them.
 - **macOS resource-limit subsumption is unavailable.** Resource counts vary
   for one captured vstd query while inputs and answers agree. Releases ship
@@ -226,7 +226,7 @@ Current numbers are in [performance](performance.md).
   0.3.0.** It verifies and copies the worker in 238 ms against 0.3.0's
   207 ms; later jobs take about 12 ms. On MCLamportMutex the worker takes
   1.05 times the D.I.V.E. CLI's time, against 1.02 in 0.3.0
-  ([#814](https://github.com/Chelis-Lang/sail/issues/814)).
+  ([#814](https://github.com/jeffreykentjr/sail/issues/814)).
 
 ## Experimental Kani
 
@@ -298,7 +298,7 @@ Current numbers are in [performance](performance.md).
     verify in the project's own Cargo target: the first such run in a
     project verified only with `sail verify` builds that target as a cold
     `cargo verus verify` does
-    ([#577](https://github.com/Chelis-Lang/sail/issues/577));
+    ([#577](https://github.com/jeffreykentjr/sail/issues/577));
   - a Sail cache and package root that overlap.
 - **Only Sail's Verus,** at the release it pins
   ([ADR 0043](decisions/0043-default-mode-runs-the-fork.md)). A project that
@@ -310,14 +310,14 @@ Current numbers are in [performance](performance.md).
   Standalone watch requires source and discovered inputs beneath its working
   directory; CLI/MCP support external inputs.
   See [standalone verification](standalone-verification.md) and
-  [#164](https://github.com/Chelis-Lang/sail/issues/164).
+  [#164](https://github.com/jeffreykentjr/sail/issues/164).
 - **Instant revert applies to qualified dependency profiles only.** Retention
   keeps up to 16 revisions per target (1 GiB), with the first verified
   revision pinned. It is skipped for unqualified profiles and for targets too
   cheap to be worth retaining; `SAIL3146` says why. A first run without a
   retention plan (for example a forced run) gets no instant revert until the
   dependencies are rebuilt
-  ([#285](https://github.com/Chelis-Lang/sail/issues/285)). See
+  ([#285](https://github.com/jeffreykentjr/sail/issues/285)). See
   [instant revert](instant-revert.md).
 - **Current is about inputs, not the verdict.** In doubt a result reads back
   Unknown, never Current. A few rare changes during a run are not detected;
@@ -340,7 +340,7 @@ Current numbers are in [performance](performance.md).
   ([details](proof-repair.md#verus-features-the-engine-lacks)).
 - **Combined output order.** The managed relay guarantees final stdout
   completion, not one global order across stdout and stderr
-  ([#215](https://github.com/Chelis-Lang/sail/issues/215)).
+  ([#215](https://github.com/jeffreykentjr/sail/issues/215)).
 - **A failing build script leaves no diagnostic in the result.** When a
   requested package's build script fails, the `sail verify --output json`
   document has exit code 101 and neither a target nor a diagnostic; Cargo's
@@ -368,10 +368,10 @@ Current numbers are in [performance](performance.md).
   freshly written executable has taken up to 10.5 s during
   `cargo nextest run --workspace -j 32` on an 8-core Mac. Fixtures whose
   1–10 s bounds include such a start fail there and pass alone
-  ([#280](https://github.com/Chelis-Lang/sail/issues/280)); the rule for
+  ([#280](https://github.com/jeffreykentjr/sail/issues/280)); the rule for
   fixture waits is in [testing](testing.md).
 - **Unclassified missing-file error in macOS watch**
-  ([#306](https://github.com/Chelis-Lang/sail/issues/306)). Seen once in a
+  ([#306](https://github.com/jeffreykentjr/sail/issues/306)). Seen once in a
   host gate; not reproduced, cause unknown.
 - **Shared HTTP deadline fixtures.** The 250 ms lookup and coalescing
   fixtures have failed intermittently; cause unknown.

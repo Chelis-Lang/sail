@@ -227,8 +227,8 @@ class SourceCaptureTests(unittest.TestCase):
                 (b'publish = ["crates-io"]', b'publish = ["crates-io", "other-registry"]'),
                 (b'readme = "README.md"', b'readme = "../README.md"'),
                 (b'readme = "README.md"\n', b''),
-                (b'homepage = "https://github.com/Chelis-Lang/sail"', b'homepage = "https://example.invalid/sail"'),
-                (b'homepage = "https://github.com/Chelis-Lang/sail"\n', b''),
+                (b'homepage = "https://github.com/jeffreykentjr/sail"', b'homepage = "https://example.invalid/sail"'),
+                (b'homepage = "https://github.com/jeffreykentjr/sail"\n', b''),
                 (b'[lints]', b'[package.metadata]\nunchecked = true\n\n[lints]'),
                 (b'license.workspace = true', b'license.workspace = true\nkeywords = ["unreviewed"]'),
             ):

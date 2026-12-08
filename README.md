@@ -48,7 +48,7 @@ toolchain, Rustup and Python 3. The [installation guide](docs/install.md)
 records platform support and the differences from prebuilt archives.
 
 Sail is distributed as a prebuilt archive per platform on
-[GitHub releases](https://github.com/Chelis-Lang/sail/releases). Each archive
+[GitHub releases](https://github.com/jeffreykentjr/sail/releases). Each archive
 contains `sail`, the solver shim `sail-z3`, and Sail's own Verus with its
 pinned Z3. You don't need a separate Verus install, and an existing one is
 left alone.
@@ -130,7 +130,7 @@ Install the [Sail skill](skills/sail-verification/SKILL.md) to give a coding
 agent the verification and SMT workflows:
 
 ```sh
-npx skills add Chelis-Lang/sail --skill sail-verification
+npx skills add jeffreykentjr/sail --skill sail-verification
 ```
 
 The skill works with the CLI or an already configured MCP server. It does not
@@ -197,7 +197,7 @@ A repair is accepted only when the whole target verifies. See the
 ## Building from source
 
 ```sh
-git clone https://github.com/Chelis-Lang/sail
+git clone https://github.com/jeffreykentjr/sail
 cd sail
 cargo build --release -p sail-solve -p sail-shim
 export PATH="$PWD/target/release:$PATH"

@@ -4,7 +4,7 @@
 now use source-shared concrete refinements. Native and hosted integration gates
 pass; the service-wide safety theorem remains open.**
 See the [production refinement guide](acceptance-production-refinements.md). Tracked in
-[#368](https://github.com/Chelis-Lang/sail/issues/368).
+[#368](https://github.com/jeffreykentjr/sail/issues/368).
 
 This proposal targets silent false acceptance in Sail's existing Verus path.
 It takes Verus's translation and obligation generation as trusted, including
@@ -129,7 +129,7 @@ For existing reply caches, two proof strategies must be distinguished:
 - **Independently checked strategy:** require a certificate or other evidence
   whose correctness a smaller checker establishes for the exact query. This
   would reduce writer trust, but it is separate work
-  ([#138](https://github.com/Chelis-Lang/sail/issues/138)).
+  ([#138](https://github.com/jeffreykentjr/sail/issues/138)).
 
 A handshake repair is useful admission hardening. It cannot make a plausible
 wrong `unsat` independently detectable and does not complete either strategy.
@@ -186,7 +186,7 @@ query association, solver and mode identity.
 Initial code to relate to this model includes `sail-key::PrefixHasher`, the
 shim's cached-session state machine and pairer, the daemon cache protocol,
 and cache persistence/recovery. See
-[#342](https://github.com/Chelis-Lang/sail/issues/342) for the handshake gap.
+[#342](https://github.com/jeffreykentjr/sail/issues/342) for the handshake gap.
 
 ### 2. Effective input identity and freshness
 
@@ -204,7 +204,7 @@ Prove the relationship between fresh snapshots, scoped target revisions,
 compiler-declared inputs, receipts and read-time refresh. Mutation observations
 and scheduling hints must not become independent proof authority. Explicitly
 account for generated inputs and observations learned only after compilation.
-See [#343](https://github.com/Chelis-Lang/sail/issues/343).
+See [#343](https://github.com/jeffreykentjr/sail/issues/343).
 
 ### 3. Requested-scope coverage
 
@@ -218,7 +218,7 @@ evidence; a first match cannot cover two distinct requests. Failed invocations
 without Cargo artifacts remain accounted for. Partial reports authorize only
 their exact scope and cannot construct whole-target evidence. Dependency
 reports cannot substitute for requested-target evidence. See
-[#344](https://github.com/Chelis-Lang/sail/issues/344).
+[#344](https://github.com/jeffreykentjr/sail/issues/344).
 
 The trusted verifier supplies the obligation-completeness fact for the exact
 invocation it executed. Sail must prove that this invocation is the one the
@@ -237,7 +237,7 @@ verifier-error, engine/fallback, scope and invariant checks. Retained result
 frames must preserve the validated evidence and use a freshly justified
 currentness projection. Check the correspondence of human output, JSON, MCP
 and repair acceptance rather than assuming all callers use one predicate.
-See [#345](https://github.com/Chelis-Lang/sail/issues/345).
+See [#345](https://github.com/jeffreykentjr/sail/issues/345).
 
 ## Models, implementation proofs and refinement
 

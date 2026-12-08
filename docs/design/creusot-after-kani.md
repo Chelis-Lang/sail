@@ -2,7 +2,7 @@
 
 Status: placement record, 2026-11-27. No Creusot work is scheduled. Part of [the Kani phase](kani-phase.md); facts were checked against the Creusot repository on that date.
 
-Creusot is the unbounded-proof frontend for ordinary Rust: the slot between Kani (ordinary Rust, bounded) and Verus (unbounded, its own dialect). It belongs **after Kani and after cvc5 is a qualified multi-solver backend**, as the first deductive frontend added, tracked on [#133](https://github.com/Chelis-Lang/sail/issues/133).
+Creusot is the unbounded-proof frontend for ordinary Rust: the slot between Kani (ordinary Rust, bounded) and Verus (unbounded, its own dialect). It belongs **after Kani and after cvc5 is a qualified multi-solver backend**, as the first deductive frontend added, tracked on [#133](https://github.com/jeffreykentjr/sail/issues/133).
 
 - **How it works:** `cargo creusot prove` emits Coma files and drives `why3find`, which starts one prover process per goal across five pinned provers (Alt-Ergo, Z3, cvc5, cvc4, Colibri2). Current release 0.15.0 (2026-11-20), nightly-pinned, releasing every one to two months.
 - **Why it waits:** `why3find` already has an exact local cache keyed by proof-task hash, committed `proof.json` replay certificates and parallel runs. Creusot's own warm CI proof job is about four minutes. A plain cache adds little.

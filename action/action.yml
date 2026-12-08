@@ -8,7 +8,7 @@ branding:
   icon: check-circle
   color: blue
 
-# Usage: uses: Chelis-Lang/sail/action@<tag>. The guide is docs/github-action.md.
+# Usage: uses: jeffreykentjr/sail/action@<tag>. The guide is docs/github-action.md.
 # The steps live in sail_action.py so they can be tested off GitHub
 # (scripts/test-github-action.py).
 

@@ -8,7 +8,7 @@ publish = ["crates-io"]
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-homepage = "https://github.com/Chelis-Lang/sail"
+homepage = "https://github.com/jeffreykentjr/sail"
 
 [dependencies]
 

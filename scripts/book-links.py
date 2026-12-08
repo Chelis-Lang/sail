@@ -9,8 +9,8 @@ import sys
 from urllib.parse import quote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-REPOSITORY = 'https://github.com/Chelis-Lang/sail'
-SKILL = 'https://raw.githubusercontent.com/Chelis-Lang/sail/main/skills/sail-verification/SKILL.md'
+REPOSITORY = 'https://github.com/jeffreykentjr/sail'
+SKILL = 'https://raw.githubusercontent.com/jeffreykentjr/sail/main/skills/sail-verification/SKILL.md'
 
 
 def chapter_sources():

@@ -20,7 +20,7 @@ status = "Firecracker's own CI pin; every arm runs 0.68.0 today, which builds an
 
 [[project]]
 name = "arrayvec-pilot"
-url = "https://github.com/Chelis-Lang/sail"
+url = "https://github.com/jeffreykentjr/sail"
 commit = "b22a60f7f52cef7746888e0b6ee7d5e1be1340ee"
 package = "spikes/kani-pilot/pilot"
 tier = "fast"

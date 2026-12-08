@@ -52,7 +52,7 @@ separate approval of the exact final release candidate. The charter's appendix r
   corpus and document it before working around it. Verus problems are
   tracked in `docs/verus-issues/`.
 - **Where agents may file.** Agents may open issues, PRs and comments only in
-  this line of work's repositories: `Chelis-Lang/sail`, the Verus fork
+  this line of work's repositories: `jeffreykentjr/sail`, the Verus fork
   `Chelis-Lang/verus` and `Chelis-Lang/dive` (D.I.V.E.). Never in upstream
   Verus, Z3, corpus projects or any other repository.
   Record upstream problems locally (`docs/verus-issues/`). Whether to report
@@ -338,7 +338,7 @@ is local-only, and `ci/run.sh` refuses to run it in CI (ADR 0013):
 
 ## Tracking
 
-- **Milestones.** GitHub milestones on `Chelis-Lang/sail` track phases, and
+- **Milestones.** GitHub milestones on `jeffreykentjr/sail` track phases, and
   `docs/ROADMAP.md` is the narrative.
 - **Main-relative bugs.** File GitHub bug issues for defects established on
   current `main`, with a minimal reproduction or precise source evidence. If
