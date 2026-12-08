@@ -43,7 +43,7 @@ In GitHub Actions, use the Sail action after a checkout with
 `fetch-depth: 0`:
 
 ```yaml
-- uses: jeffreykentjr/sail/action@v0.4.0
+- uses: jeffreykentjr/sail/action@v0.4.1
   with:
     args: --lib
 ```
