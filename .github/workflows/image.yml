@@ -33,8 +33,10 @@ jobs:
           persist-credentials: false
       - id: tag
         run: |
-          echo "image=ghcr.io/chelis-lang/sail-ci:$(ci/image-tag.sh core)" >> "$GITHUB_OUTPUT"
-          echo "mcp_image=ghcr.io/chelis-lang/sail-ci:$(ci/image-tag.sh mcp)" >> "$GITHUB_OUTPUT"
+          # The image lives in the repository owner's namespace; GHCR paths are lower case.
+          repository="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/sail-ci"
+          echo "image=$repository:$(ci/image-tag.sh core)" >> "$GITHUB_OUTPUT"
+          echo "mcp_image=$repository:$(ci/image-tag.sh mcp)" >> "$GITHUB_OUTPUT"
       - name: Build and push if missing
         env:
           IMAGE: ${{ steps.tag.outputs.image }}

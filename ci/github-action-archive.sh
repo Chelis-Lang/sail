@@ -20,7 +20,9 @@ binaries="${1:?usage: ci/github-action-archive.sh E2E_BIN_TAR OUT_DIR}"
 out="${2:?usage: ci/github-action-archive.sh E2E_BIN_TAR OUT_DIR}"
 target=x86_64-unknown-linux-gnu
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
-base="${SAIL_ACTION_BASE_RELEASE:-$(gh release list --repo Chelis-Lang/sail --exclude-drafts \
+# In CI this is the repository the workflow runs in, under whichever owner.
+repository="${GITHUB_REPOSITORY:-Chelis-Lang/sail}"
+base="${SAIL_ACTION_BASE_RELEASE:-$(gh release list --repo "$repository" --exclude-drafts \
   --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')}"
 base="${base#v}"
 published="sail-$base-$target"
@@ -34,7 +36,7 @@ tar -xf "$binaries" -C "$work/bin"
 reported="$("$work/bin/sail" --version)"
 [ "$reported" = "sail $version" ] || { echo "built $reported, not sail $version" >&2; exit 1; }
 
-gh release download "v$base" --repo Chelis-Lang/sail --dir "$work/download" \
+gh release download "v$base" --repo "$repository" --dir "$work/download" \
   --pattern "$published.tar.gz" --pattern "$published.tar.gz.sha256"
 (cd "$work/download" && sha256sum --quiet -c "$published.tar.gz.sha256")
 tar -xzf "$work/download/$published.tar.gz" -C "$work"

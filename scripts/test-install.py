@@ -118,8 +118,49 @@ class InstallTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "authenticated GitHub CLI"):
                 installer.download("0.1.0", NAME + ".tar.gz", self.root)
 
-    def fake_gh(self, verify_status=0, auth_status=0):
-        """A `gh` on PATH that records its arguments and exits as configured."""
+    def test_download_falls_back_to_the_former_repository(self):
+        requested = []
+
+        def urlopen(url, timeout):
+            requested.append(url)
+            if "/jeffreykentjr/sail/" in url:
+                raise urllib.error.HTTPError(url, 404, "missing", {}, None)
+            return io.BytesIO(b"content")
+
+        with patch.object(installer.shutil, "which", return_value=None), \
+                patch.object(installer.urllib.request, "urlopen", side_effect=urlopen):
+            archive = installer.download("0.1.0", NAME + ".tar.gz", self.root)
+        self.assertEqual(archive.read_bytes(), b"content")
+        self.assertEqual(Path(str(archive) + ".sha256").read_bytes(), b"content")
+        base = "/releases/download/v0.1.0/" + NAME + ".tar.gz"
+        self.assertEqual(requested, ["https://github.com/jeffreykentjr/sail" + base,
+                                     "https://github.com/Chelis-Lang/sail" + base,
+                                     "https://github.com/Chelis-Lang/sail" + base + ".sha256"])
+
+    def test_gh_download_falls_back_to_the_former_repository(self):
+        log = self.fake_gh(download="Chelis-Lang/sail")
+        installer.download("0.1.0", NAME + ".tar.gz", self.root)
+        downloads = [line for line in log.read_text().splitlines() if line.startswith("release download")]
+        self.assertEqual([line.split()[4] for line in downloads], ["jeffreykentjr/sail", "Chelis-Lang/sail"])
+
+    def test_gh_download_stops_at_the_current_repository(self):
+        log = self.fake_gh(download="jeffreykentjr/sail")
+        installer.download("0.1.0", NAME + ".tar.gz", self.root)
+        self.assertEqual([line.split()[4] for line in log.read_text().splitlines()
+                          if line.startswith("release download")], ["jeffreykentjr/sail"])
+
+    def test_gh_download_from_neither_repository_fails(self):
+        self.fake_gh(download="other/sail")
+        with self.assertRaises(subprocess.CalledProcessError):
+            installer.download("0.1.0", NAME + ".tar.gz", self.root)
+
+    def fake_gh(self, verify_status=0, auth_status=0, attested="jeffreykentjr/sail",
+                download="jeffreykentjr/sail"):
+        """A `gh` on PATH that records its arguments and exits as configured.
+
+        `attestation verify` exits with `verify_status` for the `attested`
+        repository and fails for any other; `release download` succeeds only
+        for the `download` repository."""
         directory = self.root / "fake-bin"
         directory.mkdir()
         log = self.root / "gh-calls"
@@ -129,8 +170,9 @@ class InstallTests(unittest.TestCase):
                           "case \"$1 $2 $3\" in\n"
                           "  'auth status '*) exit " + str(auth_status) + " ;;\n"
                           "  'attestation verify --help') exit 0 ;;\n"
-                          "  'attestation verify '*) echo 'fake gh: attestation result'; exit "
-                          + str(verify_status) + " ;;\n"
+                          "  'attestation verify '*) echo \"fake gh: attestation result for $5\"\n"
+                          "    [ \"$5\" = " + attested + " ] || exit 1; exit " + str(verify_status) + " ;;\n"
+                          "  'release download '*) [ \"$5\" = " + download + " ]; exit ;;\n"
                           "esac\n"
                           "exit 2\n")
         script.chmod(0o755)
@@ -145,8 +187,28 @@ class InstallTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertTrue(installer.attest(self.archive, required=True))
         self.assertIn("Verified build-provenance attestation", output.getvalue())
+        self.assertIn("from jeffreykentjr/sail", output.getvalue())
         self.assertEqual(log.read_text().splitlines()[-1],
-                         "attestation verify " + str(self.archive) + " --repo Chelis-Lang/sail")
+                         "attestation verify " + str(self.archive) + " --repo jeffreykentjr/sail")
+
+    def test_attestation_for_the_former_repository_still_verifies(self):
+        # Archives released before the repository moved are attested for its old name.
+        self.archive_with()
+        log = self.fake_gh(attested="Chelis-Lang/sail")
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertTrue(installer.attest(self.archive, required=True))
+        self.assertIn("from Chelis-Lang/sail", output.getvalue())
+        self.assertEqual(log.read_text().splitlines()[-2:],
+                         ["attestation verify " + str(self.archive) + " --repo " + repository
+                          for repository in ("jeffreykentjr/sail", "Chelis-Lang/sail")])
+
+    def test_attestation_for_another_repository_is_refused(self):
+        self.archive_with()
+        self.fake_gh(attested="other/sail")
+        with self.assertRaisesRegex(
+                ValueError, "(?s)does not verify for jeffreykentjr/sail or Chelis-Lang/sail.*"
+                            "result for jeffreykentjr/sail.*result for Chelis-Lang/sail"):
+            installer.attest(self.archive, required=True)
 
     def test_failed_attestation_refuses_even_when_not_required(self):
         self.archive_with()
