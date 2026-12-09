@@ -4771,7 +4771,6 @@ fn run_recorded(
         // that otherwise reads only as a lookup mismatch (#563).
         shipped_miss.get_or_insert_with(|| {
             super::shipped::forwarded_miss(&config.args)
-                .or_else(|| super::shipped::closure_miss(&data))
                 .or_else(|| {
                     shipped_plan
                         .as_ref()

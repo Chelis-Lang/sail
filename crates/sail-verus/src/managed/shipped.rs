@@ -1028,8 +1028,8 @@ pub(crate) fn plan_miss(
     if let Some(registry) = registry
         && reason == TOOLCHAIN_MISS
     {
-        if let Some(difference) = closure_miss(metadata) {
-            return difference;
+        if !admission::Closure::metadata_admits(metadata, registry) {
+            return closure_miss(metadata).unwrap_or_else(|| LOOKUP_MISS.to_owned());
         }
         if let Some(difference) = admission::source_miss(metadata, registry) {
             return difference;

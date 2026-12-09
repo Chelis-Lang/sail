@@ -925,9 +925,17 @@ mod tests {
         );
         std::fs::write(root.join("lib.rs"), b"foreign macro")?;
         assert!(!check_package(&root, &expected));
+        assert_eq!(
+            package_mismatch(&root, &expected).as_deref(),
+            Some("has different bytes in \"lib.rs\"")
+        );
         std::fs::write(root.join("lib.rs"), body)?;
         std::fs::write(root.join("provider.rs"), b"foreign provider")?;
         assert!(!check_package(&root, &expected));
+        assert_eq!(
+            package_mismatch(&root, &expected).as_deref(),
+            Some("contains an extra file \"provider.rs\"")
+        );
         std::fs::remove_file(root.join("provider.rs"))?;
         #[cfg(unix)]
         {
