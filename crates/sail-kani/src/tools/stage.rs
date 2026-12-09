@@ -12,6 +12,7 @@ use sha2::Digest as _;
 #[derive(Debug)]
 pub struct Stage {
     pub(super) root: PathBuf,
+    pub(crate) compiler: Option<PathBuf>,
     pub(super) original: PathBuf,
     pub(super) rust: PathBuf,
     /// The manifest bytes this stage last confirmed, so that a repeat check
@@ -103,6 +104,7 @@ impl Tools {
             ));
         }
         let stage = Stage {
+            compiler: super::compiler::for_stage(root),
             root: root.canonicalize().map_err(refuse)?,
             original: self.bundle.clone(),
             rust: self.rust.clone(),
@@ -142,6 +144,9 @@ impl Stage {
             if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
                 return Err(refuse("tool stage privacy or directory type changed"));
             }
+        }
+        if let Some(compiler) = &self.compiler {
+            super::compiler::authenticate(compiler)?;
         }
         Tools::authenticate(&self.original, &self.rust)?;
         let (actual, _) = inventory_with_toolchain(&self.root, &BTreeSet::new(), Some(&self.rust))?;

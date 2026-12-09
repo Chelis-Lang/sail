@@ -6,12 +6,12 @@ This component is part of [Sail](../../README.md). For the command-line tool,
 install the `sail-solve` package:
 
 ```sh
-cargo +1.99.1 install sail-solve --version 0.4.1 --locked
+cargo +1.99.1 install sail-solve --version 0.4.2 --locked
 ```
 
 See the [installation guide](../../docs/install.md) for runtime and toolchain setup.
 
-[Verification guide](../../docs/workspace-verification.md) · [Rust API reference](https://docs.rs/sail-verus/0.4.1/)
+[Verification guide](../../docs/workspace-verification.md) · [Rust API reference](https://docs.rs/sail-verus/0.4.2/)
 
 
 Diagnostic `attribution::profile_inputs::collect` describes complete-session

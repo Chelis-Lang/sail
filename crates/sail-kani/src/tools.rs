@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+pub mod compiler;
 mod manifest;
 mod stage;
 pub use manifest::{Error as ManifestError, bundle_pin_sha256};
@@ -25,8 +26,17 @@ pub use stage::Stage;
 /// bundle pin and the complete Rust payload inventory digest.
 #[must_use]
 pub fn identity() -> String {
+    selected_identity(compiler::needed())
+}
+
+pub(crate) fn selected_identity(fallback: bool) -> String {
     let tree = crate::host::pins().map_or("", |pins| pins.rust_tree);
-    format!("bundle:{} rust:{tree}", bundle_pin_sha256())
+    let mut id = format!("bundle:{} rust:{tree}", bundle_pin_sha256());
+    if fallback {
+        id.push_str(" cc:");
+        id.push_str(compiler::TREE);
+    }
+    id
 }
 
 /// The pinned sha256 of one file of the fork bundle, such as `bin/kissat`.

@@ -7,7 +7,9 @@ import http.client
 import importlib.util
 import json
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import urllib.parse
@@ -77,6 +79,63 @@ def download(bundle_pin_path, rust_pin_path, destination):
         return preparation.install(original_bundle, bundle, archives, rust, parent / destination.name)
 
 
+# The official self-contained distribution supplies Clang, LLD, the GNU libc
+# headers and startup objects. No host compiler, assembler or linker is needed.
+CC_ARCHIVE = "zig-x86_64-linux-0.15.2"
+CC_SHA256 = "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239"
+CC_LAUNCHER_SHA256 = "323e0647341864e93a63cccf23ab5f2c787c907a285fd57fd20f97ee3a0213f0"
+
+
+def unpack_compiler(archive, destination):
+    """Materialize only ordinary files from the digest-verified distribution."""
+    with preparation.tarfile.open(archive, "r|xz") as package:
+        for member in package:
+            parts = preparation.rust.relative(member.name).parts
+            if parts[0] != CC_ARCHIVE or not (member.isfile() or member.isdir()):
+                raise ValueError("unexpected C compiler archive entry")
+            if member.isdir():
+                continue
+            target = destination.joinpath(*parts[1:])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as output, package.extractfile(member) as source:
+                shutil.copyfileobj(source, output)
+            target.chmod(0o755 if member.mode & 0o111 else 0o644)
+    # Use only the hash-verified native compiler and a fresh compilation cache.
+    # The relocatable launcher itself has a pinned, reproducible digest.
+    with tempfile.TemporaryDirectory(dir=destination.parent) as work:
+        source = Path(work) / "kani-cc.zig"
+        source.write_bytes(Path(__file__).with_name(source.name).read_bytes())
+        subprocess.run([destination / "zig", "build-exe", "-target", "x86_64-linux-musl",
+                        "-mcpu=baseline", "-O", "ReleaseSafe", "-fstrip", "-femit-bin=cc",
+                        source.name], cwd=work, env={"HOME": work, "PATH": ""}, check=True)
+        launcher = Path(work) / "cc"
+        with launcher.open("rb") as stream:
+            if BUNDLE.digest(stream) != CC_LAUNCHER_SHA256:
+                raise ValueError("compiled C launcher differs from its pinned digest")
+        (destination / "bin").mkdir()
+        for name in ("cc", "gcc"):
+            shutil.copyfile(launcher, destination / "bin" / name)
+            (destination / "bin" / name).chmod(0o755)
+
+
+def download_compiler(destination):
+    """Publish the compiler alongside the existing authenticated Kani install."""
+    parent = destination.parent.resolve(strict=True)
+    if not destination.is_absolute() or stat.S_IMODE(parent.stat().st_mode) & 0o077:
+        raise ValueError("C compiler installation requires a private parent")
+    with tempfile.TemporaryDirectory(prefix=".sail-kani-cc-", dir=parent) as temporary:
+        archive = Path(temporary) / "compiler.tar.xz"
+        fetch(f"https://ziglang.org/download/0.15.2/{CC_ARCHIVE}.tar.xz",
+              archive, 53_733_924, CC_SHA256)
+        stage = Path(temporary) / "compiler"
+        stage.mkdir(mode=0o700)
+        unpack_compiler(archive, stage)
+        try:
+            BUNDLE.publish(stage, destination)
+        except FileExistsError:
+            pass  # The caller authenticates the winning installation.
+
+
 def main():
     """Prepare the pinned Linux runtime; installing does not select a backend."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -85,7 +144,11 @@ def main():
     parser.add_argument("--bundle-pin", type=Path, default=BUNDLE.default_pin("fork-bundle"))
     parser.add_argument("--rust-pin", type=Path, default=BUNDLE.default_pin("toolchain"))
     parser.add_argument("--destination", type=Path, required=True)
+    parser.add_argument("--compiler-only", action="store_true")
     args = parser.parse_args()
+    if args.compiler_only:
+        download_compiler(args.destination)
+        return
     BUNDLE.require_native(BUNDLE.load_pin(args.bundle_pin))
     print(json.dumps(download(args.bundle_pin, args.rust_pin, args.destination), sort_keys=True))
 
@@ -93,6 +156,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, KeyError, TypeError, RecursionError, http.client.HTTPException, preparation.tarfile.TarError) as error:
+    except (ValueError, OSError, KeyError, TypeError, RecursionError, subprocess.CalledProcessError, http.client.HTTPException, preparation.tarfile.TarError) as error:
         print(f"error[SAIL6305]: original Kani runtime setup: {error}", file=sys.stderr)
         raise SystemExit(2) from None

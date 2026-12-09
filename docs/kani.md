@@ -17,6 +17,14 @@ sail engine install --backend kani
 sail engine status --backend kani
 ```
 
+On Linux x86-64, run the install command in the environment where you verify.
+If the trusted system directories cannot supply both `gcc` and `cc`, it also
+installs a pinned Zig 0.15.2 C compiler and GNU/Linux sysroot (about 54 MB to
+download). This includes user namespaces where the host root UID is unmapped.
+After upgrading from 0.4.1, rerun the install command once in that environment.
+The fallback uses a separate kept target and receipt identity. Dependencies
+with custom build scripts remain eligible for live verification only.
+
 Setup downloads the pinned Kani 0.68.0 bundle from Sail's fork,
 `Chelis-Lang/kani` release `sail-kani-0.68.0-2`, and six original Rust
 component archives. The fork writes the same checks as stock Kani 0.68.0 with

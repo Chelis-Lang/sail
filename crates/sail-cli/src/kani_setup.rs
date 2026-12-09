@@ -89,13 +89,20 @@ fn command(args: &[String]) -> Result<serde_json::Value, String> {
         sail_kani::host::SUFFIX
     ));
     if action == "install" && std::fs::symlink_metadata(&destination).is_err() {
-        install(&root, &destination)?;
+        install(&root, &destination, false)?;
     }
     let tools = sail_kani::tools::Tools::authenticate(
         &destination.join("bundle"),
         &destination.join("rust"),
     )
     .map_err(|error| error.to_string())?;
+    if sail_kani::tools::compiler::needed() {
+        let compiler = root.join(sail_kani::tools::compiler::DIRECTORY);
+        if action == "install" && std::fs::symlink_metadata(&compiler).is_err() {
+            install(&root, &compiler, true)?;
+        }
+        sail_kani::tools::compiler::authenticate(&compiler).map_err(|error| error.to_string())?;
+    }
     Ok(
         serde_json::json!({"kind":"sail-kani-runtime-status","version":1,"backend":"kani","experimental":true,"runtime_release":sail_kani::tools::RUNTIME_RELEASE,"bundle":tools.bundle(),"rust":tools.rust(),"runtime_authenticated":true,"backend_executed":false,"proof_authority":false}),
     )
@@ -133,7 +140,7 @@ fn require_python() -> Result<(), String> {
     all(target_os = "linux", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
-fn install(root: &Path, destination: &Path) -> Result<(), String> {
+fn install(root: &Path, destination: &Path, compiler_only: bool) -> Result<(), String> {
     require_python()?;
     let pins = sail_kani::host::pins().ok_or_else(|| {
         format!(
@@ -146,7 +153,7 @@ fn install(root: &Path, destination: &Path) -> Result<(), String> {
     let rust_pin = format!("engine/kani/toolchain-{name}.json");
     let preparation = private_attempt(root)?;
     let result = (|| {
-        let resources: [(&str, &[u8]); 6] = [
+        let resources: [(&str, &[u8]); 7] = [
             (
                 "ci/kani-fetch.py",
                 include_bytes!("../resources/ci/kani-fetch.py"),
@@ -162,6 +169,10 @@ fn install(root: &Path, destination: &Path) -> Result<(), String> {
             (
                 "ci/kani-toolchain.py",
                 include_bytes!("../resources/ci/kani-toolchain.py"),
+            ),
+            (
+                "ci/kani-cc.zig",
+                include_bytes!("../resources/ci/kani-cc.zig"),
             ),
             (&bundle_pin, pins.fork_bundle.as_bytes()),
             (&rust_pin, pins.toolchain.as_bytes()),
@@ -181,6 +192,7 @@ fn install(root: &Path, destination: &Path) -> Result<(), String> {
             .arg(preparation.join(&rust_pin))
             .arg("--destination")
             .arg(destination)
+            .args(compiler_only.then_some("--compiler-only"))
             .output()
             .map_err(|error| {
                 format!("original runtime installation requires Python 3.11+: {error}")

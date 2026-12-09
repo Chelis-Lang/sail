@@ -45,6 +45,7 @@
 
 # Release notes
 
+- [Sail 0.4.2](release-0.4.2.md)
 - [Sail 0.4.1](release-0.4.1.md)
 - [Sail 0.4.0](release-0.4.0.md)
 - [Sail 0.3.1](release-0.3.1.md)

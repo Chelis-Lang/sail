@@ -43,7 +43,7 @@ In GitHub Actions, use the Sail action after a checkout with
 `fetch-depth: 0`:
 
 ```yaml
-- uses: jeffreykentjr/sail/action@v0.4.1
+- uses: jeffreykentjr/sail/action@v0.4.2
   with:
     args: --lib
 ```
@@ -95,6 +95,10 @@ decision and its current trace validation when reporting a failure.
 symbolic Dive worker that ships with D.I.V.E. 0.3. Do not offer it to users.
 
 ## Run Kani harnesses (experimental)
+
+After upgrading to 0.4.2 on Linux, run `sail engine install --backend kani`
+in the user namespace where verification runs so it can prepare the pinned
+C toolchain when the system compiler is unavailable.
 
 Sail 0.4.0 and newer can run a project's hand-written `#[kani::proof]`
 harnesses on native Linux x86-64 and macOS arm64. Install the pinned Kani

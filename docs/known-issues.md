@@ -1,6 +1,6 @@
 # Known issues and limits
 
-Open Sail defects and current product limits in Sail 0.4.1 and on
+Open Sail defects and current product limits in Sail 0.4.2 and on
 main. Fixed defects are
 removed from this page; their issues and the [changelog](../CHANGELOG.md)
 keep the history. The [roadmap](ROADMAP.md) tracks release work.

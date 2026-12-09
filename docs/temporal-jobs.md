@@ -1,7 +1,7 @@
 # Native temporal jobs from Rust
 
 `sail-dive` runs the native D.I.V.E. libraries in the separate
-`sail-runtime-worker` process. Sail 0.4.1 links `dive-api`, `dive-ir`,
+`sail-runtime-worker` process. Sail 0.4.2 links `dive-api`, `dive-ir`,
 `dive-value` and `dive-trace` 0.2.0 from crates.io. A development checkout
 can pin an upstream revision instead; edit evidence reports it as
 `backend_source`. The worker supports finite exhaustive model checking,

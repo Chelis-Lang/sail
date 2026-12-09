@@ -558,6 +558,7 @@ fn the_store_applies_a_manifest_harness_timeout_or_turns_off()
     let arguments = [Argument::HarnessTimeout("40m".into())];
     let settings = |arguments: &[Argument]| {
         store_settings(
+            "test tools",
             &Request {
                 project: &project,
                 cargo_home: &project,
@@ -637,6 +638,7 @@ fn every_remembered_best_store_namespace_applies_the_manifest_harness_timeout()
     let arguments = [Argument::HarnessTimeout("40m".into())];
     let settings = |arguments: &[Argument], action| {
         store_settings(
+            "test tools",
             &Request {
                 project: &project,
                 cargo_home: &project,
@@ -958,7 +960,8 @@ fn remembered_best_never_shares_receipts_or_store_entries_with_default_mode()
 /// under one is never found by another's lookup of the same run.
 fn store_namespaces_are_disjoint(request: &Request<'_>) -> Result<(), Box<dyn std::error::Error>> {
     use crate::supervise::store::{self, Header, Store};
-    let default = store_settings(request, None, 1 << 30, 1 << 30).ok_or("default store")?;
+    let default =
+        store_settings("test tools", request, None, 1 << 30, 1 << 30).ok_or("default store")?;
     assert_eq!(default.namespace, "default");
     let mut namespaces = vec![default];
     for action in [
@@ -966,8 +969,14 @@ fn store_namespaces_are_disjoint(request: &Request<'_>) -> Result<(), Box<dyn st
         crate::supervise::SolverPolicy::Measure,
     ] {
         namespaces.push(
-            store_settings(request, Some((action, "manifest")), 1 << 30, 1 << 30)
-                .ok_or("policy store")?,
+            store_settings(
+                "test tools",
+                request,
+                Some((action, "manifest")),
+                1 << 30,
+                1 << 30,
+            )
+            .ok_or("policy store")?,
         );
     }
     let args: Vec<std::ffi::OsString> = ["--sat-solver", "cadical", "h.out", "--json-ui"]
@@ -1193,19 +1202,19 @@ fn randomize_layout_runs_live_in_default_mode() -> Result<(), Box<dyn std::error
         receipts_refused(&request),
         Status::NotStored { ref code, .. } if code == "SAIL6366"
     ));
-    assert!(store_settings(&request, None, 1 << 30, 1 << 30).is_none());
+    assert!(store_settings("test tools", &request, None, 1 << 30, 1 << 30).is_none());
     // Without the option, default mode reuses as before.
     request.arguments = &[];
     assert!(receipt_store(&request).is_some());
     assert!(matches!(receipts_refused(&request), Status::Off));
-    assert!(store_settings(&request, None, 1 << 30, 1 << 30).is_some());
+    assert!(store_settings("test tools", &request, None, 1 << 30, 1 << 30).is_some());
     // The opt-in policy keeps its own store namespace and never uses receipts.
     request.arguments = &arguments;
     request.solver_policy = crate::SolverPolicy::RememberedBest;
     assert!(receipt_store(&request).is_none());
     assert!(matches!(receipts_refused(&request), Status::Off));
     let policy = (crate::supervise::SolverPolicy::Select, "manifest");
-    assert!(store_settings(&request, Some(policy), 1 << 30, 1 << 30).is_some());
+    assert!(store_settings("test tools", &request, Some(policy), 1 << 30, 1 << 30).is_some());
     std::fs::remove_dir_all(project)?;
     Ok(())
 }

@@ -1758,11 +1758,11 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "sail-acceptance"
-version = "0.4.1"
+version = "0.4.2"
 
 [[package]]
 name = "sail-api"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "rustix",
  "sail-acceptance",
@@ -1776,7 +1776,7 @@ dependencies = [
 
 [[package]]
 name = "sail-bench"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "sail-api",
  "sail-conformance",
@@ -1793,7 +1793,7 @@ dependencies = [
 
 [[package]]
 name = "sail-cache"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "curve25519-dalek",
  "ed25519-dalek",
@@ -1806,7 +1806,7 @@ dependencies = [
 
 [[package]]
 name = "sail-conformance"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "nix",
  "sail-kani",
@@ -1819,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "sail-daemon"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -1844,7 +1844,7 @@ dependencies = [
 
 [[package]]
 name = "sail-dive"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "dive-api",
  "dive-ir",
@@ -1861,7 +1861,7 @@ dependencies = [
 
 [[package]]
 name = "sail-kani"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "curve25519-dalek",
  "ed25519-dalek",
@@ -1878,7 +1878,7 @@ dependencies = [
 
 [[package]]
 name = "sail-key"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "proptest",
  "sail-acceptance",
@@ -1889,11 +1889,11 @@ dependencies = [
 
 [[package]]
 name = "sail-ledger"
-version = "0.4.1"
+version = "0.4.2"
 
 [[package]]
 name = "sail-mcp"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "sail-api",
  "serde",
@@ -1903,7 +1903,7 @@ dependencies = [
 
 [[package]]
 name = "sail-portfolio"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "sail-smtlib",
  "sail-solver",
@@ -1912,7 +1912,7 @@ dependencies = [
 
 [[package]]
 name = "sail-runtime"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "rustix",
  "sail-api",
@@ -1927,7 +1927,7 @@ dependencies = [
 
 [[package]]
 name = "sail-session"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "proptest",
  "sail-smtlib",
@@ -1935,7 +1935,7 @@ dependencies = [
 
 [[package]]
 name = "sail-shim"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "proptest",
  "sail-acceptance",
@@ -1951,7 +1951,7 @@ dependencies = [
 
 [[package]]
 name = "sail-smtlib"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "proptest",
  "sail-acceptance",
@@ -1959,7 +1959,7 @@ dependencies = [
 
 [[package]]
 name = "sail-solve"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "ctrlc",
  "mimalloc",
@@ -1984,7 +1984,7 @@ dependencies = [
 
 [[package]]
 name = "sail-solver"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "serde",
  "sha2 0.10.9",
@@ -1992,7 +1992,7 @@ dependencies = [
 
 [[package]]
 name = "sail-verus"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "inotify",
  "rustix",
@@ -2056,9 +2056,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -2066,18 +2066,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2858,7 +2858,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "sail-verus",
  "serde",
