@@ -10,7 +10,7 @@ checkpoint 2026-11-28, [ADR 0180](decisions/0180-kani-phase-scope.md)). Symbolic
 (`sail runtime symbolic-check`, [#805](https://github.com/jeffreykentjr/sail/issues/805))
 ship as a point release when D.I.V.E. 0.3 lands
 ([milestone 17](https://github.com/jeffreykentjr/sail/milestone/17)).
-Sail 0.4.2 is in qualification for the [Linux Kani C compiler fix](decisions/0197-kani-linux-c-driver.md).
+Sail 0.4.2 is in qualification for the [Linux Kani compiler fix](decisions/0197-kani-linux-c-driver.md) and [Verus dependency reuse fixes](decisions/0198-failed-library-script-observations.md).
 Verus mutation testing moves to v0.5.0.
 
 The active execution tracker is

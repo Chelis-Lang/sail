@@ -15,6 +15,7 @@
 
 mod admission;
 mod compiler;
+pub(crate) mod lookup_trace;
 pub(crate) mod native;
 mod native_reads;
 mod release;
@@ -317,6 +318,9 @@ struct Unit {
     crate_name: String,
     package: String,
     verifying: bool,
+    /// Exact key inputs, used only to explain misses against this release profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_inputs: Option<Value>,
     /// The keyed arguments and environment, for inspection.
     args: Vec<String>,
     environment: BTreeMap<String, String>,
@@ -1021,17 +1025,39 @@ pub(crate) fn plan_miss(
             return components_miss(&extra);
         }
     }
-    // The shipped closure's admission is cheap to repeat; the compiler and
-    // runtime identity is not, so it is the reason left when this holds.
-    match registry {
-        Some(registry)
-            if reason == TOOLCHAIN_MISS
-                && admission::Closure::resolve(metadata, registry).is_none() =>
-        {
-            closure_miss(metadata).unwrap_or_else(|| LOOKUP_MISS.to_owned())
+    if let Some(registry) = registry
+        && reason == TOOLCHAIN_MISS
+    {
+        if let Some(difference) = closure_miss(metadata) {
+            return difference;
         }
-        _ => reason.to_owned(),
+        if let Some(difference) = admission::source_miss(metadata, registry) {
+            return difference;
+        }
     }
+    if reason == TOOLCHAIN_MISS
+        && let Some(reason) = separate_runtime(cargo_verus)
+    {
+        return reason;
+    }
+    reason.to_owned()
+}
+
+/// Describe the original verifier location when it is outside the proof archive.
+pub(crate) fn separate_runtime(cargo_verus: &Path) -> Option<String> {
+    let actual = runtime_root(cargo_verus)?;
+    let variant = actual.file_name()?;
+    let bundle = adjacent_bundle(variant)?;
+    let installed = bundle
+        .parent()?
+        .parent()?
+        .join("engine")
+        .join(variant)
+        .canonicalize()
+        .ok()?;
+    (installed != actual).then(|| format!(
+        "the selected Verus runtime {} is outside the shipped proof archive (select its bundled runtime with SAIL_VERUS_BUILD={})", actual.display(), installed.display()
+    ))
 }
 
 fn components_miss(extra: &[String]) -> String {
@@ -1552,6 +1578,7 @@ pub(crate) struct Call<'a> {
     arguments: &'a [OsString],
     normalizer: Normalizer,
     key: String,
+    key_inputs: Value,
     /// The invocation's whole environment (UTF-8 variables).
     vars: BTreeMap<String, String>,
     keyed_args: Vec<String>,
@@ -1905,6 +1932,7 @@ impl<'a> Call<'a> {
             arguments: args,
             normalizer,
             key,
+            key_inputs: identity,
             vars,
             keyed_args,
             environment,
@@ -2361,6 +2389,7 @@ impl<'a> Call<'a> {
         let unit = Unit {
             schema: SCHEMA,
             key: self.key.clone(),
+            key_inputs: Some(self.key_inputs.clone()),
             crate_name: self.crate_name.clone(),
             package: self.package.clone(),
             verifying: self.verifying,
@@ -2429,10 +2458,12 @@ impl<'a> Call<'a> {
                 });
             served = format!("served rlimit-subsumed {key}");
         }
-        self.trace(match &outcome {
-            Ok(_) => &served,
-            Err(Refusal::Miss(reason) | Refusal::Damaged(reason)) => reason,
-        });
+        match &outcome {
+            Ok(_) => self.trace(&served),
+            Err(Refusal::Miss(reason) | Refusal::Damaged(reason)) => {
+                self.trace_profiles(reason);
+            }
+        }
         outcome.ok()
     }
 
@@ -2487,7 +2518,17 @@ impl<'a> Call<'a> {
     }
 
     /// Writes this lookup's keyed inputs and outcome under [`TRACE_ENV`].
+    fn trace_profiles(&self, outcome: &str) {
+        if self.vars.contains_key(TRACE_ENV) {
+            self.write_trace(outcome, lookup_trace::profiles(self).as_deref());
+        }
+    }
+
     fn trace(&self, outcome: &str) {
+        self.write_trace(outcome, None);
+    }
+
+    fn write_trace(&self, outcome: &str, profiles: Option<&[Value]>) {
         let Some(directory) = self.vars.get(TRACE_ENV) else {
             return;
         };
@@ -2503,6 +2544,7 @@ impl<'a> Call<'a> {
                 "args": self.keyed_args,
                 "environment": self.environment,
                 "externs": self.externs,
+                "release_profiles": profiles,
             }))
             .unwrap_or_default(),
         );
@@ -2565,6 +2607,11 @@ impl<'a> Call<'a> {
                     "release admission outside serving mode".to_owned(),
                 ));
             };
+            if !release.contains_unit(key) {
+                return Err(Refusal::Miss(
+                    "no release profile for this compiler key".to_owned(),
+                ));
+            }
             release
                 .read_unit(bundle, key)
                 .ok_or_else(|| Refusal::Miss("release index or unit changed".to_owned()))

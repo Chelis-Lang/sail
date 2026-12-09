@@ -57,8 +57,18 @@ Release archives include preverified vstd for the supported dependency and
 compiler setup. A matching fresh project or worktree can use that proof;
 otherwise it compiles and verifies normally. Signed solver replies in the
 archive can still answer exact matching queries on a proof-bundle miss.
+When the cache and archive have identical validated Verus runtimes, normal
+verification uses the archive copy beside its proof. An explicit
+`SAIL_VERUS_BUILD` still selects the requested runtime.
 A `SAIL3138` note (JSON, or `SAIL_EXPLAIN=1`) explains a miss and any available alignment commands; Sail
-does not change the project's dependencies for you. See
+does not change the project's dependencies for you. For a fresh target, set `export SAIL_SHIPPED_TRACE="$(mktemp -d)"`, then run
+`sail verify --output json` and inspect that directory. Use an absolute directory outside the project so creating a trace cannot change
+a build script’s watched inputs. A `run-*.json` record gives the reason
+even when source admission stops before a compiler lookup. On a compiler-key
+miss, the vstd trace lists each recorded profile and its differing key fields.
+For a changed native dependency, the `externs` difference names the compiler
+argument and gives both digests. The same Rust sources can produce different
+proc-macro shared libraries on different Linux distributions. See
 [installation](install.md) and [performance](performance.md).
 
 The old `dependency-store/v1` that copied ordinary Cargo build outputs between
@@ -77,8 +87,10 @@ not proof: an intact, matching verification receipt is still required.
 
 A run that ends in ordinary proof errors keeps vstd and the other compiled
 dependencies, as plain `cargo verus verify` does, so the passing run after a
-fix verifies only the edited crate. This needs a Current run in which every
-selected target's verifier finished normally with a complete result, or, for a
+fix verifies only the edited crate. This needs a Current run. When Cargo reports a completed failed build and a
+package library failed its proof, the package's unstarted binary can keep the
+dependency observations. Every verifier that started must finish normally.
+Other selected targets need a complete result or, for a
 focused run (`--verify-module`, `--verify-function`), with a result that says
 it verified part of the crate. Before focused runs qualified, the passing call
 after a failing focused one rebuilt the whole dependency closure (#441). It holds for a project's first managed run too, which records the

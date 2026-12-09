@@ -352,6 +352,10 @@ impl Admission {
             })
     }
 
+    pub(super) fn contains_unit(&self, key: &str) -> bool {
+        self.members.contains_key(&format!("units/{key}/unit.json"))
+    }
+
     pub(super) fn read_unit(&self, bundle: &Path, key: &str) -> Option<Vec<u8>> {
         let raw = bytes(&bundle.join("units").join(key).join("unit.json"))?;
         self.unit_matches(bundle, key, &raw).then_some(raw)

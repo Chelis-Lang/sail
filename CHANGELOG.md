@@ -21,6 +21,11 @@ until it ships with D.I.V.E. 0.3.
 
 ## 0.4.2
 
+- Verus keeps validated dependency build-script observations after a package
+  library fails verification and Cargo consequently never starts its binary.
+  Shipped-vstd traces identify differences in native compiler inputs. See
+  [managed cold starts](docs/managed-cold-start.md).
+
 - Fixed Kani error `SAIL6304` on Linux x86-64 when the verification process
   cannot find a system C compiler, including inside Linux user namespaces.
   Run `sail engine install --backend kani` in the affected environment after

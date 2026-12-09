@@ -23,6 +23,11 @@ In a Cargo project using Verus, run:
 sail verify --output json
 ```
 
+For a shipped-vstd miss (`SAIL3138`), set
+`export SAIL_SHIPPED_TRACE="$(mktemp -d)"` before verifying a fresh target.
+Inspect the run record for a source refusal and the vstd profile differences
+for the names and digests of changed native compiler inputs.
+
 `sail verify` takes the arguments you would pass to `cargo verus verify`.
 
 Use the failure locations and diagnostics to revise the code or proof, then
