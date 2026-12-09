@@ -23,3 +23,6 @@ staged verifier tools retain precedence on the child search path.
 This adds a roughly 54 MB download on affected installations. Run setup inside
 the namespace that needs it. The fallback uses the existing host glibc floor.
 The installer carries the launcher source in the published CLI crate.
+
+The [native qualification record](../validation/kani-linux-c-driver.md) covers
+both compiler routes, the failing controls and the original 0.4.1 captures.
