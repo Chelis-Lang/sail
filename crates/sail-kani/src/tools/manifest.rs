@@ -81,6 +81,8 @@ struct Manifest {
     stage: String,
     rust: String,
     stage_files: BTreeMap<String, Entry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    compiler_files: BTreeMap<String, Entry>,
     rust_files: BTreeMap<String, Entry>,
 }
 
@@ -214,6 +216,25 @@ fn check_tree(
 }
 
 impl Manifest {
+    fn payload(entries: &BTreeMap<String, Entry>) -> Result<BTreeMap<String, Payload>, Error> {
+        let mut payload = BTreeMap::new();
+        for (name, entry) in entries {
+            let sha256 = entry
+                .sha256
+                .clone()
+                .ok_or_else(|| refuse("unhashed staged bundle file"))?;
+            payload.insert(
+                name.clone(),
+                Payload {
+                    bytes: entry.stamp.bytes,
+                    executable: entry.executable,
+                    sha256,
+                },
+            );
+        }
+        Ok(payload)
+    }
+
     /// The recorded hashes must be exactly the embedded pins.
     fn validate(&self, stage: &Stage) -> Result<(), Error> {
         let pins = host_pins().map_err(refuse)?;
@@ -226,20 +247,11 @@ impl Manifest {
         {
             return Err(refuse("manifest identity differs"));
         }
-        let mut bundle = BTreeMap::new();
-        for (name, entry) in &self.stage_files {
-            let sha256 = entry
-                .sha256
-                .clone()
-                .ok_or_else(|| refuse("unhashed staged bundle file"))?;
-            bundle.insert(
-                name.clone(),
-                Payload {
-                    bytes: entry.stamp.bytes,
-                    executable: entry.executable,
-                    sha256,
-                },
-            );
+        let bundle = Self::payload(&self.stage_files)?;
+        if stage.compiler.is_some() {
+            super::compiler::validate(&Self::payload(&self.compiler_files)?).map_err(refuse)?;
+        } else if !self.compiler_files.is_empty() {
+            return Err(refuse("unexpected fallback compiler in manifest"));
         }
         if bundle != expected().map_err(refuse)? {
             return Err(refuse("manifest bundle inventory differs from the pin"));
@@ -357,6 +369,12 @@ impl Stage {
             rust_tree_sha256: host_pins().map_err(refuse)?.rust_tree.into(),
             stage: text(&self.root)?,
             rust: text(&self.rust)?,
+            compiler_files: self
+                .compiler
+                .as_ref()
+                .map(|dir| seal_tree(dir, None, &BTreeSet::new()))
+                .transpose()?
+                .unwrap_or_default(),
             stage_files,
             rust_files,
         };
@@ -375,6 +393,7 @@ impl Stage {
     /// full authentication, which refuses changed bytes with `SAIL6303`.
     pub fn open(root: &Path, original: &Path, rust: &Path, manifest: &Path) -> Result<Self, Error> {
         let stage = Self {
+            compiler: super::compiler::for_stage(root),
             root: root.canonicalize().map_err(refuse)?,
             original: original.canonicalize().map_err(refuse)?,
             rust: rust.canonicalize().map_err(refuse)?,
@@ -426,7 +445,12 @@ impl Stage {
         let stage_updated = check_tree(&self.root, Some(&self.rust), &mut record.stage_files)?;
         let rust_updated = check_tree(&self.rust, None, &mut record.rust_files)?;
         self.route()?;
-        let bytes = if stage_updated || rust_updated {
+        let compiler_updated = if let Some(directory) = &self.compiler {
+            check_tree(directory, None, &mut record.compiler_files)?
+        } else {
+            false
+        };
+        let bytes = if stage_updated || rust_updated || compiler_updated {
             write(manifest, &record)?
         } else {
             bytes
@@ -503,6 +527,7 @@ mod tests {
     fn manifest_must_match_the_embedded_pins() -> Result<(), Box<dyn std::error::Error>> {
         let root = private("manifest-pins")?;
         let stage = Stage {
+            compiler: None,
             root: root.clone(),
             original: root.clone(),
             rust: root.clone(),
@@ -516,6 +541,7 @@ mod tests {
             stage: text(&root)?,
             rust: text(&root)?,
             stage_files: BTreeMap::new(),
+            compiler_files: BTreeMap::new(),
             rust_files: BTreeMap::new(),
         };
         assert!(record.validate(&stage).is_err());
@@ -539,6 +565,7 @@ mod tests {
         std::fs::write(rust.join("lib"), b"library")?;
         std::os::unix::fs::symlink(&rust, root.join("toolchain"))?;
         let stage = Stage {
+            compiler: None,
             root: root.clone(),
             original: root.clone(),
             rust: rust.clone(),
@@ -552,6 +579,7 @@ mod tests {
             stage: text(&root)?,
             rust: text(&rust)?,
             stage_files: seal_tree(&root, Some(&rust), &BTreeSet::new())?,
+            compiler_files: BTreeMap::new(),
             rust_files: seal_tree(&rust, None, &BTreeSet::new())?,
         };
         let path = parent.join("manifest.json");

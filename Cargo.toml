@@ -4,7 +4,7 @@ members = ["crates/*", "xtask"]
 default-members = ["crates/*"]
 
 [workspace.package]
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 rust-version = "1.99"
 publish = false
@@ -12,7 +12,7 @@ repository = "https://github.com/jeffreykentjr/sail"
 license = "MIT"
 
 [workspace.dependencies]
-sail-acceptance = { path = "crates/sail-acceptance", version = "=0.4.1" }
+sail-acceptance = { path = "crates/sail-acceptance", version = "=0.4.2" }
 # Safe bounded Unix RPC connection setup, including listener backlog pressure.
 socket2 = "=0.6.5"
 # Contributor-only fatal-entry capture witness; safe raw stdin close (ADR 0113).
@@ -26,24 +26,24 @@ libproc = { version = "=0.15.0", default-features = false }
 mimalloc = { version = "=0.1.52", default-features = false }
 # Bounded block compression for exact CBMC result spools (ADR 0188).
 lz4_flex = { version = "=0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
-sail-smtlib = { path = "crates/sail-smtlib", version = "=0.4.1" }
-sail-session = { path = "crates/sail-session", version = "=0.4.1" }
-sail-key = { path = "crates/sail-key", version = "=0.4.1" }
-sail-cache = { path = "crates/sail-cache", version = "=0.4.1" }
-sail-solver = { path = "crates/sail-solver", version = "=0.4.1" }
-sail-shim = { path = "crates/sail-shim", version = "=0.4.1" }
-sail-verus = { path = "crates/sail-verus", version = "=0.4.1" }
-sail-ledger = { path = "crates/sail-ledger", version = "=0.4.1" }
-sail-portfolio = { path = "crates/sail-portfolio", version = "=0.4.1" }
-sail-daemon = { path = "crates/sail-daemon", version = "=0.4.1" }
-sail-api = { path = "crates/sail-api", version = "=0.4.1" }
-sail-runtime = { path = "crates/sail-runtime", version = "=0.4.1" }
-sail-dive = { path = "crates/sail-dive", version = "=0.4.1" }
-sail-kani = { path = "crates/sail-kani", version = "=0.4.1" }
-sail-mcp = { path = "crates/sail-mcp", version = "=0.4.1" }
-sail-cli = { package = "sail-solve", path = "crates/sail-cli", version = "=0.4.1" }
-sail-conformance = { path = "crates/sail-conformance", version = "=0.4.1" }
-sail-bench = { path = "crates/sail-bench", version = "=0.4.1" }
+sail-smtlib = { path = "crates/sail-smtlib", version = "=0.4.2" }
+sail-session = { path = "crates/sail-session", version = "=0.4.2" }
+sail-key = { path = "crates/sail-key", version = "=0.4.2" }
+sail-cache = { path = "crates/sail-cache", version = "=0.4.2" }
+sail-solver = { path = "crates/sail-solver", version = "=0.4.2" }
+sail-shim = { path = "crates/sail-shim", version = "=0.4.2" }
+sail-verus = { path = "crates/sail-verus", version = "=0.4.2" }
+sail-ledger = { path = "crates/sail-ledger", version = "=0.4.2" }
+sail-portfolio = { path = "crates/sail-portfolio", version = "=0.4.2" }
+sail-daemon = { path = "crates/sail-daemon", version = "=0.4.2" }
+sail-api = { path = "crates/sail-api", version = "=0.4.2" }
+sail-runtime = { path = "crates/sail-runtime", version = "=0.4.2" }
+sail-dive = { path = "crates/sail-dive", version = "=0.4.2" }
+sail-kani = { path = "crates/sail-kani", version = "=0.4.2" }
+sail-mcp = { path = "crates/sail-mcp", version = "=0.4.2" }
+sail-cli = { package = "sail-solve", path = "crates/sail-cli", version = "=0.4.2" }
+sail-conformance = { path = "crates/sail-conformance", version = "=0.4.2" }
+sail-bench = { path = "crates/sail-bench", version = "=0.4.2" }
 # Native temporal checking (ADR 0172). D.I.V.E. publishes its crates in
 # lockstep; sail_api::temporal::DIVE_VERSION states the same exact version,
 # and moving it requires native conformance.

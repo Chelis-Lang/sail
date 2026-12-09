@@ -20,6 +20,7 @@ RESOURCES = {
     ),
     "sail-cli": (
         "ci/kani-fetch.py",
+        "ci/kani-cc.zig",
         "ci/kani-install.py",
         "ci/kani-bundle.py",
         "ci/kani-toolchain.py",

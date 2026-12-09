@@ -172,3 +172,4 @@ Use [the template](0000-template.md) for a new decision.
 - [0194: Require the patched Curve25519 backend for cache signatures](0194-patched-curve25519-for-cache-signatures.md) (accepted; RUSTSEC-2026-0620)
 - [0195: Hosted CI once per merge-ready head](0195-hosted-ci-once-per-ready-head.md) (accepted; drafts run nothing, documentation-only PRs skip solver, conformance and end-to-end jobs, pushes to `main` refresh caches only on dependency, toolchain or image changes)
 - [0196: macOS arm64 Kani supervision](0196-macos-kani-supervision.md) (accepted; process group per stand-in, kqueue fork tracking, freeze/verify/kill sweeps and sampled-footprint memory; Linux documents byte-identical; Mac qualification pending)
+- [0197. A pinned C compiler for Kani on Linux x86-64](0197-kani-linux-c-driver.md)

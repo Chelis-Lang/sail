@@ -406,6 +406,13 @@ and `--ci-cargo-home PATH`. With those inputs, the corpus checkout under
 paths. Use `--ci-memory-max SIZE` for the writer's explicit memory budget.
 The signed row requires a signer and passes `--no-store`. Any
 fallback or check disagreement fails the row and retains both samples.
+To check Linux compiler discovery against an installed archive or Cargo binary,
+run `python3 scripts/test-kani-linux-cc.py /path/to/sail` on a native host.
+Repeat inside a user namespace with the host root UID unmapped, first running
+`sail engine install --backend kani` there, then add `--expect-fallback`.
+The two locked fixtures exercise CBMC preprocessing, a Cargo dependency build
+script, unchanged receipt eligibility and a failing assertion after an edit.
+
 Native qualification uses [the W8 runner](validation/kani-signed-ci.md).
 
 Both arms pass the project's recorded CI flags. Kani applies harness-specific

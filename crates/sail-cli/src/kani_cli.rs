@@ -340,7 +340,14 @@ fn stage(root: &std::path::Path) -> Result<(sail_kani::tools::Stage, PathBuf), S
     let runtime = root.join(format!("{release}-{suffix}"));
     let (bundle, rust) = (runtime.join("bundle"), runtime.join("rust"));
     let stage_path = root.join(format!("stage-{release}-{suffix}"));
-    let manifest = root.join(format!("stage-{release}-{suffix}.manifest.json"));
+    // Peers in different user namespaces may share the runtime and stage.
+    // Each checks its own inventory, including the fallback only if selected.
+    let manifest = if sail_kani::tools::compiler::needed() {
+        let compiler = sail_kani::tools::compiler::DIRECTORY;
+        root.join(format!("stage-{release}-{suffix}-{compiler}.manifest.json"))
+    } else {
+        root.join(format!("stage-{release}-{suffix}.manifest.json"))
+    };
     if let Ok(stage) = Stage::open(&stage_path, &bundle, &rust, &manifest) {
         return Ok((stage, manifest));
     }

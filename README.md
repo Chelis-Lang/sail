@@ -33,12 +33,12 @@ edits; Sail 0.3.0 added [proof health](docs/proof-health.md), CI reports with
 
 ## Install
 
-Sail 0.4.1 is published as native archives and as the crates.io package
+Sail 0.4.2 is published as native archives and as the crates.io package
 `sail-solve`. The executable remains `sail`.
 
 ```sh
 rustup toolchain install 1.99.1 --profile minimal --component rust-src
-cargo +1.99.1 install sail-solve --version 0.4.1 --locked
+cargo +1.99.1 install sail-solve --version 0.4.2 --locked
 sail engine install
 ```
 

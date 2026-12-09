@@ -345,6 +345,13 @@ pub struct Target {
 }
 
 impl Target {
+    fn check_stage(&self, stage: &Stage) -> Result<(), Error> {
+        if self.tools != crate::tools::selected_identity(stage.compiler.is_some()) {
+            return Err(refuse("kept target and stage tool identities differ"));
+        }
+        Ok(())
+    }
+
     /// Open (creating if needed) the target for `project` and the pinned tool
     /// `identity` under the private `parent`, waiting up to `wait` for another
     /// run to release it.
@@ -661,6 +668,7 @@ struct Supervised {
 /// Sail cannot read, or a manifest it cannot read, turns the store off for
 /// the run.
 fn store_settings(
+    tools: &str,
     request: &Request<'_>,
     policy: Option<(PolicyAction, &str)>,
     budget: u64,
@@ -688,7 +696,7 @@ fn store_settings(
     Some(crate::supervise::store::Settings {
         root: store.root.to_str()?.to_owned(),
         namespace,
-        tools: crate::tools::identity(),
+        tools: tools.to_owned(),
         max_bytes: store.max_bytes,
         harness_timeout_ms,
     })
@@ -817,6 +825,7 @@ fn supervise(
     let policy = solver_policy_action(request);
     let store = if request.solver_policy == SolverPolicy::Original || policy.is_some() {
         store_settings(
+            &target.tools,
             request,
             policy
                 .as_ref()
@@ -1153,7 +1162,7 @@ fn keyed<'s>(
     harnesses.sort_unstable();
     let identity = crate::receipts::Identity {
         single,
-        tools: crate::tools::identity(),
+        tools: target.tools.clone(),
         stage: &stage_root,
         supervisor_sha256: crate::receipts::file_sha256(request.supervisor.binary)
             .map_err(unkeyed)?,
@@ -1418,6 +1427,7 @@ fn attempt<'s>(
     replay: bool,
 ) -> Result<Attempt<'s>, Error> {
     validate(request, cancel)?;
+    target.check_stage(stage)?;
     confirm(stage, check, true)?;
     let directory = new_directory(destination)?;
     let (project, cargo_home) = canonical_inputs(request)?;
@@ -2018,10 +2028,6 @@ fn text(path: &Path) -> Result<String, Error> {
         .ok_or_else(|| refuse("execution paths must be valid UTF-8"))
 }
 
-/// Fixed system directories admitted after the staged tools, when present,
-/// owned by root and not writable by group or others.
-const SYSTEM_PATH: [&str; 2] = ["/usr/bin", "/bin"];
-
 /// `PATH` for the driver: the run's supervisor links for `cbmc` and
 /// `goto-instrument`, the staged Rust toolchain and bundle, then the fixed
 /// system list. The staged entries are authenticated by the stage check; each
@@ -2042,20 +2048,11 @@ fn tool_path(stage: &Stage) -> Result<String, Error> {
         text(&stage.root().join("toolchain").join("bin"))?,
         text(&stage.root().join("bin"))?,
     ];
-    let mut seen = std::collections::BTreeSet::new();
-    for system in SYSTEM_PATH {
-        let Ok(canonical) = Path::new(system).canonicalize() else {
-            continue;
-        };
-        let Ok(metadata) = std::fs::metadata(&canonical) else {
-            continue;
-        };
-        if !metadata.is_dir() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
-            continue;
-        }
-        if seen.insert(canonical) {
-            entries.push(system.to_owned());
-        }
+    if let Some(compiler) = &stage.compiler {
+        entries.push(text(&compiler.join("bin"))?);
+    }
+    for path in crate::tools::compiler::system_paths() {
+        entries.push(text(path)?);
     }
     if entries.iter().any(|entry| entry.contains(':')) {
         return Err(refuse("tool paths cannot contain PATH separators"));

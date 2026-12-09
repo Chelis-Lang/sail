@@ -19,6 +19,13 @@ until it ships with D.I.V.E. 0.3.
 - `sail runtime symbolic-check --strategy finite-induction` can carry a complete bounded safety certificate into a fresh session.
 - Recheck finite safety models across processes with `sail runtime symbolic-check` and a Dive installation supporting symbolic predicate transfer. Each receiving process proves the candidate against its current model.
 
+## 0.4.2
+
+- Fixed Kani error `SAIL6304` on Linux x86-64 when the verification process
+  cannot find a system C compiler, including inside Linux user namespaces.
+  Run `sail engine install --backend kani` in the affected environment after
+  upgrading. See the [release notes](docs/release-notes/0.4.2.md).
+
 ## 0.4.1
 
 Sail 0.4.1 follows the repository's move to
