@@ -2,6 +2,7 @@
 """Exercise issue 879 against an installed Linux Sail and prepared Kani runtime."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -44,7 +45,8 @@ mod proofs {
 }
 """
     source.write_text(passing)
-    subprocess.run([cargo, "generate-lockfile", "--offline"], cwd=project, check=True)
+    subprocess.run([cargo, "generate-lockfile", "--offline"], cwd=project, check=True,
+                   env={**os.environ, "RUSTC": str(cargo.with_name("rustc"))})
     first = check(sail, project, "bounded_success")
     request = json.loads((Path(first["capture"]) / "request.json").read_bytes())
     path = request["environment"]["PATH"].split(":")
