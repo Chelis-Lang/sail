@@ -37,9 +37,7 @@ after a qualified GitHub release is published (ADR 0098).
 
 ## Crates.io publication
 
-The owner authorized `sail-solve` and its public dependency set. The current stable
-registry release is `0.3.0`, following `0.2.0` and initial prerelease
-`0.2.0-rc.1`. Publication does not close the wider performance goals. The CLI
+The owner authorized `sail-solve` and its public dependency set. The [release record](validation/release-candidate.md) gives the stable version, source and publication checks. The CLI
 package retains the `sail` executable and installs `sail-solve-z3`,
 `sail-runtime-worker` and `sail-kani-supervise` beside it. Contributor tools
 remain unpublished. Release archives ship the same binaries in `bin/`:

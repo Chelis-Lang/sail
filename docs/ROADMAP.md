@@ -4,13 +4,14 @@ Current ordering follows the owner's 2026-11-19 decision, recorded in
 [ADR 0174](decisions/0174-v030-native-temporal-scope.md), which amends
 [ADR 0109](decisions/0109-oyster-retired-v030-scope.md) and
 [ADR 0100](decisions/0100-mutation-first-roadmap.md). The latest stable release
-is **0.4.1** (2026-12-08), which is 0.4.0 (2026-12-01) at the repository's new address,
-`jeffreykentjr/sail`. 0.4.0 brought Kani harnesses into Sail (owner
-checkpoint 2026-11-28, [ADR 0180](decisions/0180-kani-phase-scope.md)). Symbolic rechecks
+is **0.4.2** (2026-12-10). It fixes [Kani's Linux C compiler selection](decisions/0197-kani-linux-c-driver.md)
+and [Verus dependency reuse](decisions/0198-failed-library-script-observations.md).
+See the [native release qualification](validation/release-candidate.md#042-release).
+Sail 0.4.0 introduced Kani harnesses ([ADR 0180](decisions/0180-kani-phase-scope.md)).
+Symbolic rechecks
 (`sail runtime symbolic-check`, [#805](https://github.com/jeffreykentjr/sail/issues/805))
 ship as a point release when D.I.V.E. 0.3 lands
 ([milestone 17](https://github.com/jeffreykentjr/sail/milestone/17)).
-Sail 0.4.2 is in qualification for the [Linux Kani compiler fix](decisions/0197-kani-linux-c-driver.md) and [Verus dependency reuse fixes](decisions/0198-failed-library-script-observations.md).
 Verus mutation testing moves to v0.5.0.
 
 The active execution tracker is

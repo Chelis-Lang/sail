@@ -1,11 +1,56 @@
 # Release-candidate validation
 
-**Current status:** [Sail 0.4.1 is published](https://github.com/jeffreykentjr/sail/releases/tag/v0.4.1)
-(tag `v0.4.1`, `ffea052d`, 2026-12-08). It has both attested native archives
-and seventeen matching crates.io packages, and it links D.I.V.E. 0.2.0 from
-crates.io. It is 0.4.0 at the repository's new address, published under the
-owner's approval of a point release once its gates passed. Earlier releases
-below keep their original sources and scope.
+**Current release** [Sail 0.4.2](https://github.com/jeffreykentjr/sail/releases/tag/v0.4.2) was published on 2026-12-10 from
+`a47caaf0c1f7a9cc3f79b0540cd89f4bb9753bd7`. Both native archives are attested, and all 17
+matching crates are available on crates.io.
+
+## 0.4.2 release
+
+The Linux x86-64 archive was built on native EC2 in us-east-1. The macOS
+arm64 archive was built on the EC2 mac2.metal host in eu-west-1. Both used
+the exact merged source of [PR 882](https://github.com/jeffreykentjr/sail/pull/882), which includes
+[PR 880](https://github.com/jeffreykentjr/sail/pull/880). The staged package index, first-use proof
+bundle and bundled engine were checked again after unpacking.
+
+| Archive | Bytes | SHA-256 |
+|---|---:|---|
+| `sail-0.4.2-aarch64-apple-darwin.tar.gz` | 74,294,954 | `8dd61533805cf5a279d722dcad8b6cd4d2aa38f960793892eebeddd27fdb41af` |
+| `sail-0.4.2-x86_64-unknown-linux-gnu.tar.gz` | 78,306,795 | `aae2a01c9bed4e848468a759f88c5ec42d8354e4a6df100bf3f0f5c1abf29c83` |
+
+- On fresh Ubuntu, 0.4.1 reproduced both Linux Kani compiler failures in
+  a user namespace. The release verified both fixtures with and without
+  the namespace, reused the eligible result and found each deliberately
+  false assertion. Native Kani conformance matched 78 harnesses over
+  three rounds. All seven native fault controls passed, including the
+  delegated memory cap. See the [Kani qualification](kani-linux-c-driver.md).
+- Native Linux and macOS served the shipped vstd proof across all four
+  archive selections with a populated engine cache. The two false library
+  edits exited 101 and the restored source exited 0, retaining the original
+  establishing proof in all three runs. The larger private project was
+  unavailable. Fedora's different native macro bytes produced a diagnosed
+  cold verification. See the [Verus qualification](verus-dependency-reuse-881.md).
+- The full native Linux workspace, solver and end-to-end gates passed.
+  The Apple silicon host gate passed all 1,743 tests, including a daemon
+  test that needed one retry. Nextest also flagged an open output handle
+  in the passing MCP comparison test. A prior single-thread libtest run timed out
+  in the portfolio guard. The passing run used default libtest thread
+  selection for that test, preserving every assertion and timeout.
+  [All required hosted checks passed](https://github.com/jeffreykentjr/sail/actions/runs/48438218499).
+- All four deep corpus arms agreed on 159 units and
+  13,166 functions each. The two optional Singular projects
+  were skipped. All 205 mutants and both reverts for each of four
+  catalogues matched stock. The fork test-suite controls and stock oracle
+  passed on the final commit. The full fast and standard suites also passed.
+- The [attestation workflow](https://github.com/jeffreykentjr/sail/actions/runs/48470169703) signed both draft
+  archives. Downloaded assets matched the native copies. Both attestations
+  and the installer's required-attestation path passed before publication.
+- The [publication workflow](https://github.com/jeffreykentjr/sail/actions/runs/48470376216) uploaded all 17
+  packages. The downloaded package archives matched the public registry
+  checksums, and repackaging the tagged source reproduced all 17. A fresh
+  `cargo +1.99.1 install sail-solve --version 0.4.2 --locked` on Linux and
+  macOS installed all four binaries. The installed CLI passed the Kani
+  positive and counterexample controls and the Verus failing-edit sequence
+  using the released engine.
 
 ## 0.4.1 release
 
