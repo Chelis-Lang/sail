@@ -270,7 +270,7 @@ impl Installed {
     /// `SAIL3120` if missing, misidentified, or corrupted. Run
     /// `cargo xtask build-verus-engine` to install the explicit variant.
     pub fn locate(cache: &Path, pins: &Pins) -> Result<Self> {
-        Self::at(&resolve_build(cache, pins), pins)
+        Self::select(cache, pins, |build, _| Self::at(&build, pins))
     }
 
     /// [`Installed::locate`] for every ordinary verification (ADR 0043):
@@ -285,11 +285,48 @@ impl Installed {
     /// # Errors
     /// `SAIL3120` if missing, misidentified, or corrupted.
     pub fn locate_verified(cache: &Path, pins: &Pins) -> Result<Self> {
-        let build = resolve_build(cache, pins);
+        Self::select(cache, pins, |build, slot| {
+            Self::verified_at(cache, pins, build, slot)
+        })
+    }
+
+    // Validate the selected cache runtime before considering the release copy.
+    // Compiler children can authenticate the proof only beside its installed
+    // engine. Equal verified manifests bind every runtime artifact on both sides.
+    fn select(
+        cache: &Path,
+        pins: &Pins,
+        verify: impl Fn(PathBuf, &str) -> Result<Self>,
+    ) -> Result<Self> {
+        let selected = verify(resolve_build(cache, pins), "verus")?;
+        if std::env::var_os(BUILD_ENV).is_some_and(|value| !value.is_empty())
+            || selected.build != build_dir(cache, pins)
+        {
+            return Ok(selected);
+        }
+        let candidate = bundled_dir(pins).and_then(|bundled| {
+            let release = bundled.parent()?.parent()?;
+            if !release.join("release-files.json").is_file()
+                || !release
+                    .join("deps")
+                    .join(bundled.file_name()?)
+                    .join("manifest.json")
+                    .is_file()
+            {
+                return None;
+            }
+            verify(bundled, "verus-bundled").ok()
+        });
+        Ok(candidate
+            .filter(|other| other.manifest_sha256 == selected.manifest_sha256)
+            .unwrap_or(selected))
+    }
+
+    fn verified_at(cache: &Path, pins: &Pins, build: PathBuf, slot: &str) -> Result<Self> {
         let (manifest, manifest_sha256) = preflight(&build, pins)?;
         let record = cache
             .join("runtime-identities")
-            .join(format!("verus-{manifest_sha256}.json"));
+            .join(format!("{slot}-{manifest_sha256}.json"));
         let stats = runtime_stats(&build);
         let recorded = std::fs::read(&record)
             .ok()

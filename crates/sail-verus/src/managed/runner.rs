@@ -1927,12 +1927,32 @@ fn negative_compiler_generation(
         {
             return Some(false);
         }
+        // Cargo cannot start a package's binary after its own library fails.
+        // A completed failed build and the complete start/finish inventory
+        // distinguish this unscheduled target from an interrupted compiler.
+        let failed_libraries: BTreeSet<_> = expected
+            .iter()
+            .filter(|(id, name, kind)| {
+                kind == "lib"
+                    && calls.values().any(|call| {
+                        call.report.exit_code == Some(1)
+                            && selected_call(data, (id, name, kind), call)
+                    })
+            })
+            .map(|(id, _, _)| id)
+            .collect();
+        let mut finished = None;
         Some(expected.iter().all(|(id, name, kind)| {
-            calls
+            match calls
                 .values()
                 .filter(|call| selected_call(data, (id, name, kind), call))
                 .count()
-                == 1
+            {
+                1 => true,
+                0 if proof_failure && kind == "bin" && failed_libraries.contains(id) => *finished
+                    .get_or_insert_with(|| cargo_build_failed(&paths.run.join("cargo.stdout"))),
+                _ => false,
+            }
         }))
     };
     check() == Some(true)
@@ -4751,16 +4771,17 @@ fn run_recorded(
         // that otherwise reads only as a lookup mismatch (#563).
         shipped_miss.get_or_insert_with(|| {
             super::shipped::forwarded_miss(&config.args)
-                .or_else(|| super::shipped::closure_miss(&data))
                 .or_else(|| {
                     shipped_plan
                         .as_ref()
                         .and_then(super::shipped::native::declined_miss)
                 })
+                .or_else(|| super::shipped::separate_runtime(&config.cargo_verus))
                 .unwrap_or_else(|| super::shipped::LOOKUP_MISS.to_owned())
         });
     }
     if let Some(reason) = shipped_miss {
+        super::shipped::lookup_trace::finish(&run_id, shipped_plan.as_ref(), &reason);
         let message = shipped_miss_message(&reason);
         if show_notes {
             let _ = writeln!(err, "note[SAIL3138]: {message}");
@@ -6189,6 +6210,38 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn failed_library_keeps_script_contracts_when_cargo_never_started_its_binary()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let mut f = NegativeGeneration::new("unscheduled-bin")?;
+        f.data["packages"][0]["targets"]
+            .as_array_mut()
+            .ok_or("targets")?
+            .push(serde_json::json!({"name":"tool","kind":["bin"]}));
+        f.expected
+            .insert(("input".into(), "tool".into(), "bin".into()));
+        assert!(!f.eligible(), "missing Cargo completion");
+        std::fs::write(
+            f.paths.run.join("cargo.stdout"),
+            b"{\"reason\":\"build-finished\",\"success\":false}\n",
+        )?;
+        assert!(f.eligible());
+        f.expected
+            .insert(("unrelated".into(), "another".into(), "bin".into()));
+        assert!(!f.eligible(), "a different package is not covered");
+        f.expected
+            .remove(&("unrelated".into(), "another".into(), "bin".into()));
+        std::fs::write(
+            f.paths.run.join("invocations/2.started"),
+            b"{\"run_id\":\"run\",\"target\":\"tool\"}",
+        )?;
+        assert!(
+            !f.eligible(),
+            "a started binary requires its own completion"
+        );
+        Ok(())
     }
 
     /// #441: a focused failing run keeps the dependencies' script contracts

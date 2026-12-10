@@ -721,34 +721,53 @@ fn compare(
     }
 }
 
+/// The exact source refusal for an otherwise admitted resolution.
+pub(super) fn source_miss(metadata: &Value, registry: &Path) -> Option<String> {
+    let (_, policy, packages) = matched_policy(metadata, registry, &POLICIES)?;
+    packages.iter().find_map(|name| {
+        let expected = policy.packages.get(name)?;
+        package_mismatch(&registry.join(name), expected)
+            .map(|reason| format!("registry package {name} {reason}"))
+    })
+}
+
 fn check_package(root: &Path, expected: &Package) -> bool {
+    package_mismatch(root, expected).is_none()
+}
+
+fn package_mismatch(root: &Path, expected: &Package) -> Option<String> {
     let Some(mut actual) = super::package_tree(root) else {
-        return false;
+        return Some("could not be read as a bounded tree of regular source files".into());
     };
-    // Cargo creates these bookkeeping files after authenticated extraction.
-    // Their contents are checked independently; they are not compiler sources.
+    // Cargo's bookkeeping files are checked independently from compiler sources.
     actual.remove(".cargo-ok");
     actual.remove(".cargo-checksum.json");
-    if actual != expected.files {
-        return false;
+    if let Some(path) = actual.keys().find(|p| !expected.files.contains_key(*p)) {
+        return Some(format!("contains an extra file {path:?}"));
     }
-    // New Cargo extraction omits this legacy sidecar. The independently pinned
-    // full source map above is authoritative in both layouts.
+    for (path, hash) in &expected.files {
+        match actual.get(path) {
+            None => return Some(format!("is missing {path:?}")),
+            Some(value) if value != hash => {
+                return Some(format!("has different bytes in {path:?}"));
+            }
+            _ => {}
+        }
+    }
     match std::fs::read(root.join(".cargo-checksum.json")) {
         Ok(bytes) => {
-            let Ok(checksum) = serde_json::from_slice::<Checksum>(&bytes) else {
-                return false;
-            };
-            if checksum.package.as_deref() != Some(expected.archive_sha256.as_str())
-                || checksum.files != expected.files
-            {
-                return false;
+            if !serde_json::from_slice::<Checksum>(&bytes).is_ok_and(|checksum| {
+                checksum.package.as_deref() == Some(expected.archive_sha256.as_str())
+                    && checksum.files == expected.files
+            }) {
+                return Some("has a different .cargo-checksum.json".into());
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return false,
+        Err(_) => return Some("has an unreadable .cargo-checksum.json".into()),
     }
-    std::fs::read(root.join(".cargo-ok")).is_ok_and(|bytes| bytes == b"{\"v\":1}")
+    (!std::fs::read(root.join(".cargo-ok")).is_ok_and(|bytes| bytes == b"{\"v\":1}"))
+        .then(|| "has a missing, unreadable or different .cargo-ok".into())
 }
 
 #[cfg(test)]
@@ -906,9 +925,17 @@ mod tests {
         );
         std::fs::write(root.join("lib.rs"), b"foreign macro")?;
         assert!(!check_package(&root, &expected));
+        assert_eq!(
+            package_mismatch(&root, &expected).as_deref(),
+            Some("has different bytes in \"lib.rs\"")
+        );
         std::fs::write(root.join("lib.rs"), body)?;
         std::fs::write(root.join("provider.rs"), b"foreign provider")?;
         assert!(!check_package(&root, &expected));
+        assert_eq!(
+            package_mismatch(&root, &expected).as_deref(),
+            Some("contains an extra file \"provider.rs\"")
+        );
         std::fs::remove_file(root.join("provider.rs"))?;
         #[cfg(unix)]
         {
