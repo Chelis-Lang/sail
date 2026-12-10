@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// Dive source revision providing the typed edit API: the commit the linked
 /// crates.io release was published from (its `.cargo_vcs_info.json`).
-pub const BACKEND_SOURCE: &str = "3122643ae78e7a75b0bd96add02fa22efd7fb0ab";
+pub const BACKEND_SOURCE: &str = "7cf66ed850ed232f4a463154eb576db7186a2326";
 
 /// A group of native checks with one wall deadline for the whole process.
 #[derive(Debug, Serialize, Deserialize)]

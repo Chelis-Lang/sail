@@ -70,6 +70,18 @@ RUN python3 /tmp/ci/engine-artifact.py fetch \
  && python3 -c 'import json,pathlib; p=json.loads(pathlib.Path("/tmp/pins/artifact-linux.json").read_text()); pathlib.Path("/opt/sail-engine").symlink_to(pathlib.Path("/opt/sail-engine-cache/verus-src-build") / p["variant"])'
 ENV SAIL_ENGINE_BUILD=/opt/sail-engine
 
+# The matching public Dive archive serves witness recheck. Keep this release
+# aligned with the exact dive-api dependency in Cargo.toml.
+RUN set -eu; cd /tmp \
+ && release=0.2.1 \
+ && archive="dive-v$release-x86_64-unknown-linux-gnu.tar.gz" \
+ && curl -sSfLo "$archive" "https://github.com/jeffreykentjr/dive/releases/download/v$release/$archive" \
+ && echo "8abcda6054362f0a34fd7a72c026d3b058650e901ea4d29b196c6ffdb77d737b  $archive" | sha256sum -c - \
+ && mkdir /opt/dive \
+ && tar -xzf "$archive" --strip-components=1 -C /opt/dive \
+ && rm "$archive"
+ENV PATH=/opt/dive:$PATH
+
 # The default target stays complete for callers that build this Dockerfile
 # directly. Keeping the client last lets all other jobs pull the shared core
 # without this optional binary; no validated runtime file is removed or changed.

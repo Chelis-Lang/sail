@@ -1,8 +1,8 @@
 # Native temporal jobs from Rust
 
 `sail-dive` runs the native D.I.V.E. libraries in the separate
-`sail-runtime-worker` process. Sail 0.4.2 links `dive-api`, `dive-ir`,
-`dive-value` and `dive-trace` 0.2.0 from crates.io. A development checkout
+`sail-runtime-worker` process. Sail links `dive-api`, `dive-ir`, `dive-value`
+and `dive-trace` 0.2.1 from crates.io. A development checkout
 can pin an upstream revision instead; edit evidence reports it as
 `backend_source`. The worker supports finite exhaustive model checking,
 the admitted final temporal subset, finite one-worker simulation, and
@@ -283,6 +283,9 @@ For either successful route Sail returns `route: validated-witness` and exit
 13. The exact word the worker validated is in `validation.repair.trace`.
 The unchanged and repaired cases are distinguished by `validation.repair.status`.
 The witness establishes the violation directly and has no BFS state counts.
+
+Sail's CI image puts the matching Dive release on `PATH`. Pass
+`--dive "$(command -v dive)"` to use that executable inside the image.
 
 An unreadable or oversized donor, declined repair, disproved claim, unrecognized
 repair response or older worker triggers an ordinary single-worker current
