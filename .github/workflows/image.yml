@@ -49,6 +49,10 @@ jobs:
             echo "$IMAGE exists"
           else
             docker build -f ci/Dockerfile --target core -t "$IMAGE" .
+            docker run --rm -v "$PWD:/work" -w /work -e CARGO_BUILD_JOBS=4 -e CARGO_INCREMENTAL=0 "$IMAGE" bash -eu -c '
+              cargo build --locked -p sail-solve --bin sail --bin sail-runtime-worker
+              bash ci/smoke-dive-image.sh target/debug/sail target/debug/sail-runtime-worker
+            '
             docker push "$IMAGE"
           fi
           if docker manifest inspect "$SAIL_MCP_IMAGE" >/dev/null 2>&1; then
