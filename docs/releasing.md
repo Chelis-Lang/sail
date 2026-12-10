@@ -436,8 +436,12 @@ SHA-256. A bundle that fails validation reports `SAIL3120` from
 corrupt cache install; Sail never falls back to another Verus. Because the
 variant name binds the host and fork commit, a bundle from another platform
 or Sail version is never selected. `sail engine status` shows the selected
-build. Ordinary verification reads every runtime file in full once per
-install and then compares file stats (ADR 0043).
+build. When the automatically selected cache runtime validates, Sail can
+use the bundled copy beside its shipped proof. This requires a release index,
+a proof manifest and an independently validated bundled runtime with the
+same manifest digest. An explicit `SAIL_VERUS_BUILD` keeps its selection.
+Ordinary verification reads every runtime file in full once per install
+and then compares file stats (ADR 0043).
 
 ## Procedure
 

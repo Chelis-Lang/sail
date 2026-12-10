@@ -29,3 +29,6 @@ bytes. Keep those bytes in the proof key. Each new release profile records
 its key inputs for diagnosis. An opt-in trace compares them with the actual
 invocation. Source admission can also report extra, missing or changed files
 before Cargo reaches the proof lookup.
+
+The [native qualification record](../validation/verus-dependency-reuse-881.md)
+includes both original failures and the independent compiler-key comparison.
