@@ -190,7 +190,8 @@ case "$step" in
     python3 scripts/crate-resources.py check
     python3 scripts/test-publish-crates.py
     bash ci/test-completion.sh
-    bash scripts/test-ai-markers.sh
+    python3 -I tools/test_ai_markers.py
+    python3 -I tools/check_shell.py
     bash scripts/test-runtime-scan.sh
     bash scripts/test-ci-report-snippet.sh
     # The image's engine installer: corrupt or stale runtimes never install.

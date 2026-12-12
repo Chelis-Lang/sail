@@ -89,7 +89,7 @@ CI never builds Verus; it installs the prebuilt runtime.
    (`git config user.name` and `user.email`, as in this repository). Rebasing
    and cherry-picking rewrite the committer, and without a configured email
    git falls back to `user@hostname`. Check new commits with
-   `scripts/check-ai-markers.sh range <base> <head>`, which rejects AI markers
+   `ai-markers range <base> <head>` (or `tools/bin/ai-markers`), which rejects AI markers
    and hostname-fallback identities.
 2. Push the new upstream commit to the fork as `upstream/<short sha>`.
 3. Rebase `sail` onto it (`git rebase --onto upstream/<new> upstream/<old> sail`

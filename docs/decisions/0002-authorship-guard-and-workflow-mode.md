@@ -63,3 +63,9 @@ The negative test passed:
   `No AI authorship markers` on that commit. The branch was deleted afterwards.
 
 After that, `main` was protected and the project switched to PR mode.
+
+## Update, December 2026
+
+The checker script is replaced by the shared `ai-markers` binary: the hook
+runs it from PATH, and CI runs the pinned copy in `tools/bin/` after checking
+its sha256. The four layers are unchanged.

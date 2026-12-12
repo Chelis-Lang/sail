@@ -92,10 +92,16 @@ AI co-authorship trailers, "Generated with" lines, or links to AI sessions.
 Three layers enforce this:
 1. **Local hook.** `.githooks/commit-msg`, installed by `cargo xtask install-hooks`.
    Run this once per clone. It covers every worktree.
-2. **CI.** The `No AI authorship markers` job runs `scripts/check-ai-markers.sh`
-   over every pushed or PR commit, checking messages, author and committer.
+2. **CI.** The `No AI authorship markers` job runs the pinned `ai-markers`
+   binary (`tools/bin/`, checked against its sha256) over every pushed or PR
+   commit, checking messages, author and committer. Locally the hook runs
+   `ai-markers` from PATH or `~/.local/bin` and exits 2 without it.
 3. **Agent config.** `.claude/settings.json` disables Claude Code's attribution.
    This overrides any default instruction to add `Co-Authored-By` lines.
+
+No new shell scripts: port shell to Python or Rust with tests that pin its
+behaviour; `tools/check_shell.py` (in `ci/run.sh gate`) fails on shell outside
+`tools/shell-allowlist.txt`, which only shrinks.
 
 Never bypass the hook with `--no-verify`. See ADR 0002. The same install adds
 a `pre-commit` hook that refuses commits `rustfmt` would change.
